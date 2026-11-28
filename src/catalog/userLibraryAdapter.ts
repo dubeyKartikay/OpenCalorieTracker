@@ -60,9 +60,10 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
     const [custom, recipes, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listRecipes(), this.library.listSavedMeals()]);
+    const matchingMeals = options.exactSavedMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
     const foods = [...custom,
       ...recipes.map((recipe) => this.loggable(`recipe:${recipe.id}`, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count)),
-      ...meals.map((meal) => this.loggable(`meal:${meal.id}`, meal.name, meal.items, null, null))];
+      ...matchingMeals.map((meal) => this.loggable(`meal:${meal.id}`, meal.name, meal.items, null, null))];
     const matching = foods.filter((food) => tokens.some((token) => queryTokens(`${food.name} ${food.brand ?? ''}`).some((word) => word.startsWith(token))))
       .sort((a, b) => matchTier(a.name, query) - matchTier(b.name, query) || normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) || a.id.localeCompare(b.id)).slice(0, limit);
     const prep = preferredPreparation(query, options.preferredPrepState);

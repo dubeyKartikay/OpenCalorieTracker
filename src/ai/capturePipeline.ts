@@ -30,7 +30,8 @@ function vision(image: string | undefined, model: string, knownModels?: readonly
   if (!modelSupportsVision(model, knownModels)) throw new AIError('unsupported_media');
 }
 async function search(catalog: MealCaptureCatalog, query: string, prep?: FoodRecord['prep_state']): Promise<SearchCandidate[]> {
-  const result = await catalog.search(query, { limit: 6, ...(prep ? { preferredPrepState: prep } : {}) });
+  // A saved combination should not compete with one of its ingredients.
+  const result = await catalog.search(query, { limit: 6, exactSavedMeals: true, ...(prep ? { preferredPrepState: prep } : {}) });
   return [...result.yours, ...result.database].slice(0, 6);
 }
 /** Only corpus-independent tiers count as evidence; BM25 scores cannot be compared across packs. */
@@ -155,7 +156,7 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
   const model = options.model ?? DEFAULT_AI_MODEL;
   vision(imageDataUrl, model, knownModels);
   const extracted = await complete(provider, {
-    instructions: instructions(mealExtractionSchema, 'Extract the current meal into foods and portions, not final nutrition totals. Use singular household units or grams (g) / ml. For restaurant, composite, photo, or unmeasured items, mark portion_certainty "estimated" and always provide a realistic estimate_range (min_g, max_g) in grams. Provide an explicit estimated_fallback_per_100g for each item in case no local food matches, with missing fiber null. At most two material clarification questions; include a not-sure option with a stated assumption. Effects target zero-based item indices. Use replace_item (with targetItemIndex, display_name, optional query, and estimated_fallback_per_100g) when clarifying fillings, variants, or recipes on an item. Never apply cooking fat twice.'),
+    instructions: instructions(mealExtractionSchema, 'Extract the current meal into foods and portions, not final nutrition totals. Use singular household units or grams (g) / ml. For restaurant, composite, photo, or unmeasured items, mark portion_certainty "estimated" and always provide a realistic estimate_range (min_g, max_g) in grams. Provide an explicit estimated_fallback_per_100g for each item in case no local food matches, with missing fiber null. At most two material clarification questions; keep question labels short (1–3 words, e.g. "Filling", "Cooking fat") and option labels crisp (1–2 words, e.g. "Plain", "Cheese", "Veggies"). Include a "Not sure" option with a stated assumption. Effects target zero-based item indices. Use replace_item (with targetItemIndex, display_name, optional query, and estimated_fallback_per_100g) when clarifying fillings, variants, or recipes on an item. Never apply cooking fat twice.'),
     userText: text, imageDataUrl, model, signal,
   }, mealExtractionSchema);
   const candidates = await Promise.all(extracted.items.map(item => search(catalog, item.query, item.prep_state)));

@@ -1,5 +1,5 @@
 import type { ComponentRef } from 'react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -80,6 +80,17 @@ export default function Library() {
     onError: message => setNotice(message),
   });
   const cancelVoice = voiceSession.cancel;
+  useEffect(() => {
+    if (!voiceSession.active) return;
+    input.current?.blur();
+    Keyboard.dismiss();
+    if (Platform.OS === 'web') return;
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      input.current?.blur();
+      Keyboard.dismiss();
+    });
+    return () => sub.remove();
+  }, [voiceSession.active]);
   useFocusEffect(useCallback(() => () => cancelVoice(), [cancelVoice]));
   useAbandonOnTabPress(() => {
     cancelVoice();
@@ -219,7 +230,7 @@ export default function Library() {
           {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); setExpanded(null); setQuery(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
           <View style={styles.capturePair}>
             <Pressable accessibilityRole="button" accessibilityLabel="Open camera for barcode or photo" onPress={() => { voiceSession.cancel(); router.push({ pathname: '/barcode', params: { meal, date: targetDate, mode: 'barcode', returnTo: 'library' } }); }} style={styles.captureHit}><DoopIcon name="camera" size={20} color={colors.muted} /></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Search by voice'} accessibilityState={{ selected: voiceSession.active }} onPress={() => { if (voiceSession.active) voiceSession.stop(); else { setNotice(''); void voiceSession.start(query); } }} style={styles.captureHit}><View style={[styles.micWrap, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={34} borderRadius={17} /><DoopIcon name="mic" size={20} color={voiceSession.active ? colors.onAccent : colors.muted} /></View></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Search by voice'} accessibilityState={{ selected: voiceSession.active }} onPress={() => { if (voiceSession.active) voiceSession.stop(); else { setNotice(''); input.current?.blur(); Keyboard.dismiss(); void voiceSession.start(query); } }} style={styles.captureHit}><View style={[styles.micWrap, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={34} borderRadius={17} /><DoopIcon name="mic" size={20} color={voiceSession.active ? colors.onAccent : colors.muted} /></View></Pressable>
           </View>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => { voiceSession.cancel(); router.push('/settings'); }} style={styles.gear}><DoopIcon name="settings" size={22} color={colors.muted} /></Pressable>

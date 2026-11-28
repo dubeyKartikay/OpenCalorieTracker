@@ -786,4 +786,135 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     const { app: failingApp } = await open({ credentials: failingStore, aiFetch, aiProviderFactory: undefined });
     await expect(failingApp.refreshAvailableAIModels()).resolves.toBeInstanceOf(Array);
   });
+
+  it('auto-saves finalized AI estimates as custom foods and multi-item AI drafts as saved meals, deduplicating and reverting on Undo', async () => {
+    const burritoAi = {
+      completeJson: vi.fn<AIProvider['completeJson']>().mockResolvedValue({
+        items: [{
+          query: 'Taco Bell Boss Burrito',
+          display_name: 'Taco Bell Boss Burrito',
+          prep_state: 'prepared',
+          amount: 1,
+          unit: 'burrito',
+          portion_certainty: 'estimated',
+          estimate_range: { min_g: 250, max_g: 450 },
+          estimated_fallback_per_100g: { kcal: 190, protein_g: 9, carbs_g: 22, fat_g: 7, fiber_g: 2 },
+        }],
+        clarifying_questions: [],
+      }),
+    };
+    const { app: burritoApp } = await open({ aiProviderFactory: () => burritoAi });
+    await connect(burritoApp);
+    await burritoApp.captureMealWithAI({ text: 'Taco Bell Boss Burrito', meal: 'Lunch', date: DATE });
+    await burritoApp.confirmActiveDraft('burrito-1');
+
+    // Saved as a permanent custom food with serving_g = 450
+    const customFoods = await burritoApp.deps.library.listCustomFoods();
+    expect(customFoods).toHaveLength(1);
+    expect(customFoods[0]).toMatchObject({ name: 'Taco Bell Boss Burrito', serving_g: 450, provenance_kind: 'ai_estimate' });
+    // Searchable immediately under Yours
+    const found = await burritoApp.search('Boss Burrito');
+    expect(found.yours[0]?.food.id).toBe(customFoods[0]!.id);
+
+    // Undo deletes both the diary entry and the auto-saved custom food
+    await burritoApp.undo();
+    expect((await burritoApp.day(DATE)).totals.entryCount).toBe(0);
+    expect(await burritoApp.deps.library.listCustomFoods()).toHaveLength(0);
+
+    await burritoApp.captureMealWithAI({ text: 'Taco Bell Boss Burrito', meal: 'Lunch', date: DATE });
+    await burritoApp.confirmActiveDraft('burrito-2');
+    const [pinnedEstimate] = await burritoApp.deps.library.listCustomFoods();
+    await burritoApp.toggleFoodPin(pinnedEstimate!, true);
+    await burritoApp.undo();
+    expect(await burritoApp.deps.library.listCustomFoods()).toEqual([pinnedEstimate]);
+
+    await burritoApp.savePersonalUnit(pinnedEstimate!, { label: 'burrito', grams: 300, ml: null });
+    await burritoApp.captureMealWithAI({ text: 'Taco Bell Boss Burrito', meal: 'Lunch', date: DATE });
+    await burritoApp.confirmActiveDraft('burrito-3');
+    expect(await burritoApp.deps.library.listCustomFoods()).toEqual([pinnedEstimate]);
+
+    // Multi-item AI draft saves as a reusable Saved Meal, deduplicates on repeat confirm, and reverts on Undo
+    const { app } = await open();
+    await connect(app);
+    await capture(app);
+    await app.confirmActiveDraft('combo-1');
+    const savedOnce = await app.listSavedMeals();
+    expect(savedOnce).toHaveLength(1);
+    expect(savedOnce[0]).toMatchObject({ use_count: 1 });
+    expect(savedOnce[0]!.items).toHaveLength(2);
+
+    // Confirming the same AI meal again updates/increments use_count instead of duplicating
+    await capture(app);
+    await app.confirmActiveDraft('combo-2');
+    const savedTwice = await app.listSavedMeals();
+    expect(savedTwice).toHaveLength(1);
+    expect(savedTwice[0]!.use_count).toBe(2);
+
+    // Undo restores the previous Saved Meal state (use_count: 1) rather than deleting it
+    await app.toggleSavedMealPinned(savedOnce[0]!.id, true);
+    await app.undo();
+    expect((await app.listSavedMeals())[0]).toMatchObject({ use_count: 1, pinned: true });
+  });
+
+  it('keeps same-name foods and saved meals with different nutrition or portions separate', async () => {
+    const ai = {
+      completeJson: vi.fn<AIProvider['completeJson']>().mockImplementation(async request => {
+        if (request.instructions.startsWith('Choose one')) {
+          const ambiguous = JSON.parse(request.userText) as { item_index: number }[];
+          return { selections: ambiguous.map(item => ({ item_index: item.item_index, chosen_candidate_index: 0 })) };
+        }
+        return {
+          items: [{
+            query: 'zucchinifritterfixture',
+            display_name: 'Zucchini fritter',
+            prep_state: 'prepared',
+            amount: 100,
+            unit: 'g',
+            portion_certainty: 'stated',
+            estimated_fallback_per_100g: { kcal: 190, protein_g: 9, carbs_g: 22, fat_g: 7, fiber_g: null },
+          }, extraction.items[0]],
+          clarifying_questions: [],
+        };
+      }),
+    };
+    const { app } = await open({ aiProviderFactory: () => ai });
+    await connect(app);
+    const existingFood = foodRecordSchema.parse({
+      id: generateId(), name: 'Zucchini fritter', prep_state: 'prepared', basis: 'per_serving', provenance_kind: 'user',
+      nutrients: { kcal: 130, protein_g: 3, carbs_g: 12, fat_g: 8, fiber_g: null },
+    });
+    await app.saveCustomFood(existingFood);
+    const proposal = await capture(app);
+    const roti = proposal.items[1]!;
+    const mealName = `${existingFood.name} + ${roti.food.name}`;
+    const manualMeal = await app.saveSavedMeal({
+      name: mealName, pinned: true, items: [{ food: existingFood, quantity: { amount: 1, unit: 'serving' } },
+        { food: roti.food, quantity: { ...roti.quantity, amount: roti.quantity.amount * 2 } }],
+    });
+
+    await app.confirmActiveDraft('same-name');
+    const savedMeals = await app.listSavedMeals();
+    expect(savedMeals).toHaveLength(2);
+    expect(savedMeals[0]).toEqual(manualMeal);
+    const savedEstimate = savedMeals[1]!.items[0]!;
+    expect(savedEstimate).toMatchObject({
+      food: { name: existingFood.name, basis: 'per_100g', provenance_kind: 'ai_estimate' }, quantity: { amount: 100, unit: 'g' },
+    });
+    expect(savedEstimate.food.id).not.toBe(existingFood.id);
+    expect(calculateNutrition(savedEstimate.food, savedEstimate.quantity).kcal).toBe(190);
+    expect((await app.search('rolled oats')).database.length).toBeGreaterThan(0);
+
+    await app.undo();
+    expect(await app.listSavedMeals()).toEqual([manualMeal]);
+    expect(await app.deps.library.listCustomFoods()).toEqual([existingFood]);
+
+    await capture(app);
+    await app.confirmActiveDraft('pinned-autosave');
+    const autoSavedMeal = (await app.listSavedMeals()).find(meal => meal.id !== manualMeal.id)!;
+    await app.toggleSavedMealPinned(autoSavedMeal.id, true);
+    await app.undo();
+    expect((await app.listSavedMeals()).find(meal => meal.id === autoSavedMeal.id)).toMatchObject({
+      pinned: true, use_count: 0, last_used_at: null,
+    });
+  });
 });

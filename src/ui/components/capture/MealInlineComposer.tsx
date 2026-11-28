@@ -107,6 +107,18 @@ export function useMealInlineComposer({
     onError: message => onNotice?.(message),
   });
 
+  useEffect(() => {
+    if (!voiceSession.active) return;
+    inputRef.current?.blur();
+    Keyboard.dismiss();
+    if (Platform.OS === 'web') return;
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      inputRef.current?.blur();
+      Keyboard.dismiss();
+    });
+    return () => sub.remove();
+  }, [voiceSession.active]);
+
   const closeField = useCallback(() => {
     bumpComposerSession();
     voiceSession.cancel();
@@ -267,6 +279,8 @@ export function useMealInlineComposer({
     setQuickOpen(false);
     setSelectedCandidate(null);
     onNotice?.('');
+    inputRef.current?.blur();
+    Keyboard.dismiss();
     void voiceSession.start(existing);
   };
 

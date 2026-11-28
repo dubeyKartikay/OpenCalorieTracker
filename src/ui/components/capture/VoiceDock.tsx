@@ -307,20 +307,25 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
       return false;
     }
 
-    let granted = await getNativeSpeechPermission();
-    if (attemptIdRef.current !== myAttempt) return false;
-    if (!granted) {
-      granted = await requestNativeSpeechPermission();
-      if (attemptIdRef.current !== myAttempt) return false;
-    }
-    if (!granted) {
-      onErrorRef.current?.('Microphone permission is required for voice dictation.');
-      return false;
-    }
-
+    // Mark active synchronously before awaiting permissions so newly mounted
+    // composers know voice mode is starting and do not auto-focus the soft keyboard.
     setStatus('starting');
     setLevel(0);
+
     try {
+      let granted = await getNativeSpeechPermission();
+      if (attemptIdRef.current !== myAttempt) return false;
+      if (!granted) {
+        granted = await requestNativeSpeechPermission();
+        if (attemptIdRef.current !== myAttempt) return false;
+      }
+      if (!granted) {
+        setStatus('idle');
+        onErrorRef.current?.('Microphone permission is required for voice dictation.');
+        return false;
+      }
+
+      Keyboard.dismiss();
       const sessionId = await startNativeSpeech();
       if (attemptIdRef.current !== myAttempt) {
         void cancelNativeSpeech(sessionId);

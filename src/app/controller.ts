@@ -76,6 +76,10 @@ export function availableUnits(food: FoodRecord) {
 }
 export const sourceLabel = (food: FoodRecord) => food.source_pack_id ?? (food.provenance_kind === 'user' ? 'Yours' : 'Custom');
 
+function customFoodDefinition(food: FoodRecord): string {
+  return JSON.stringify({ ...food, id: '', name: food.name.toLowerCase() });
+}
+
 export interface ControllerDependencies {
   userDb: SqlDatabase; catalog: FoodSourceRegistry; diary: DiaryRepo;
   library: LibraryRepo; goals: GoalsRepo; packs: PacksRepo;
@@ -1614,11 +1618,57 @@ export class AppController {
     this.draftGeneration++; this.refresh();
   }
   discardActiveDraft(): void { this.draftGeneration++; this.activeDraft = null; this.refresh(); }
+  private async saveConfirmedDraftToLibrary(library: LibraryRepo, entries: DiaryEntrySnapshot[]) {
+    const hasEstimates = entries.some(entry => entry.food.provenance_kind === 'ai_estimate');
+    const customFoods = hasEstimates ? await library.listCustomFoods() : [];
+    const customById = new Map(customFoods.map(food => [food.id, food]));
+    const customByDefinition = new Map(customFoods.map(food => [customFoodDefinition(food), food]));
+    const createdCustomFoods: FoodRecord[] = [];
+    const items: RecipeIngredient[] = [];
+
+    for (const { food, quantity } of entries) {
+      const stored = customById.get(food.id);
+      // Catalog snapshots can contain personal units that are stored separately.
+      if (food.provenance_kind !== 'ai_estimate' ||
+        (stored && customFoodDefinition({ ...food, units: stored.units }) === customFoodDefinition(stored))) {
+        items.push({ food, quantity });
+        continue;
+      }
+      const resolved = resolveQuantityToBasis(food, quantity);
+      const estimate = { ...food, serving_g: food.serving_g ?? (resolved.unit === 'g' && resolved.amount > 0 ? resolved.amount : null) };
+      const definition = customFoodDefinition(estimate);
+      let savedFood = customByDefinition.get(definition);
+      if (!savedFood) {
+        savedFood = await library.upsertCustomFood({ ...estimate, id: generateId() });
+        customByDefinition.set(definition, savedFood);
+        createdCustomFoods.push(savedFood);
+      }
+      items.push({ food: savedFood, quantity });
+    }
+
+    if (items.length < 2) return { createdCustomFoods, savedMeal: null, previousSavedMeal: null };
+
+    const names = items.map(item => item.food.name);
+    const baseName = names.slice(0, 3).join(' + ') + (names.length > 3 ? ` + ${names.length - 3} more` : '');
+    const name = baseName.slice(0, 80).trim();
+    const itemSnapshots = JSON.stringify(items);
+    const previousSavedMeal = (await library.listSavedMeals()).find(meal =>
+      meal.name.toLowerCase() === name.toLowerCase() && JSON.stringify(meal.items) === itemSnapshots,
+    ) ?? null;
+    const savedMeal = await library.upsertSavedMeal({
+      ...(previousSavedMeal ?? { id: generateId(), name, items, pinned: false }),
+      use_count: (previousSavedMeal?.use_count ?? 0) + 1,
+      last_used_at: new Date().toISOString(),
+    });
+    return { createdCustomFoods, savedMeal, previousSavedMeal };
+  }
+
   confirmActiveDraft(idempotencyPrefix = generateId()): Promise<DiaryEntrySnapshot[]> {
     if (this.confirmingDraft) return this.confirmingDraft;
     const draft = this.activeDraft; if (!draft) return Promise.resolve([]);
     const confirmation = this.deps.userDb.withTransactionAsync(async tx => {
       const diary = new DiaryRepo(tx);
+      const library = new LibraryRepo(tx);
       const entries: DiaryEntrySnapshot[] = [];
       const newlyConfirmed: DiaryEntrySnapshot[] = [];
       for (const [index, item] of draft.proposal.items.entries()) {
@@ -1631,18 +1681,48 @@ export class AppController {
         entries.push(result.entry);
         if (result.changed) newlyConfirmed.push(result.entry);
       }
-      return { entries, newlyConfirmed };
-    }).then(async ({ entries, newlyConfirmed }) => {
+
+      const libraryChanges = await this.saveConfirmedDraftToLibrary(library, newlyConfirmed);
+      return { entries, newlyConfirmed, ...libraryChanges };
+    }).then(async ({ entries, newlyConfirmed, createdCustomFoods, savedMeal, previousSavedMeal }) => {
       if (this.activeDraft === draft) this.activeDraft = null;
       if (newlyConfirmed.length) {
+        const savedToLibrary = createdCustomFoods.length > 0 || savedMeal !== null;
         this.setUndoAction({
-          label: `Added ${newlyConfirmed.length} ${newlyConfirmed.length === 1 ? 'item' : 'items'} to ${draft.meal}`,
+          label: `Added ${newlyConfirmed.length} ${newlyConfirmed.length === 1 ? 'item' : 'items'} to ${draft.meal}${savedToLibrary ? ' · saved' : ''}`,
           kind: 'add',
           date: draft.date,
           meal: draft.meal,
           run: async () => {
             await this.deps.userDb.withTransactionAsync(async tx => {
-              const diary = new DiaryRepo(tx); for (const entry of newlyConfirmed) await diary.deleteEntry(entry.id);
+              const diary = new DiaryRepo(tx);
+              const library = new LibraryRepo(tx);
+              for (const entry of newlyConfirmed) await diary.deleteEntry(entry.id);
+              if (createdCustomFoods.length) {
+                const pins = await tx.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins');
+                const pinnedIds: string[] = pins ? JSON.parse(pins.value_json) : [];
+                for (const createdFood of createdCustomFoods) {
+                  if (pinnedIds.includes(foodKey(createdFood))) continue;
+                  const currentFood = await library.getCustomFood(createdFood.id);
+                  if (JSON.stringify(currentFood) !== JSON.stringify(createdFood)) continue;
+                  const units = await library.listUserFoodUnits(foodKey(createdFood));
+                  if (!units.length) await library.deleteCustomFood(createdFood.id);
+                }
+              }
+              if (savedMeal) {
+                const currentMeal = await library.getSavedMeal(savedMeal.id);
+                if (currentMeal && currentMeal.use_count === savedMeal.use_count && currentMeal.last_used_at === savedMeal.last_used_at) {
+                  if (!previousSavedMeal && JSON.stringify(currentMeal) === JSON.stringify(savedMeal)) {
+                    await library.deleteSavedMeal(savedMeal.id);
+                  } else {
+                    await library.upsertSavedMeal({
+                      ...currentMeal,
+                      use_count: previousSavedMeal?.use_count ?? 0,
+                      last_used_at: previousSavedMeal?.last_used_at ?? null,
+                    });
+                  }
+                }
+              }
             });
             await Promise.all(
               newlyConfirmed.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryDeleted(entry.id))),

@@ -25,6 +25,12 @@ export interface MealActiveDraftBlockProps {
   onSavedAsMeal: (name: string) => void;
 }
 
+function compactOptionLabel(label: string, effectKind: string): string {
+  const trimmed = label.trim();
+  if (effectKind === 'none' && /^not\s+sure\b/i.test(trimmed)) return 'Default';
+  return trimmed;
+}
+
 /** Shared MealDraftPanel renderer for both Today and History tabs. */
 export function MealActiveDraftBlock({
   meal,
@@ -36,7 +42,7 @@ export function MealActiveDraftBlock({
   onSavedAsMeal,
 }: MealActiveDraftBlockProps) {
   const activeDraft = useActiveDraft();
-  const action = useAction();
+  const saveMeal = useAction();
   const draft = activeDraft.draft;
   if (!draft || !isDraftForMeal(draft, meal, date)) return null;
 
@@ -50,45 +56,74 @@ export function MealActiveDraftBlock({
   const photoUri = activeDraft.photoUri
     ?? (activeDraft.lastCapture?.meal === meal && activeDraft.lastCapture?.date === date ? activeDraft.lastCapture.imageDataUrl : null);
 
+  const hasEstimatedItem = draft.proposal.items.some(
+    item => item.portion_certainty === 'estimated' || item.provenance_kind === 'ai_estimate',
+  );
+  const canRemoveItems = !blocked && draft.proposal.items.length > 1;
+
   return (
     <MealDraftPanel
       mealLabel={meal}
       loggedEnergyText={entries.length ? number(energyValue(sumNutrients(entries).nutrients?.kcal, energyUnit)) : '—'}
       draftEnergyText={number(energyValue(draft.proposal.totals.nutrients?.kcal, energyUnit))}
+      energyUnitLabel={energyUnit}
+      isEstimated={hasEstimatedItem}
       photoUri={photoUri}
       itemCount={draft.proposal.items.length}
-      confirming={blocked || action.busy}
+      confirming={blocked}
+      savingMeal={saveMeal.busy}
+      onSaveAsMeal={name => void saveMeal.run(async () => {
+        const saved = await activeDraft.saveAsMeal(name);
+        onSavedAsMeal(saved.name);
+      })}
       onConfirmAll={() => {
         void activeDraft.confirmAll().then(confirmed => {
           if (confirmed) onConfirmed?.(meal);
         });
       }}
       onDismissAll={() => activeDraft.discard()}
-      onSaveAsMeal={name => void action.run(async () => {
-        const saved = await activeDraft.saveAsMeal(name);
-        onSavedAsMeal(saved.name);
-      })}
     >
-      {draft.proposal.items.map((item, itemIndex) => (
-        <DraftItemCard
-          key={`${itemIndex}:${item.food.id}`}
-          name={item.food.name}
-          sourceLabel={item.sourceLabel}
-          isEstimatedSource={item.provenance_kind === 'ai_estimate'}
-          portionText={`${number(item.quantity.amount, 2)} ${item.quantity.unit} · ${item.portion_certainty === 'stated' ? 'you said' : 'estimate'}`}
-          portionCertainty={item.portion_certainty}
-          estimateRangeText={item.estimate_range ? `${number(item.quantity.amount, 2)} ${item.quantity.unit} · est. ${number(item.estimate_range.min_g, 1)}–${number(item.estimate_range.max_g, 1)} g` : null}
-          energyText={number(energyValue(item.nutrients.kcal, energyUnit))}
-          macrosText={`P ${number(item.nutrients.protein_g, 1)} · C ${number(item.nutrients.carbs_g, 1)} · F ${number(item.nutrients.fat_g, 1)} g`}
-          fiberUnknown={item.unknownCount.fiber_g > 0}
-          currentAmount={item.quantity.amount}
-          currentUnit={item.quantity.unit}
-          {...(!blocked ? {
-            onRemove: () => activeDraft.removeItem(String(itemIndex)),
-            onChangeAmount: (amount: number) => activeDraft.updateItemQuantity(itemIndex, { ...item.quantity, amount }),
-          } : {})}
+      <View style={styles.itemsList}>
+        {draft.proposal.items.map((item, itemIndex) => {
+          const rangeGrams = item.estimate_range ?? draft.proposal.base_items[itemIndex]?.estimate_range ?? null;
+          return (
+            <DraftItemCard
+              key={`${itemIndex}:${item.food.id}`}
+              name={item.food.name}
+              sourceLabel={item.sourceLabel}
+              isEstimatedSource={item.provenance_kind === 'ai_estimate'}
+              portionText={`${number(item.quantity.amount, 2)} ${item.quantity.unit}`}
+              portionCertainty={item.portion_certainty}
+              estimateRangeGrams={rangeGrams ? { min_g: rangeGrams.min_g, max_g: rangeGrams.max_g } : null}
+              energyText={number(energyValue(item.nutrients.kcal, energyUnit))}
+              energyUnitLabel={energyUnit}
+              currentAmount={item.quantity.amount}
+              currentUnit={item.quantity.unit}
+              {...(canRemoveItems ? { onRemove: () => activeDraft.removeItem(String(itemIndex)) } : {})}
+              {...(!blocked ? {
+                onChangeAmount: (amount: number) => activeDraft.updateItemQuantity(itemIndex, { ...item.quantity, amount }),
+              } : {})}
+            />
+          );
+        })}
+      </View>
+
+      {draft.proposal.clarifying_questions.slice(0, 2).map(question => (
+        <DraftAskChips
+          key={question.id}
+          questionId={question.id}
+          label={question.label}
+          options={question.options.map(option => ({
+            id: option.id,
+            label: compactOptionLabel(option.label, option.effect.kind),
+            selected: draft.proposal.answers[question.id] === option.id,
+          }))}
+          onSelect={(questionId, optionId) => {
+            if (!blocked) void activeDraft.answerQuestion(questionId, optionId);
+          }}
         />
       ))}
+
       <View style={styles.macroSummary}>
         {([
           ['P', draft.proposal.totals.nutrients?.protein_g, macroColors.protein],
@@ -98,32 +133,16 @@ export function MealActiveDraftBlock({
         ] as const).map(([label, value, color]) => (
           <View key={label} style={styles.macroPill}>
             <View style={[styles.macroDot, { backgroundColor: color }]} />
-            <Text style={styles.resultMeta}>{label}</Text>
-            <Text style={styles.macroValue}>
-              {value != null ? `+${number(value)} g` : '—'}
-            </Text>
+            <Text style={styles.macroValue}>{value != null ? `${number(value)}g` : '—'}</Text>
+            <Text style={styles.macroLabel}>{label}</Text>
           </View>
         ))}
         {draft.proposal.totals.unknownCount.fiber_g > 0 && (
-          <Text style={styles.resultMeta}>· {draft.proposal.totals.unknownCount.fiber_g} fiber unknown</Text>
+          <Text style={styles.resultMeta}>{draft.proposal.totals.unknownCount.fiber_g} with unknown fiber</Text>
         )}
       </View>
-      {draft.proposal.clarifying_questions.slice(0, 2).map(question => (
-        <DraftAskChips
-          key={question.id}
-          questionId={question.id}
-          label={question.label}
-          options={question.options.map(option => ({
-            id: option.id,
-            label: option.label,
-            selected: draft.proposal.answers[question.id] === option.id,
-          }))}
-          onSelect={(questionId, optionId) => {
-            if (!blocked) void activeDraft.answerQuestion(questionId, optionId);
-          }}
-        />
-      ))}
-      <ErrorMessage message={action.error ?? draftError} />
+
+      <ErrorMessage message={saveMeal.error ?? draftError} />
     </MealDraftPanel>
   );
 }
@@ -218,8 +237,10 @@ const styles = StyleSheet.create({
   attachment: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   photo: { width: 48, height: 48, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.border },
   offlineDraft: { borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border, borderRadius: radius.r12, marginVertical: 8, paddingHorizontal: 10 },
-  macroSummary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border, borderStyle: 'dashed' },
-  macroPill: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  itemsList: { gap: 8 },
+  macroSummary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2, paddingTop: 2 },
+  macroPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   macroDot: { width: 6, height: 6, borderRadius: 3 },
-  macroValue: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], color: colors.lavender, fontSize: 11 },
+  macroValue: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], color: colors.ink, fontSize: 12 },
+  macroLabel: { ...fontFace('medium'), color: colors.muted, fontSize: 12, opacity: 0.72 },
 });

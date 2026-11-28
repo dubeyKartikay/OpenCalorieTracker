@@ -8,6 +8,7 @@ export interface AIModelChoice { id: string; label: string; supportsVision: bool
 export interface ChatGPTConnectionCardProps {
   mode: 'disconnected' | 'chatgpt_oauth' | 'api_key'; statusLabel: string;
   consentChecked: boolean; onToggleConsent: () => void; onConnectChatGPT: () => void;
+  connectingOAuth: boolean;
   onSaveApiKey: (apiKey: string) => void; maskedKey?: string | null | undefined;
   models: AIModelChoice[]; selectedModel: string; onSelectModel: (modelId: string) => void;
   modelsState?: 'idle' | 'loading' | 'loaded' | 'empty' | 'error' | undefined;
@@ -126,9 +127,9 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
         <Text style={styles.consentLabel}>Use my ChatGPT plan for meal logging</Text>
       </Pressable>
       <Pressable accessibilityRole="button" disabled={!props.consentChecked || props.busy} onPress={props.onConnectChatGPT}
-        style={[styles.primary, (!props.consentChecked || props.busy) && styles.primaryDisabled]}>
-        <Text style={[styles.primaryLabel, (!props.consentChecked || props.busy) && styles.primaryLabelDisabled]}>
-          {props.busy ? 'Waiting for ChatGPT…' : 'Continue with ChatGPT'}
+        style={[styles.primary, (!props.consentChecked || props.connectingOAuth) && styles.primaryDisabled]}>
+        <Text style={[styles.primaryLabel, (!props.consentChecked || props.connectingOAuth) && styles.primaryLabelDisabled]}>
+          {props.connectingOAuth ? 'Waiting for ChatGPT…' : 'Continue with ChatGPT'}
         </Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: keyOpen }} disabled={props.busy} onPress={() => setKeyOpen(open => !open)} style={styles.link}>

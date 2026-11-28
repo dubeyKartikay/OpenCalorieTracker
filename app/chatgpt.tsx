@@ -51,9 +51,9 @@ export default function ChatGPT() {
 
   return <Page><BackHeader title="ChatGPT" onBack={() => goBackOrReplace('/settings')} />
     <ErrorMessage message={action.error ?? status.error} />
-    {status.loading && <Muted>Checking AI connection…</Muted>}
+    {status.loading && !status.value && <Muted>Checking AI connection…</Muted>}
     {status.value && <ChatGPTConnectionCard mode={status.value.mode} statusLabel={status.value.statusLabel}
-      consentChecked={status.value.consentAccepted} busy={action.busy || status.loading}
+      consentChecked={status.value.consentAccepted} busy={action.busy || status.loading} connectingOAuth={connectingOAuth}
       onToggleConsent={() => void action.run(() => controller.setAIConsent(!status.value!.consentAccepted))}
       onConnectChatGPT={() => void action.run(async () => {
         setConnectingOAuth(true);
