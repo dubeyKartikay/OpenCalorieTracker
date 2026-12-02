@@ -1,0 +1,15 @@
+{
+  "WORK_DIR": "/content/work",
+  "CORPUS_PATH": "/content/corpus.jsonl.gz",
+  "CORPUS_HASH": "5aef024c",
+  "STAGE1_EMBEDDER": "l3cube-pune/indic-sentence-similarity-sbert",
+  "STAGE1_RERANKER": "Qwen/Qwen3-Reranker-0.6B",
+  "STAGE1_HIGH_SIM": 0.925,
+  "STAGE1_MED_SIM": 0.87,
+  "STAGE1_EMB_CACHE": "/content/work/embs__c-5aef024c__l3cube-pune_indic-sentence-similarity-sbert.npy",
+  "STAGE1_CLUSTERS_PATH": "/content/work/stage1_clusters__c-5aef024c__l3cube-pune_indic-sentence-similarity-sbert__rr-Qwen_Qwen3-Reranker-0.6B__h0.925_m0.87.jsonl",
+  "STAGE1_STATS_PATH": "/content/work/stage1_stats__c-5aef024c__l3cube-pune_indic-sentence-similarity-sbert__rr-Qwen_Qwen3-Reranker-0.6B__h0.925_m0.87.json",
+  "STAGE2_MODEL": "auto",
+  "CANDIDATE_MODE": "multi_plus_indian_singles",
+  "VLLM_CHUNK_SIZE": 1000
+}

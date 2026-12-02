@@ -1,0 +1,25 @@
+{
+  "indic": {
+    "version": "0.16.1",
+    "recipes": "sources/recipes.parquet",
+    "nutrition": "sources/nutrition.parquet"
+  },
+  "recipeDb": {
+    "version": "Indian Subcontinent snapshot",
+    "index": "sources/recipedb-index.json"
+  },
+  "ifct": {
+    "version": "IFCT 2017 (nodef transcription)",
+    "csv": "sources/ifct.csv"
+  },
+  "pack": {
+    "pack_id": "india-research",
+    "name": "Indian dishes (local research)",
+    "version": "pilot-1",
+    "kind": "regional",
+    "region": "IN",
+    "license": "Local research build. Underlying source terms apply.",
+    "attribution_text": "IndicRecipeNutri by Badgujar, Borde and Gurav (CC BY-NC-SA 4.0). RecipeDB by Batra et al., IIIT-Delhi (CC BY-NC-SA 3.0). Indian Food Composition Tables 2017 by Longvah et al., ICMR-NIN (IFCT 2017 rights notice).",
+    "attribution_url": "https://zenodo.org/records/24333566"
+  }
+}
