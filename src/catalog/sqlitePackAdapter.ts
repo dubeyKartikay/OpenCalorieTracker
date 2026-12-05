@@ -1,6 +1,7 @@
 import { foodRecordSchema, normalizeBarcode, nutrientKeys, packMetaSchema } from '../domain';
 import type { FoodRecord, FoodUnit, NormalizedBarcode, PackMeta } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
+import { calorieMatchTier, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
 import { matchTier, preferredPreparation, queryTokens } from './ranker';
 import type { FoodSourceAdapter, SearchCandidate, SearchOptions } from './types';
 
@@ -49,10 +50,36 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return row ? this.hydrate(row) : null;
   }
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
-    const fts = sanitizeFtsQuery(query);
-    if (!fts) return [];
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const calorieQuery = options.exactSavedMeals ? null : parseCalorieQuery(query, options.energyUnit);
+    if (calorieQuery) {
+      const orderSql = calorieQuery.isRange
+        ? 'ORDER BY serving_kcal ASC, id ASC LIMIT ?'
+        : 'ORDER BY ABS(serving_kcal - ?) ASC, id ASC LIMIT ?';
+      const params = calorieQuery.isRange
+        ? [calorieQuery.minKcal, calorieQuery.maxKcal, limit]
+        : [calorieQuery.minKcal, calorieQuery.maxKcal, calorieQuery.targetKcal, limit];
+      const rows = await this.db.getAllAsync<Record<string, unknown>>(`SELECT * FROM (
+        SELECT foods.*,
+          CASE
+            WHEN basis = 'per_serving' THEN kcal
+            WHEN basis = 'per_100ml' THEN kcal * COALESCE(serving_ml, 100.0) / 100.0
+            ELSE kcal * COALESCE(serving_g, 100.0) / 100.0
+          END AS serving_kcal
+        FROM foods
+      ) WHERE serving_kcal BETWEEN ? AND ? ${orderSql}`, ...params);
+      return Promise.all(rows.map(async (row, index) => {
+        const food = await this.hydrate(row);
+        return {
+          food, bucket: this.bucket, sourceLabel: this.meta.name, packPriority: this.priority,
+          matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
+          matchedAlias: null, prepStateMatch: false, withinPackRank: index,
+        };
+      }));
+    }
+    const fts = sanitizeFtsQuery(query);
+    if (!fts) return [];
     const rows = await this.db.getAllAsync<Record<string, unknown>>(`SELECT foods.*,bm25(foods_fts) AS within_score
       FROM foods_fts JOIN foods ON foods.id=foods_fts.food_id WHERE foods_fts MATCH ?
       ORDER BY within_score,foods.id LIMIT ?`, fts, limit);

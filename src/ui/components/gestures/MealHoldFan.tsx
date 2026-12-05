@@ -10,7 +10,7 @@ import { HoldPowerLines } from './HoldPowerLines';
 import { useHoldTargets } from './PetalHubLauncher';
 import type { PowerLineOrigin, PowerLineTarget } from './powerLineMath';
 
-export type MealFanAction = 'search' | 'camera' | 'voice' | 'quick-add' | 'barcode';
+export type MealFanAction = 'search' | 'camera' | 'voice' | 'barcode';
 export interface MealFanUsual { id: string; label: string }
 export interface MealHoldFanProps {
   onTapAdd: () => void;

@@ -182,7 +182,6 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
           reasonText={captureError}
           {...(retryInput ? { onRetry: () => composer.capture(retryInput) } : {})}
           onSearchInstead={() => composer.openField(meal)}
-          onQuickAdd={() => composer.openField(meal, true)}
           onDismiss={activeDraft.clearError}
         />
       ) : null}

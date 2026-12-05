@@ -84,21 +84,26 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     expect(() => estimateTargetPreview({ ...input, ageYears: 17 })).toThrow();
   });
 
-  it('quick-adds calories and optional macros with unknown fiber, idempotency and Undo', async () => {
+  it('searches saved meals and database foods by calorie amount and respects energyUnit preference', async () => {
     const app = await open();
-    const first = await app.quickAdd({ kcal: 300, proteinG: 20, carbsG: 25, fatG: 10,
-      label: 'Lunch estimate', meal: 'Lunch', date: DATE, idempotencyKey: 'quick-lunch' });
-    expect(first.food.provenance_kind).toBe('user');
-    expect(first.nutrients).toMatchObject({ kcal: 300, protein_g: 20, carbs_g: 25, fat_g: 10, fiber_g: null });
-    expect(first.food.nutrients.fiber_g).toBeNull();
-    expect((await app.day(DATE)).totals.unknownCount.fiber_g).toBe(1);
-    expect(await app.quickAdd({ kcal: 999, meal: 'Dinner', date: DATE, idempotencyKey: 'quick-lunch' })).toEqual(first);
-    expect((await app.day(DATE)).totals.entryCount).toBe(1);
-    await app.undo(); expect(await app.deps.diary.getEntry(first.id)).toBeNull();
-    const caloriesOnly = await app.quickAdd({ kcal: 100, proteinG: null, meal: 'Snack', date: DATE, idempotencyKey: 'quick-snack' });
-    expect(caloriesOnly.nutrients).toMatchObject({ kcal: 100, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: null });
-    await expect(app.quickAdd({ kcal: -1, meal: 'Snack', idempotencyKey: 'invalid' })).rejects.toThrow();
-    await app.undo(); expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    await pack(app, HOME_PACK);
+    const roti = await food(app, 'roti');
+    const saved = await app.saveSavedMeal({
+      name: 'Three rotis',
+      items: [{ food: roti, quantity: { amount: 120, unit: 'g' } }],
+    });
+    const savedKcal = Math.round(calculateNutrition(roti, { amount: 120, unit: 'g' }).kcal);
+
+    const aroundThreeHundred = await app.search(String(savedKcal));
+    expect(aroundThreeHundred.yours.map(item => item.food.id)).toContain(`meal:${saved.id}`);
+    expect(aroundThreeHundred.database.length).toBeGreaterThan(0);
+
+    const aroundFiveHundred = await app.search('500 kcal');
+    expect(aroundFiveHundred.database[0]?.food.name).toBe('Dal & rice');
+
+    await app.updatePreferences({ energyUnit: 'kJ' });
+    const inKj = await app.search(String(Math.round(savedKcal * 4.184)));
+    expect(inKj.yours[0]?.food.id).toBe(`meal:${saved.id}`);
   });
 
   it('attaches personal units to read-only pack foods and learns the top three portions exactly once per confirmation', async () => {

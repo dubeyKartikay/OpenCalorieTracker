@@ -344,14 +344,13 @@ export interface AIFailedCardProps {
   reasonText: string;
   onRetry?: (() => void) | undefined;
   onSearchInstead: () => void;
-  onQuickAdd: () => void;
   onDismiss?: (() => void) | undefined;
 }
-export function AIFailedCard({ mealLabel, reasonText, onRetry, onSearchInstead, onQuickAdd, onDismiss }: AIFailedCardProps) {
+export function AIFailedCard({ mealLabel, reasonText, onRetry, onSearchInstead, onDismiss }: AIFailedCardProps) {
   return <View style={styles.failed}>
     <View style={styles.failedHead}><DoopIcon name="sparkle" size={17} color={colors.accent} /><Text style={styles.failedLabel}>{mealLabel ? `${mealLabel} · ` : ''}Draft not ready</Text>{onDismiss && <Pressable accessibilityRole="button" accessibilityLabel="Dismiss AI notice" onPress={onDismiss} style={styles.dismissButton}><DoopIcon name="close" size={14} color={colors.muted} /></Pressable>}</View>
     <Text style={styles.reason}>{reasonText}</Text>
-    <View style={ui.wrap}>{onRetry && <Button label="Retry" quiet onPress={onRetry} />}<Button label="Search instead" quiet onPress={onSearchInstead} /><Button label="Quick add" quiet onPress={onQuickAdd} /></View>
+    <View style={ui.wrap}>{onRetry && <Button label="Retry" quiet onPress={onRetry} />}<Button label="Search instead" quiet onPress={onSearchInstead} /></View>
   </View>;
 }
 

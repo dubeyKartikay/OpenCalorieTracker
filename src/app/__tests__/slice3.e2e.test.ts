@@ -90,7 +90,11 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect((await app.search('oats')).database.length).toBeGreaterThan(0);
     expect((await app.search('roti')).database[0]!.food.source_pack_id).toBe('custom-home-pack');
     expect(await app.resolveBarcode('8901262010016')).toMatchObject({ status: 'found', tier: 'pack' });
-    await app.quickAdd({ kcal: 250, meal: 'Lunch', date: DATE, idempotencyKey: 'wasm-confirm' });
+    await app.confirm({
+      food: foodRecordSchema.parse({ id: 'wasm-lunch', name: 'Lunch bowl', basis: 'per_serving', prep_state: 'prepared',
+        provenance_kind: 'user', nutrients: { kcal: 250, protein_g: 15, carbs_g: 30, fat_g: 8, fiber_g: null } }),
+      quantity: { amount: 1, unit: 'serving' }, meal: 'Lunch', date: DATE, idempotencyKey: 'wasm-confirm',
+    });
     expect((await app.day(DATE)).totals.nutrients!.kcal).toBe(250);
   });
 

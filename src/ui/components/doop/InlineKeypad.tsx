@@ -100,7 +100,7 @@ export interface InlineKeypadProps {
   doneDisabled?: boolean | undefined;
   maxDecimals?: number | undefined;
   allowDecimal?: boolean | undefined;
-  /** Optional character cap for numeric input (e.g. 5 for ml, 8 for quick add). */
+  /** Optional character cap for numeric input (e.g. 5 for ml). */
   maxLength?: number | undefined;
   /** When true, backspacing the final digit returns `''` instead of `'0'`. */
   allowEmpty?: boolean | undefined;

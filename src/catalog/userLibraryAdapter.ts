@@ -3,6 +3,7 @@ import type { FoodRecord, FoodUnit, NormalizedBarcode, NutrientAggregate, PackMe
 import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { foodKey } from '../storage/repos/shared';
+import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
 import { matchTier, mergeFoodUnits, normalizeSearchText, preferredPreparation, queryTokens } from './ranker';
 import type { FoodSourceAdapter, SearchCandidate, SearchOptions } from './types';
 
@@ -55,10 +56,41 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     return food ? this.personalUnits(food) : null;
   }
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
-    const tokens = queryTokens(query);
-    if (tokens.length === 0) return [];
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const calorieQuery = options.exactSavedMeals ? null : parseCalorieQuery(query, options.energyUnit);
+    if (calorieQuery) {
+      const [custom, recipes, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listRecipes(), this.library.listSavedMeals()]);
+      const foods = [
+        ...custom,
+        ...recipes.map((recipe) => this.loggable(`recipe:${recipe.id}`, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count)),
+        ...meals.map((meal) => this.loggable(`meal:${meal.id}`, meal.name, meal.items, null, null)),
+      ];
+      const matching = foods
+        .filter((food) => {
+          const kcal = defaultServingKcal(food);
+          return kcal >= calorieQuery.minKcal && kcal <= calorieQuery.maxKcal;
+        })
+        .sort((a, b) =>
+          compareCalorieFoods(a, b, calorieQuery) ||
+          normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) ||
+          a.id.localeCompare(b.id),
+        )
+        .slice(0, limit);
+      const unitsByKey = await this.library.listUserFoodUnitsForKeys(matching.map((food) => foodKey(food)));
+      return matching.map((food, index) => ({
+        food: this.mergePersonalUnits(food, unitsByKey.get(foodKey(food)) ?? []),
+        bucket: this.bucket,
+        sourceLabel: 'Yours',
+        packPriority: 0,
+        matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
+        prepStateMatch: false,
+        withinPackRank: index,
+        matchedAlias: null,
+      }));
+    }
+    const tokens = queryTokens(query);
+    if (tokens.length === 0) return [];
     const [custom, recipes, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listRecipes(), this.library.listSavedMeals()]);
     const matchingMeals = options.exactSavedMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
     const foods = [...custom,

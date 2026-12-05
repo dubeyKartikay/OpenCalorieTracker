@@ -77,7 +77,10 @@ export class FoodSourceRegistry {
       if (!personal?.length) return candidate;
       return { ...candidate, food: { ...candidate.food, units: mergeFoodUnits(candidate.food.units, personal) } };
     });
-    const ranked = rankCandidates(merged, query, options.preferredPrepState);
+    const ranked = rankCandidates(merged, query, options.preferredPrepState, {
+      ...(options.energyUnit !== undefined ? { energyUnit: options.energyUnit } : {}),
+      allowCalorieMatch: !options.exactSavedMeals,
+    });
     const limit = options.limit ?? 50;
     return { yours: ranked.filter((candidate) => candidate.bucket === 'yours').slice(0, limit), database: ranked.filter((candidate) => candidate.bucket === 'database').slice(0, limit) };
   }

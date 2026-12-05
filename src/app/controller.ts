@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, exportBundleV1Schema, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, resolveQuantityToBasis, scaleNutrients, sumNutrients } from '../domain';
 import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
-import { UserLibraryAdapter, validatePackDatabase } from '../catalog';
-import type { FoodSourceRegistry } from '../catalog';
+import { parseCalorieQuery, UserLibraryAdapter, validatePackDatabase } from '../catalog';
+import type { FoodSourceRegistry, SearchOptions } from '../catalog';
 import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundleV1, foodKey, restoreBundleV1 } from '../storage';
 import type { PacksRepo, SavedMeal, SqlDatabase } from '../storage';
 import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
@@ -256,7 +256,13 @@ export class AppController {
       throw error;
     }
   }
-  search(query: string) { return this.deps.catalog.search(query); }
+  async search(query: string, options: SearchOptions = {}) {
+    if (options.energyUnit === undefined && !options.exactSavedMeals && parseCalorieQuery(query) !== null) {
+      const { energyUnit } = await this.getPreferences();
+      return this.deps.catalog.search(query, { ...options, energyUnit });
+    }
+    return this.deps.catalog.search(query, options);
+  }
   async preview(food: FoodRecord, quantity: Quantity) {
     if (!food.source_pack_id && /^(recipe:|meal:)/.test(food.id)) {
       return this.deps.catalog.userLibrary.getNutritionForQuantity(food.id, quantity, food.units);
@@ -517,13 +523,6 @@ export class AppController {
     this.refresh(); return preferences;
   }
   estimateTargetPreview(input: TargetInputs) { return estimateTargetPreview(input); }
-  async quickAdd(input: { kcal: number; proteinG?: number | null; carbsG?: number | null; fatG?: number | null; label?: string; meal: string; date?: string; idempotencyKey: string }) {
-    // V1 requires numeric macros; omitted macros use zero, while optional fiber stays unknown.
-    const food = foodRecordSchema.parse({ id: generateId(), name: input.label ?? 'Quick add',
-      prep_state: 'unknown', basis: 'per_serving', provenance_kind: 'user',
-      nutrients: { kcal: input.kcal, protein_g: input.proteinG ?? 0, carbs_g: input.carbsG ?? 0, fat_g: input.fatG ?? 0, fiber_g: null } });
-    return this.confirm({ ...input, food, quantity: { amount: 1, unit: 'serving' } });
-  }
   listSavedMeals() { return this.deps.library.listSavedMeals(); }
   async saveSavedMeal(input: { id?: string; name: string; items: RecipeIngredient[]; pinned?: boolean }) {
     const meal = await this.deps.userDb.withTransactionAsync(async tx => {

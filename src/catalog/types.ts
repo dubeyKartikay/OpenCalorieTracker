@@ -1,6 +1,6 @@
 import type { FoodRecord, NormalizedBarcode, PackMeta, PrepState } from '../domain';
 
-export interface SearchOptions { limit?: number; preferredPrepState?: PrepState; exactSavedMeals?: boolean }
+export interface SearchOptions { limit?: number; preferredPrepState?: PrepState; exactSavedMeals?: boolean; energyUnit?: 'kcal' | 'kJ' }
 export interface SearchCandidate {
   food: FoodRecord;
   bucket: 'yours' | 'database';

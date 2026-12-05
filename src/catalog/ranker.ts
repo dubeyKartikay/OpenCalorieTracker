@@ -1,4 +1,5 @@
 import type { PrepState } from '../domain';
+import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery, type EnergyUnit } from './calorieQuery';
 import type { SearchCandidate } from './types';
 
 export function normalizeSearchText(value: string): string {
@@ -18,7 +19,24 @@ export function matchTier(name: string, query: string): SearchCandidate['matchTi
 export function preferredPreparation(query: string, explicit?: PrepState): PrepState | undefined {
   return explicit ?? (queryTokens(query).find((token) => ['raw', 'cooked', 'prepared'].includes(token)) as PrepState | undefined);
 }
-export function rankCandidates(candidates: readonly SearchCandidate[], query: string, preferredPrepState?: PrepState): SearchCandidate[] {
+export function rankCandidates(
+  candidates: readonly SearchCandidate[],
+  query: string,
+  preferredPrepState?: PrepState,
+  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean },
+): SearchCandidate[] {
+  const calorieQuery = options?.allowCalorieMatch === false ? null : parseCalorieQuery(query, options?.energyUnit);
+  if (calorieQuery) {
+    return candidates.map((candidate) => ({
+      ...candidate,
+      matchTier: calorieMatchTier(defaultServingKcal(candidate.food), calorieQuery),
+      prepStateMatch: false,
+    })).sort((a, b) =>
+      Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
+      compareCalorieFoods(a.food, b.food, calorieQuery) ||
+      a.packPriority - b.packPriority || a.withinPackRank - b.withinPackRank ||
+      (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') || a.food.id.localeCompare(b.food.id));
+  }
   const prep = preferredPreparation(query, preferredPrepState);
   return candidates.map((candidate) => ({
     ...candidate,
@@ -28,7 +46,7 @@ export function rankCandidates(candidates: readonly SearchCandidate[], query: st
     Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
     a.matchTier - b.matchTier || Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
     a.packPriority - b.packPriority || a.withinPackRank - b.withinPackRank ||
-    a.food.source_pack_id?.localeCompare(b.food.source_pack_id ?? '') || a.food.id.localeCompare(b.food.id));
+    (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') || a.food.id.localeCompare(b.food.id));
 }
 
 export function mergeFoodUnits(base: import('../domain').FoodUnit[], personal: import('../domain').FoodUnit[]): import('../domain').FoodUnit[] {

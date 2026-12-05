@@ -269,7 +269,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
                       if (kind === 'camera') composer.openCamera(meal);
                       else if (kind === 'voice') composer.voice(meal);
                       else if (kind === 'barcode') composer.openBarcode(meal);
-                      else composer.openField(meal, kind === 'quick-add');
+                      else composer.openField(meal);
                     }}
                     {...(usual ? { usual: { id: usual.id, label: usual.name }, onSelectUsual: () => { if (!blocked) commitUsual(usual, meal); } } : {})}
                   />

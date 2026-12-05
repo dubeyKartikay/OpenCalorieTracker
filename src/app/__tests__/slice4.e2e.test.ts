@@ -140,7 +140,11 @@ describe('Slice 4 against real Node SQLite', () => {
 
   it('exports confirmed diary snapshots safely and preserves the EWMA in weight CSV', async () => {
     const app = await open();
-    const entry = await app.quickAdd({ kcal: 250, label: '=1+1', meal: '@Lunch', date: DATE, idempotencyKey: 'csv' });
+    const entry = await app.confirm({
+      food: foodRecordSchema.parse({ id: 'csv-food', name: '=1+1', basis: 'per_serving', prep_state: 'unknown',
+        provenance_kind: 'user', nutrients: { kcal: 250, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: null } }),
+      quantity: { amount: 1, unit: 'serving' }, meal: '@Lunch', date: DATE, idempotencyKey: 'csv',
+    });
     await app.deps.diary.upsertDraft({ ...entry, id: generateId(), idempotency_key: 'csv-draft', food: { ...entry.food, name: 'Unconfirmed' } });
     const rows = (await app.exportDiaryCsv()).trimEnd().split('\r\n').map(row => row.split(','));
     expect(rows).toHaveLength(2);

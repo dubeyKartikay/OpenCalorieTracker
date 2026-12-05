@@ -8,28 +8,21 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime, useAsyncResource, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
 import { availableUnits, defaultQuantity } from '../../../app/controller';
 import { calculateNutrition, generateId, type DiaryEntrySnapshot, type FoodRecord, type NutrientProfile, type Quantity } from '../../../domain';
-import type { SearchCandidate } from '../../../catalog';
+import { parseCalorieQuery, type SearchCandidate } from '../../../catalog';
 import { foodKey } from '../../../storage';
 import { paginateList } from '../../format';
 import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
-import { colors, fontFace, macroColors, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
+import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
 import { GLOBAL_UNITS, kindOf, labelOf, PortionEditor, usualQuantity, withUnits } from '../FoodSearch';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
-import { InlineKeypad } from '../doop/InlineKeypad';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
-import { Button, energyValue, ErrorMessage, Muted, number, toCanonicalKcal } from '../primitives';
+import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
 import { SparklePromptRow } from './DraftCards';
 import { consumePendingMealPhoto } from './pendingMealPhoto';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
-
-type QuickField = 'kcal' | 'protein' | 'carbs' | 'fat';
-type QuickValues = Record<QuickField, string>;
-const emptyQuick = (): QuickValues => ({ kcal: '', protein: '', carbs: '', fat: '' });
-const isNumeric = (value: string) => /^\d*\.?\d*$/.test(value.trim()) && /\d/.test(value);
-const parsed = (value: string) => value.trim() === '' ? null : Number(value);
 
 export interface UseMealInlineComposerOptions {
   date: string;
@@ -60,9 +53,6 @@ export function useMealInlineComposer({
   const descriptionRef = useRef('');
   const [selectedCandidate, setSelectedCandidate] = useState<SearchCandidate | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [quick, setQuick] = useState<QuickValues>(emptyQuick);
-  const [selected, setSelected] = useState<QuickField>('protein');
   const [resultsPageState, setResultsPageState] = useState<SearchPagerState>({ query: '', anchorIndex: 0 });
   const composerSessionRef = useRef(0);
   const [composerSession, setComposerSession] = useState(0);
@@ -75,31 +65,21 @@ export function useMealInlineComposer({
   }, []);
 
   const unit = preferences.value?.energyUnit ?? 'kcal';
-  const typingNumber = isNumeric(description);
-  const showQuick = !!fieldMeal && !photo && (quickOpen || typingNumber);
-  const liveQuery = fieldMeal && !typingNumber ? description.trim() : '';
+  const liveQuery = fieldMeal ? description.trim() : '';
+  const calorieQuery = useMemo(
+    () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
+    [description, fieldMeal, photo, unit],
+  );
   const search = useCatalogSearch(liveQuery);
   const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
   const localMatches = liveQuery && search.value ? [...search.value.yours, ...search.value.database] : [];
   const blocked = action.busy || activeDraft.busy;
-
-  useEffect(() => { if (showQuick) Keyboard.dismiss(); }, [showQuick]);
 
   const changeDescription = (value: string) => {
     descriptionRef.current = value;
     setDescription(value);
     setSelectedCandidate(null);
     onNotice?.('');
-    if (!photo && isNumeric(value)) {
-      setQuickOpen(true);
-      setSelected('kcal');
-      setQuick(old => ({ ...old, kcal: value.trim() }));
-    } else if (value.trim()) {
-      setQuickOpen(false);
-      setQuick(old => ({ ...old, kcal: '' }));
-    } else {
-      setQuick(old => ({ ...old, kcal: '' }));
-    }
   };
 
   const voiceSession = useVoiceDictation({
@@ -128,14 +108,12 @@ export function useMealInlineComposer({
     setDescription('');
     setSelectedCandidate(null);
     setPhoto(null);
-    setQuickOpen(false);
-    setQuick(emptyQuick());
     setResultsPageState({ query: '', anchorIndex: 0 });
     onNotice?.('');
     Keyboard.dismiss();
   }, [bumpComposerSession, onNotice, voiceSession]);
 
-  const openField = useCallback((meal = defaultMeal, quickAdd = false) => {
+  const openField = useCallback((meal = defaultMeal) => {
     bumpComposerSession();
     voiceSession.cancel();
     fieldMealRef.current = meal;
@@ -144,9 +122,6 @@ export function useMealInlineComposer({
     setDescription('');
     setSelectedCandidate(null);
     setPhoto(null);
-    setQuickOpen(quickAdd);
-    setQuick(emptyQuick());
-    setSelected(quickAdd ? 'kcal' : 'protein');
     setResultsPageState({ query: '', anchorIndex: 0 });
     onNotice?.('');
     activeDraft.clearError();
@@ -180,14 +155,6 @@ export function useMealInlineComposer({
     });
     return () => sub.remove();
   }, [clearSelectedCandidate, closeField, fieldMeal, selectedCandidate]));
-
-  const changeQuick = (value: string) => {
-    setQuick(old => ({ ...old, [selected]: value }));
-    if (selected === 'kcal') {
-      descriptionRef.current = value;
-      setDescription(value);
-    }
-  };
 
   const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
     const resolvedInput = captureInput ?? {
@@ -234,16 +201,9 @@ export function useMealInlineComposer({
         descriptionRef.current = '';
         setFieldMeal(pending.meal);
         setDescription('');
-        setQuick(emptyQuick());
-        setSelected('protein');
         setResultsPageState({ query: '', anchorIndex: 0 });
-      } else if (isNumeric(descriptionRef.current)) {
-        descriptionRef.current = '';
-        setDescription('');
-        setQuick(emptyQuick());
       }
       setSelectedCandidate(null);
-      setQuickOpen(false);
       setPhoto(pending.photo);
       onNotice?.('');
     }
@@ -257,7 +217,7 @@ export function useMealInlineComposer({
       voiceSession.stop();
       return;
     }
-    const existing = fieldMeal === meal && !typingNumber ? description : '';
+    const existing = fieldMeal === meal ? description : '';
     if (fieldMeal !== meal) {
       bumpComposerSession();
       fieldMealRef.current = meal;
@@ -266,17 +226,9 @@ export function useMealInlineComposer({
       setDescription('');
       setSelectedCandidate(null);
       setPhoto(null);
-      setQuickOpen(false);
-      setQuick(emptyQuick());
-      setSelected('protein');
       setResultsPageState({ query: '', anchorIndex: 0 });
       activeDraft.clearError();
-    } else if (typingNumber) {
-      descriptionRef.current = '';
-      setDescription('');
-      setSelectedCandidate(null);
     }
-    setQuickOpen(false);
     setSelectedCandidate(null);
     onNotice?.('');
     inputRef.current?.blur();
@@ -296,29 +248,6 @@ export function useMealInlineComposer({
     });
   };
 
-  const logQuick = () => {
-    const kcalValue = parsed(quick.kcal);
-    if (!fieldMeal || kcalValue == null || !Number.isFinite(kcalValue) || kcalValue <= 0) return;
-    const destination = fieldMeal;
-    const activeSession = composerSessionRef.current;
-    void action.run(async () => {
-      await controller.quickAdd({
-        kcal: toCanonicalKcal(kcalValue, unit),
-        proteinG: parsed(quick.protein),
-        carbsG: parsed(quick.carbs),
-        fatG: parsed(quick.fat),
-        meal: destination,
-        date,
-        idempotencyKey: generateId(),
-      });
-      hapticSuccess();
-      if (composerSessionRef.current === activeSession) {
-        closeField();
-      }
-      onLogged?.(destination);
-    });
-  };
-
   const saveOfflinePhoto = (meal: string) => {
     if (!photo) return;
     const activeSession = composerSessionRef.current;
@@ -332,15 +261,6 @@ export function useMealInlineComposer({
     });
   };
 
-  const collapseQuick = () => {
-    voiceSession.cancel();
-    descriptionRef.current = '';
-    setQuickOpen(false);
-    setDescription('');
-    setSelectedCandidate(null);
-    setSelected('kcal');
-  };
-
   return {
     date,
     unit,
@@ -352,12 +272,8 @@ export function useMealInlineComposer({
     selectedCandidate,
     photo,
     setPhoto,
-    quickOpen,
-    quick,
-    selected,
-    setSelected,
-    showQuick,
     liveQuery,
+    calorieQuery,
     search,
     searchPending,
     localMatches,
@@ -373,15 +289,12 @@ export function useMealInlineComposer({
     clearSelectedCandidate,
     finishFoodAdd,
     changeDescription,
-    changeQuick,
     capture,
     openCamera,
     openBarcode,
     voice,
     logFood,
-    logQuick,
     saveOfflinePhoto,
-    collapseQuick,
   };
 }
 
@@ -1028,12 +941,8 @@ export function MealComposerField({
     selectedCandidate,
     photo,
     setPhoto,
-    quickOpen,
-    quick,
-    selected,
-    setSelected,
-    showQuick,
     liveQuery,
+    calorieQuery,
     search,
     searchPending,
     localMatches,
@@ -1053,9 +962,7 @@ export function MealComposerField({
     openBarcode,
     voice,
     logFood,
-    logQuick,
     saveOfflinePhoto,
-    collapseQuick,
   } = composer;
 
   const loggedMealsByFoodKey = useMemo(() => {
@@ -1102,25 +1009,27 @@ export function MealComposerField({
         )}
         <TextInput
           ref={inputRef}
-          autoFocus={!quickOpen && !voiceSession.active && !photo && !selectedCandidate}
+          autoFocus={!voiceSession.active && !photo && !selectedCandidate}
           accessibilityLabel={`Add food to ${meal}`}
-          placeholder={fill ? `Search food for ${meal}` : meal}
+          placeholder={fill ? `Search food or calories for ${meal}` : meal}
           placeholderTextColor={colors.muted}
           selectionColor={colors.accent}
           value={description}
           onChangeText={changeDescription}
           editable={!blocked}
-          showSoftInputOnFocus={!showQuick && !voiceSession.active}
+          showSoftInputOnFocus={!voiceSession.active}
           onPressIn={() => {
             if (voiceSession.active) voiceSession.stop();
             if (selectedCandidate) clearSelectedCandidate();
           }}
           onFocus={() => {
-            if (showQuick) setSelected('kcal');
             if (selectedCandidate) clearSelectedCandidate();
           }}
           style={styles.mealInput}
-          onSubmitEditing={() => { if (showQuick) logQuick(); else if (description.trim() || photo) capture(); }}
+          onSubmitEditing={() => {
+            if (calorieQuery && !photo) Keyboard.dismiss();
+            else if (description.trim() || photo) capture();
+          }}
           returnKeyType="done"
         />
         <View style={styles.fieldActions}>
@@ -1129,40 +1038,18 @@ export function MealComposerField({
         </View>
       </View>
 
-      {!showQuick && (
-        selectedCandidate ? (
-          fill ? (
-            <ScrollView
-              ref={cardScrollRef}
-              scrollEventThrottle={16}
-              onScroll={event => { cardScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              style={styles.stageCardScroll}
-              contentContainerStyle={styles.stageCardContent}
-            >
-              <RevealPanel visible direction="down">
-                <InlineFoodAddCard
-                  key={foodKey(selectedCandidate.food)}
-                  candidate={selectedCandidate}
-                  meal={meal}
-                  date={date}
-                  energyUnit={unit}
-                  entries={entries}
-                  onBack={clearSelectedCandidate}
-                  onAdded={addedMeals => finishFoodAdd(addedMeals, composerSession)}
-                  onEnsureVisible={ensureCardVisible}
-                />
-              </RevealPanel>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Back to search results"
-                onPress={clearSelectedCandidate}
-                style={styles.stageTapOffFill}
-              />
-            </ScrollView>
-          ) : (
-            <RevealPanel visible direction="down" style={styles.addCardWrap}>
+      {selectedCandidate ? (
+        fill ? (
+          <ScrollView
+            ref={cardScrollRef}
+            scrollEventThrottle={16}
+            onScroll={event => { cardScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            style={styles.stageCardScroll}
+            contentContainerStyle={styles.stageCardContent}
+          >
+            <RevealPanel visible direction="down">
               <InlineFoodAddCard
                 key={foodKey(selectedCandidate.food)}
                 candidate={selectedCandidate}
@@ -1172,77 +1059,83 @@ export function MealComposerField({
                 entries={entries}
                 onBack={clearSelectedCandidate}
                 onAdded={addedMeals => finishFoodAdd(addedMeals, composerSession)}
-                onEnsureVisible={onEnsureVisible}
+                onEnsureVisible={ensureCardVisible}
               />
             </RevealPanel>
-          )
-        ) : (
-          <View style={[styles.typing, fill && styles.typingFill]}>
-            <View style={styles.sparkleSlot}>
-              {description.trim() || photo ? (
-                <SparklePromptRow
-                  summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Draft this photo' : 'Connect ChatGPT to draft this meal'}
-                  busy={activeDraft.busy}
-                  disabled={action.busy || ai.loading || !ai.value}
-                  onPress={() => capture()}
-                />
-              ) : (
-                <View style={styles.sparkleHint}>
-                  <DoopIcon name="sparkle" size={15} color={colors.muted} />
-                  <Text numberOfLines={1} style={styles.sparkleHintText}>Type a food, describe a meal, or enter calories</Text>
-                </View>
-              )}
-            </View>
-            <LocalFoodSearchPager
-              fill={fill}
-              query={liveQuery}
-              candidates={localMatches}
-              pending={searchPending}
-              error={search.error ?? ai.error}
-              energyUnit={unit}
-              disabled={blocked}
-              emptyMessage="No local matches. Draft with AI or type calories."
-              addLabel={food => `Add ${food.name} to ${meal}`}
-              onAdd={food => logFood(food, meal)}
-              onSelectCandidate={selectCandidate}
-              onLongPress={openFoodDetail}
-              longPressLabel={food => `Open full nutrition for ${food.name}`}
-              loggedMealsForFood={food => loggedMealsByFoodKey.get(foodKey(food)) ?? []}
-              footerHint="Tap to add · Hold for nutrition"
-              onBackdropPress={fill ? closeField : undefined}
-              pageState={resultsPageState}
-              onPageStateChange={setResultsPageState}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to search results"
+              onPress={clearSelectedCandidate}
+              style={styles.stageTapOffFill}
             />
-          </View>
+          </ScrollView>
+        ) : (
+          <RevealPanel visible direction="down" style={styles.addCardWrap}>
+            <InlineFoodAddCard
+              key={foodKey(selectedCandidate.food)}
+              candidate={selectedCandidate}
+              meal={meal}
+              date={date}
+              energyUnit={unit}
+              entries={entries}
+              onBack={clearSelectedCandidate}
+              onAdded={addedMeals => finishFoodAdd(addedMeals, composerSession)}
+              onEnsureVisible={onEnsureVisible}
+            />
+          </RevealPanel>
         )
-      )}
-
-      <RevealPanel visible={showQuick} direction="down">
-        <View style={styles.quickHeader}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Close quick add" accessibilityState={{ expanded: true }} onPress={collapseQuick} style={styles.quickToggle}>
-            <Text style={styles.quickLabel}>Quick add</Text>
-            <View style={{ transform: [{ rotate: '180deg' }] }}><DoopIcon name="chevronDown" size={12} color={colors.muted} /></View>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Edit energy in ${unit}`} onPress={() => { hapticSelection(); setSelected('kcal'); }} style={styles.quickEnergyButton}>
-            <Text style={styles.quickEnergy}>{quick.kcal || '—'}<Text style={styles.quickUnit}> {unit}</Text></Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Log quick add to ${meal}`} disabled={blocked || !quick.kcal || !Number.isFinite(Number(quick.kcal)) || Number(quick.kcal) <= 0} onPress={logQuick} style={styles.quickAdd}><DoopIcon name="plus" size={17} color={colors.muted} /></Pressable>
+      ) : (
+        <View style={[styles.typing, fill && styles.typingFill]}>
+          <View style={styles.sparkleSlot}>
+            {calorieQuery && !photo ? (
+              <View style={styles.sparkleHint}>
+                <DoopIcon name="search" size={15} color={colors.accent} />
+                <Text numberOfLines={1} style={styles.sparkleHintText}>
+                  {calorieQuery.isRange
+                    ? `Meals between ${number(energyValue(calorieQuery.minKcal, calorieQuery.unit))}–${number(energyValue(calorieQuery.maxKcal, calorieQuery.unit))} ${calorieQuery.unit}`
+                    : `Meals around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}`}
+                </Text>
+              </View>
+            ) : description.trim() || photo ? (
+              <SparklePromptRow
+                summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Draft this photo' : 'Connect ChatGPT to draft this meal'}
+                busy={activeDraft.busy}
+                disabled={action.busy || ai.loading || !ai.value}
+                onPress={() => capture()}
+              />
+            ) : (
+              <View style={styles.sparkleHint}>
+                <DoopIcon name="sparkle" size={15} color={colors.muted} />
+                <Text numberOfLines={1} style={styles.sparkleHintText}>Type a food, describe a meal, or enter calories</Text>
+              </View>
+            )}
+          </View>
+          <LocalFoodSearchPager
+            fill={fill}
+            query={liveQuery}
+            candidates={localMatches}
+            pending={searchPending}
+            error={search.error ?? ai.error}
+            energyUnit={unit}
+            disabled={blocked}
+            emptyMessage={calorieQuery
+              ? (calorieQuery.isRange
+                ? 'No meals found in that calorie range.'
+                : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
+              : 'No local matches. Try another search or draft with AI.'}
+            addLabel={food => `Add ${food.name} to ${meal}`}
+            onAdd={food => logFood(food, meal)}
+            onSelectCandidate={selectCandidate}
+            onLongPress={openFoodDetail}
+            longPressLabel={food => `Open full nutrition for ${food.name}`}
+            loggedMealsForFood={food => loggedMealsByFoodKey.get(foodKey(food)) ?? []}
+            footerHint="Tap to add · Hold for nutrition"
+            onBackdropPress={fill ? closeField : undefined}
+            pageState={resultsPageState}
+            onPageStateChange={setResultsPageState}
+          />
         </View>
-        <View style={styles.macroCells}>{([
-          ['P', 'protein', macroColors.protein], ['C', 'carbs', macroColors.carbs], ['F', 'fat', macroColors.fat],
-        ] as const).map(([label, key, color], index) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={`Edit ${key}, ${quick[key] || 'unknown'} grams`} accessibilityState={{ selected: selected === key }} onPress={() => { hapticSelection(); setSelected(key); }} style={[styles.macroCell, index > 0 && styles.macroCellDivider, selected === key && styles.macroCellActive]}>
-          <Text style={[styles.macroKey, { color }]}>{label}</Text>
-          <Text style={styles.macroValue}>{quick[key] || '—'}<Text style={styles.macroUnit}> g</Text></Text>
-        </Pressable>)}</View>
-      </RevealPanel>
-      {fill && showQuick ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close quick add"
-          onPress={closeField}
-          style={styles.stageTapOffFill}
-        />
-      ) : null}
+      )}
 
       <RevealPanel visible={!!photo} direction="down" style={styles.fieldOptions}>
         <Button label="Save offline" quiet disabled={blocked} onPress={() => saveOfflinePhoto(meal)} />
@@ -1373,7 +1266,7 @@ export function MealComposerStage({
   if (!mounted) return null;
 
   const keyboardOverlap =
-    !composer.showQuick && !composer.voiceSession.active
+    !composer.voiceSession.active
       ? measuredOverlap
       : 0;
   const maxWidth = isExpanded ? 760 : 540;
@@ -1415,7 +1308,7 @@ export function MealComposerStage({
           />
         </View>
 
-        {(composer.voiceSession.active || composer.showQuick) && (
+        {composer.voiceSession.active && (
           <View style={styles.stageFooter}>
             <MealComposerFooter composer={composer} />
           </View>
@@ -1426,23 +1319,8 @@ export function MealComposerStage({
 }
 
 export function MealComposerFooter({ composer }: { composer: MealInlineComposerController }) {
-  const { voiceSession, showQuick, quick, selected, changeQuick } = composer;
-  return <>
-    <VoiceDock visible={voiceSession.active} level={voiceSession.level} onStop={voiceSession.stop} />
-    <RevealPanel visible={!voiceSession.active && showQuick} direction="up">
-      <View style={styles.keypad} accessibilityLabel="Quick add numeric keypad">
-        <InlineKeypad
-          bare
-          showReadout={false}
-          value={quick[selected]}
-          onChange={changeQuick}
-          maxDecimals={2}
-          maxLength={8}
-          allowEmpty
-        />
-      </View>
-    </RevealPanel>
-  </>;
+  const { voiceSession } = composer;
+  return <VoiceDock visible={voiceSession.active} level={voiceSession.level} onStop={voiceSession.stop} />;
 }
 
 const styles = StyleSheet.create({
@@ -1519,19 +1397,4 @@ const styles = StyleSheet.create({
   addCardEnergyUnit: { ...fontFace('semibold'), color: colors.muted, fontSize: 11 },
   fieldOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingBottom: 8 },
   stageErrorWrap: { paddingVertical: 6 },
-  quickHeader: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.hairline },
-  quickToggle: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, paddingLeft: 6 },
-  quickLabel: { ...fontFace('semibold'), color: colors.muted, fontSize: 12 },
-  quickEnergyButton: { minHeight: 44, justifyContent: 'center' },
-  quickEnergy: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], fontSize: 24, color: colors.ink },
-  quickUnit: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
-  quickAdd: { width: 44, height: 44, borderWidth: 1, borderColor: colors.hairline, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
-  macroCells: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.hairline },
-  macroCell: { flex: 1, height: 48, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 5, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  macroCellDivider: { borderLeftWidth: 1, borderLeftColor: colors.hairline },
-  macroCellActive: { backgroundColor: colors.raised, borderBottomColor: colors.accent },
-  macroKey: { ...fontFace('bold'), fontSize: 10 },
-  macroValue: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], color: colors.ink, fontSize: 16 },
-  macroUnit: { ...fontFace('semibold'), color: colors.muted, fontSize: 10 },
-  keypad: { paddingTop: 10, paddingBottom: 8, paddingHorizontal: 12, marginHorizontal: -20, backgroundColor: colors.dock, borderTopWidth: 1, borderTopColor: colors.hairline },
 });

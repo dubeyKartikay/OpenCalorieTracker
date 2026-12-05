@@ -64,9 +64,9 @@ export default function Today() {
     setFanMeal(null);
   });
 
-  const openMealComposer = (meal?: string, quickAdd = false) => {
+  const openMealComposer = (meal?: string) => {
     setWaterExpanded(false);
-    composer.openField(meal, quickAdd);
+    composer.openField(meal);
   };
 
   const blocked = action.busy || composer.blocked;
@@ -160,7 +160,7 @@ export default function Today() {
                       setFanMeal(current => open ? meal : current === meal ? null : current);
                     }}
                     onTapAdd={() => openMealComposer(meal)}
-                    onSelectAction={kind => { if (kind === 'camera') composer.openCamera(meal); else if (kind === 'voice') { setWaterExpanded(false); composer.voice(meal); } else if (kind === 'barcode') composer.openBarcode(meal); else openMealComposer(meal, kind === 'quick-add'); }}
+                    onSelectAction={kind => { if (kind === 'camera') composer.openCamera(meal); else if (kind === 'voice') { setWaterExpanded(false); composer.voice(meal); } else if (kind === 'barcode') composer.openBarcode(meal); else openMealComposer(meal); }}
                     {...(usual ? { usual: { id: usual.id, label: usual.name }, onSelectUsual: () => { if (!blocked) commit(usual, meal); } } : {})} />
                 }
               />
