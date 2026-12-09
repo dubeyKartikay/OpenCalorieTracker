@@ -162,3 +162,17 @@ To curate the full IndicRecipeNutri + RecipeDB corpus, compute all 11 pack nutri
    node tools/india-pipeline/src/buildCuratedPack.mjs --out tools/india-pipeline/dist/final/india.octpack.sqlite
    ```
    Produces a validated SQLite food pack containing all verified Indian dishes + all 542 IFCT 2017 base ingredients, serving-weight units, aliases, and FTS5 search index.
+
+## RecipeDB pilot for six cuisines
+
+Build local research packs for American, French, Japanese, Thai, Vietnamese and Chinese recipes with the same nutrient calculator:
+
+```powershell
+node tools/india-pipeline/src/recipeDbCuisinePilot.mjs --full-country VN
+node tools/india-pipeline/src/mapUniqueIngredientsDeepSeek.mjs --input tools/india-pipeline/dist/recipe-db-cuisines/mapping-input.jsonl.gz --outDir tools/india-pipeline/dist/recipe-db-cuisines/mapping --minCount 1
+node tools/india-pipeline/src/recipeDbCuisinePilot.mjs --offline --full-country VN --dict tools/india-pipeline/dist/recipe-db-cuisines/mapping/ingredient_dictionary_latest.json
+```
+
+The first run samples four listing pages and searches six staple names per cuisine. `--full-country VN` reads every page shown on the Vietnamese listing. `--all-pages` expands the scan to the other listings. Use `--config` to point to a build configuration with IFCT and USDA data paths. The pilot caches parsed listings under `dist/recipe-db-cuisines/source/` and writes per-recipe audits and `summary.json` beside the packs.
+
+Servings come from explicit numeric counts. The pilot holds out recipes that fail the nutrient checks and preserves the source recipe title. Passing the checks still leaves serving weights and nutrient values as estimates. RecipeDB can return rows with a different cuisine than the requested one, so the report counts those rows separately. RecipeDB source data is [CC BY-NC-SA 3.0](https://cosylab.iiitd.edu.in/recipedb/FAQ).

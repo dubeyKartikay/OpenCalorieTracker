@@ -129,9 +129,9 @@ export function SwipeToPinRow({
         runOnJS(notifyArmedChange)(isArmed === 1);
       }
     })
-    .onEnd(event => {
+    .onEnd((event, success) => {
       const offset = computeSwipePinOffset(event.translationX);
-      const commit = shouldCommitSwipePin(offset, event.velocityX);
+      const commit = success && shouldCommitSwipePin(offset, event.velocityX);
       armedSV.set(0);
       if (reducedMotion) {
         translateX.set(withTiming(0, { duration: 120 }));

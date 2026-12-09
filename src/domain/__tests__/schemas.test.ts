@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  diaryDaySchema, diaryEntrySnapshotSchema, exportBundleV1Schema, foodRecordSchema,
-  foodUnitSchema, goalPeriodSchema, nutrientProfileSchema, packMetaSchema, recipeSchema,
+  diaryDaySchema, diaryEntrySnapshotSchema, exportBundleSchema, foodRecordSchema,
+  foodUnitSchema, goalPeriodSchema, nutrientProfileSchema, packMetaSchema, mealTemplateSchema,
 } from '../schemas';
 import { batch, entry, food, goal, nextId, nutrients, weighIn } from './fixtures';
 
@@ -50,16 +50,16 @@ describe('canonical schemas', () => {
   });
   it('round-trips all documented bundle fields, frozen history, nulls and attribution', () => {
     const cookedBatch = batch();
-    const recipe = recipeSchema.parse({ id: cookedBatch.recipe_id, name: 'My recipe', version: 1, ingredients: cookedBatch.ingredients, cooked_weight_g: 1600, servings_count: 4, notes: 'Private note' });
+    const recipe = mealTemplateSchema.parse({ id: cookedBatch.recipe_id, name: 'My recipe', version: 1, ingredients: cookedBatch.ingredients, cooked_weight_g: 1600, servings_count: 4, notes: 'Private note' });
     const pack = packMetaSchema.parse({ pack_id: 'usda', name: 'USDA', version: '2026.1', kind: 'reference', region: 'US', license: 'CC0', attribution_text: 'USDA FoodData Central', attribution_url: 'https://fdc.nal.usda.gov/', schema_version: 1 });
-    const bundle = exportBundleV1Schema.parse({
-      schema_version: 1, exported_at: '2026-11-23T12:00:00Z',
+    const bundle = exportBundleSchema.parse({
+      schema_version: 2, exported_at: '2026-11-23T12:00:00Z',
       diary_days: [{ date: '2026-11-23', completeness: 'partial', entries: [entry()] }],
-      custom_foods: [food({ id: nextId(), provenance_kind: 'user' })], recipes: [recipe], recipe_batches: [cookedBatch],
+      custom_foods: [food({ id: nextId(), provenance_kind: 'user' })], meals: [recipe], recipe_batches: [cookedBatch],
       goal_periods: [goal('2026-11-23')], weigh_ins: [weighIn('2026-11-23', 80)], packs: [pack],
     });
-    expect(exportBundleV1Schema.parse(JSON.parse(JSON.stringify(bundle)))).toEqual(bundle);
-    expect(() => exportBundleV1Schema.parse({ ...bundle, schema_version: 2 })).toThrow();
-    expect(() => exportBundleV1Schema.parse({ ...bundle, token: 'credentials must not be exported' })).toThrow();
+    expect(exportBundleSchema.parse(JSON.parse(JSON.stringify(bundle)))).toEqual(bundle);
+    expect(() => exportBundleSchema.parse({ ...bundle, schema_version: 1 })).toThrow();
+    expect(() => exportBundleSchema.parse({ ...bundle, token: 'credentials must not be exported' })).toThrow();
   });
 });

@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { calculateNutrition, generateId, nutrientKeys, sumNutrients } from '../../domain';
 import { at, buildFixturePack, entry, food, meta, resources } from '../../storage/__tests__/fixtures';
-import { exportBundleV1, restoreBundleV1 } from '../../storage/exportImport';
+import { exportBundle, restoreBundle } from '../../storage/exportImport';
 import { DiaryRepo } from '../../storage/repos/diaryRepo';
 import { LibraryRepo } from '../../storage/repos/libraryRepo';
 import { PacksRepo } from '../../storage/repos/packsRepo';
@@ -60,10 +60,10 @@ describe('Slice 1 backend using real read-only pack files and persistent user.db
     expect(persisted.entries).toEqual([snapshot]);
     expect(sumNutrients(persisted.entries).unknownCount.fiber_g).toBe(2);
     expect(sumNutrients(persisted.entries).nutrients?.fiber_g).toBeNull();
-    const exported = await exportBundleV1(reopened, at);
+    const exported = await exportBundle(reopened, at);
     const restored = await scope.user(join(directory, 'restored.db'));
-    await restoreBundleV1(restored, JSON.parse(JSON.stringify(exported)), { mode: 'replace' });
-    expect(await exportBundleV1(restored, at)).toEqual(exported);
+    await restoreBundle(restored, JSON.parse(JSON.stringify(exported)), { mode: 'replace' });
+    expect(await exportBundle(restored, at)).toEqual(exported);
 
     const registry = new FoodSourceRegistry(reopened);
     await registry.mountPack('usda', scope.open(pack1Path, true), 1);
@@ -220,21 +220,23 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     expect((await (await SqlitePackAdapter.create(pack)).getById('rice'))?.units).toEqual(base.units);
     await registry.close();
   });
-  it('returns recipes and saved meals as loggable Yours items with personal units', async () => {
+  it('returns meals with and without a yield as loggable Yours items', async () => {
     const user = await scope.user();
     const library = new LibraryRepo(user);
     const ingredients = [{ food: food(), quantity: { amount: 200, unit: 'g' } }];
     const recipe = { id: generateId(), name: 'Rice recipe', version: 1, ingredients, cooked_weight_g: 300, servings_count: 2, notes: null };
-    const meal = { id: generateId(), name: 'Rice meal', items: ingredients, pinned: false, use_count: 0, last_used_at: null };
-    await library.upsertRecipe(recipe);
-    await library.upsertSavedMeal(meal);
-    await library.upsertUserFoodUnit(`recipe:${recipe.id}`, { label: 'bowl', grams: 150, ml: null });
+    const meal = { id: generateId(), name: 'Rice meal', version: 1, ingredients, cooked_weight_g: null, servings_count: null, notes: null, pinned: false, use_count: 0, last_used_at: null };
+    await library.upsertMealTemplate(recipe);
+    await library.upsertMealTemplate(meal);
+    await library.upsertUserFoodUnit(`meal:${recipe.id}`, { label: 'bowl', grams: 150, ml: null });
     const adapter = new UserLibraryAdapter(user);
     const results = await adapter.search('rice');
     expect(results).toHaveLength(2);
+    expect(await adapter.search('rice', { exactMeals: true })).toEqual([]);
+    expect(await adapter.search('rice recipe', { exactMeals: true })).toHaveLength(1);
     expect(results.every((result) => result.bucket === 'yours')).toBe(true);
-    const recipeFood = (await adapter.getById(`recipe:${recipe.id}`))!;
-    expect(recipeFood).toMatchObject({ basis: 'per_serving', serving_g: 300, source_version: '1', nutrients: { kcal: 260, fiber_g: null } });
+    const recipeFood = (await adapter.getById(`meal:${recipe.id}`))!;
+    expect(recipeFood).toMatchObject({ basis: 'per_serving', serving_g: 150, source_version: '1', nutrients: { kcal: 130, fiber_g: null } });
     expect(calculateNutrition(recipeFood, { amount: 1, unit: 'bowl' }).kcal).toBe(130);
     expect((await adapter.getById(`meal:${meal.id}`))?.nutrients.kcal).toBe(260);
   });
@@ -246,9 +248,9 @@ describe('registry barcode tiers, pack controls and personal units', () => {
       { food: food({ id: 'unknown-fiber' }), quantity: { amount: 100, unit: 'g' } },
     ];
     const recipe = { id: generateId(), name: 'Partial fiber recipe', version: 1, ingredients, cooked_weight_g: 400, servings_count: 2, notes: null };
-    await library.upsertRecipe(recipe);
+    await library.upsertMealTemplate(recipe);
     const adapter = new UserLibraryAdapter(user);
-    const id = `recipe:${recipe.id}`;
+    const id = `meal:${recipe.id}`;
     const quantity = { amount: 100, unit: 'g' };
     const result = (await adapter.getNutritionForQuantity(id, quantity))!;
     expect(result.nutrients?.fiber_g).toBe(1);
@@ -262,9 +264,9 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     const library = new LibraryRepo(user);
     const ingredients = [{ food: food(), quantity: { amount: 200, unit: 'g' } }];
     const recipe = { id: generateId(), name: 'Dal batch', version: 1, ingredients, cooked_weight_g: 300, servings_count: 2, notes: null };
-    await library.upsertRecipe(recipe);
+    await library.upsertMealTemplate(recipe);
     const adapter = new UserLibraryAdapter(user);
-    const id = `recipe:${recipe.id}`;
+    const id = `meal:${recipe.id}`;
     const recipeFood = (await adapter.getById(id))!;
     expect(recipeFood.units).toEqual([{ label: 'portion', grams: 150, ml: null }]);
     expect((await adapter.getNutritionForQuantity(id, { amount: 1, unit: 'portion' }))?.nutrients?.kcal).toBe(130);
@@ -280,11 +282,11 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     const library = new LibraryRepo(user);
     const ingredients = [{ food: food({ nutrients: { ...food().nutrients, kcal: 100 } }), quantity: { amount: 400, unit: 'g' } }];
     const recipeId = generateId();
-    const id = `recipe:${recipeId}`;
-    await library.upsertRecipe({ id: recipeId, name: 'Stew', version: 1, ingredients, cooked_weight_g: 400, servings_count: 2, notes: null });
+    const id = `meal:${recipeId}`;
+    await library.upsertMealTemplate({ id: recipeId, name: 'Stew', version: 1, ingredients, cooked_weight_g: 400, servings_count: 2, notes: null });
     // Even if a stale personal unit named `portion` exists, derived portion tracks recipe edits.
     await library.upsertUserFoodUnit(id, { label: 'portion', grams: 200, ml: null });
-    await library.upsertRecipe({ id: recipeId, name: 'Stew', version: 1, ingredients, cooked_weight_g: 400, servings_count: 4, notes: null });
+    await library.upsertMealTemplate({ id: recipeId, name: 'Stew', version: 2, ingredients, cooked_weight_g: 400, servings_count: 4, notes: null });
     const adapter = new UserLibraryAdapter(user);
     const staleCardUnits = [{ label: 'portion', grams: 200, ml: null }];
     const resolved = await adapter.resolveForQuantity(id, { amount: 1, unit: 'portion' }, staleCardUnits);

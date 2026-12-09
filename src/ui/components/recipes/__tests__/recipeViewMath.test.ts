@@ -4,7 +4,6 @@ import { macroShare } from '../../../format';
 import {
   formatEnergyDensity,
   formatIngredientDelta,
-  formatRecipeCardMeta,
   isRecipeDraftDirty,
   isValidRecipeDraft,
 } from '../recipeViewMath';
@@ -25,7 +24,7 @@ describe('recipeViewMath', () => {
     expect(isValidRecipeDraft({ name: 'Roti', ingredients: [{ food: flour, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: null, servings_count: null })).toBe(true);
   });
 
-  it('detects dirty changes across name, yield, and ingredients', () => {
+  it('detects dirty changes across name, yield, notes, and ingredients', () => {
     const base = {
       name: 'Pasta',
       ingredients: [{ food: flour, quantity: { amount: 120, unit: 'g' } }],
@@ -34,13 +33,8 @@ describe('recipeViewMath', () => {
     };
     expect(isRecipeDraftDirty({ ...base, name: ' Pasta ' }, base)).toBe(false);
     expect(isRecipeDraftDirty({ ...base, servings_count: 3 }, base)).toBe(true);
+    expect(isRecipeDraftDirty({ ...base, notes: 'Cook covered' }, base)).toBe(true);
     expect(isRecipeDraftDirty({ ...base, ingredients: [{ food: flour, quantity: { amount: 150, unit: 'g' } }] }, base)).toBe(true);
-  });
-
-  it('formats concise recipe card metadata without "not set" clutter', () => {
-    expect(formatRecipeCardMeta({ ingredients: [{ food: flour, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: null, servings_count: null })).toBe('1 ingredient');
-    expect(formatRecipeCardMeta({ ingredients: [{ food: flour, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: 1000, servings_count: 2 })).toBe('2 servings · 1,000 g');
-    expect(formatRecipeCardMeta({ ingredients: [{ food: flour, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: null, servings_count: 1 })).toBe('1 serving');
   });
 
   it('formats energy density and batch ingredient deltas cleanly', () => {

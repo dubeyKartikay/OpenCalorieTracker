@@ -202,7 +202,8 @@ final class OctBarcodeScannerView: ExpoView, AVCaptureMetadataOutputObjectsDeleg
       reportError("Captured photo could not be encoded.", sessionGeneration)
       return
     }
-    let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent("oct_meal_\(Int(Date().timeIntervalSince1970 * 1000)).jpg")
+    let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+    let fileUrl = cacheDir.appendingPathComponent("oct_meal_\(Int(Date().timeIntervalSince1970 * 1000)).jpg")
     do {
       try jpegData.write(to: fileUrl)
       let payload: [String: Any] = [

@@ -24,6 +24,9 @@ export const clarificationEffectSchema = z.strictObject({
   prep_state: prepStateSchema.optional(),
   estimate_range: gramsRange.nullish(),
   estimated_fallback_per_100g: fallbackNutrientsPer100gSchema.nullish(),
+  estimated_fallback_per_100ml: fallbackNutrientsPer100gSchema.nullish(),
+  candidate_ref: text.optional(),
+  assumption_note: text.nullish(),
 }).superRefine((effect, ctx) => {
   const valid = effect.kind === 'none'
     || (effect.kind === 'add_food' && effect.query !== undefined && effect.amount !== undefined && effect.unit !== undefined)
@@ -32,18 +35,23 @@ export const clarificationEffectSchema = z.strictObject({
     || (effect.kind === 'replace_item' && effect.targetItemIndex !== undefined && (effect.query !== undefined || effect.display_name !== undefined));
   if (!valid) ctx.addIssue({ code: 'custom', message: 'Incomplete clarification effect' });
 });
-export const clarifyingQuestionSchema = z.strictObject({
+const clarificationPromptSchema = z.strictObject({
   id: text, topic: z.enum(['cooking_fat', 'prep_state', 'portion', 'ingredient']), label: text,
-  options: z.array(z.strictObject({ id: text, label: text, effect: clarificationEffectSchema })).min(1),
+});
+const clarificationOptionSchema = z.strictObject({ id: text, label: text, effect: clarificationEffectSchema });
+export const clarifyingQuestionSchema = clarificationPromptSchema.extend({
+  options: z.array(clarificationOptionSchema).min(1),
 }).refine(q => new Set(q.options.map(o => o.id)).size === q.options.length, 'Duplicate option id');
+export const extractedMealItemSchema = z.strictObject({
+  query: text, display_name: text, prep_state: prepStateSchema, amount: number, unit: text,
+  portion_certainty: portionCertaintySchema,
+  estimate_range: gramsRange.nullish(),
+  estimated_fallback_per_100g: fallbackNutrientsPer100gSchema.nullish(),
+  estimated_fallback_per_100ml: fallbackNutrientsPer100gSchema.nullish(),
+  assumption_note: text.nullish(),
+});
 export const mealExtractionSchema = z.strictObject({
-  items: z.array(z.strictObject({
-    query: text, display_name: text, prep_state: prepStateSchema, amount: number, unit: text,
-    portion_certainty: portionCertaintySchema,
-    estimate_range: gramsRange.nullish(),
-    estimated_fallback_per_100g: fallbackNutrientsPer100gSchema.nullish(),
-    assumption_note: text.nullish(),
-  })).min(1),
+  items: z.array(extractedMealItemSchema).min(1),
   clarifying_questions: z.array(clarifyingQuestionSchema).max(2),
 }).superRefine((value, ctx) => {
   if (new Set(value.clarifying_questions.map(q => q.id)).size !== value.clarifying_questions.length) {
@@ -69,6 +77,29 @@ export const searchCandidateSchema = z.strictObject({
   packPriority: z.number().finite(), matchTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
   prepStateMatch: z.boolean(), withinPackRank: z.number().finite(), matchedAlias: z.string().nullable(),
 });
+const mealFoodFormSchema = z.enum(['prepared_drink', 'other']);
+export const agentSearchFoodsSchema = z.strictObject({
+  queries: z.array(z.strictObject({
+    query: text.max(160),
+    prep_state: prepStateSchema.optional(),
+  })).min(1).max(6),
+});
+export const agentSetDraftSchema = z.strictObject({
+  items: z.array(extractedMealItemSchema.extend({
+    candidate_ref: text.nullable(),
+    food_form: mealFoodFormSchema,
+    amount: z.number().finite().positive(),
+  })).min(1).max(24),
+  clarification_needs: z.array(clarificationPromptSchema).max(2)
+    .refine(needs => new Set(needs.map(need => need.id)).size === needs.length, 'Duplicate clarification ID'),
+});
+export const agentFinalizeDraftSchema = z.strictObject({
+  reviewed_revision: z.int().positive(),
+  clarifying_questions: z.array(z.strictObject({
+    id: text,
+    options: z.array(clarificationOptionSchema).min(2).max(3),
+  })).max(2),
+});
 export const mealDraftItemSchema = z.strictObject({
   food: foodRecordSchema, quantity: quantitySchema, nutrients: nutrientProfileSchema,
   unknownCount: nutrientUnknownCountsSchema, provenance_kind: z.enum(['database', 'user', 'ai_estimate']),
@@ -76,6 +107,7 @@ export const mealDraftItemSchema = z.strictObject({
   estimate_range: z.strictObject({ min_g: number, max_g: number, min_kcal: number, max_kcal: number })
     .refine(r => r.min_g <= r.max_g && r.min_kcal <= r.max_kcal, 'Invalid estimate range').nullable(),
   candidates: z.array(searchCandidateSchema), sourceLabel: text, assumption_note: z.string().nullable(),
+  food_form: mealFoodFormSchema.optional(),
 });
 export const mealDraftProposalSchema = z.strictObject({
   meal: text, items: z.array(mealDraftItemSchema).min(1), totals: nutrientAggregateSchema,
@@ -85,4 +117,5 @@ export const mealDraftProposalSchema = z.strictObject({
   answers: z.record(z.string(), z.string()),
   /** User-edited portions applied after clarification replay so chips never re-multiply manual edits. */
   manual_quantities: z.record(z.string(), quantitySchema).optional(),
+  verified_clarification_foods: z.record(z.string(), searchCandidateSchema).optional(),
 });

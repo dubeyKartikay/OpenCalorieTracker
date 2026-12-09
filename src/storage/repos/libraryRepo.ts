@@ -1,15 +1,9 @@
 import { z } from 'zod';
-import { foodRecordSchema, foodUnitSchema, normalizeBarcode, quantitySchema, recipeBatchSchema, recipeIngredientSchema, recipeSchema } from '../../domain';
-import type { FoodRecord, FoodUnit, NormalizedBarcode, Quantity, Recipe, RecipeBatch } from '../../domain';
+import { foodRecordSchema, foodUnitSchema, normalizeBarcode, mealTemplateSchema, quantitySchema, recipeBatchSchema } from '../../domain';
+import type { FoodRecord, FoodUnit, MealTemplate, NormalizedBarcode, Quantity, RecipeBatch } from '../../domain';
 import type { SqlDatabase } from '../driver';
 import { nowIso, parseJson } from './shared';
 
-// Saved meals have no domain/export schema in V1; keep their frozen ingredients explicit here.
-export const savedMealSchema = z.strictObject({
-  id: z.uuid(), name: z.string().trim().min(1), items: z.array(recipeIngredientSchema).min(1),
-  pinned: z.boolean().default(false), use_count: z.int().nonnegative().default(0), last_used_at: z.iso.datetime({ offset: true }).nullable().default(null),
-});
-export type SavedMeal = z.infer<typeof savedMealSchema>;
 export interface LearnedPortion extends Quantity { food_key: string; use_count: number; last_used_at: string }
 
 export class LibraryRepo {
@@ -40,23 +34,6 @@ export class LibraryRepo {
       WHERE barcode_gtin14=? OR (barcode_raw=? AND barcode_symbology=?) ORDER BY id LIMIT 1`, code.gtin14, code.rawCode, code.symbology);
     return row ? parseJson(row.food_json, foodRecordSchema) : null;
   }
-  async upsertRecipe(input: Recipe): Promise<Recipe> {
-    const recipe = recipeSchema.parse(input);
-    return this.db.withTransactionAsync(async (tx) => {
-      const old = await new LibraryRepo(tx).getRecipe(recipe.id);
-      const value = { ...recipe, version: old ? old.version + 1 : recipe.version };
-      await tx.runAsync('INSERT INTO recipes VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,recipe_json=excluded.recipe_json,updated_at=excluded.updated_at', value.id, value.name, value.version, JSON.stringify(value), nowIso());
-      return value;
-    });
-  }
-  async getRecipe(id: string): Promise<Recipe | null> {
-    const row = await this.db.getFirstAsync<{ recipe_json: string }>('SELECT recipe_json FROM recipes WHERE id=?', id);
-    return row ? parseJson(row.recipe_json, recipeSchema) : null;
-  }
-  async listRecipes(): Promise<Recipe[]> {
-    return (await this.db.getAllAsync<{ recipe_json: string }>('SELECT recipe_json FROM recipes ORDER BY lower(name),id')).map((row) => parseJson(row.recipe_json, recipeSchema));
-  }
-  async deleteRecipe(id: string): Promise<void> { await this.db.runAsync('DELETE FROM recipes WHERE id=?', id); }
   async upsertRecipeBatch(input: RecipeBatch): Promise<RecipeBatch> {
     const batch = recipeBatchSchema.parse(input);
     await this.db.runAsync('INSERT INTO recipe_batches VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET recipe_id=excluded.recipe_id,recipe_version=excluded.recipe_version,created_at=excluded.created_at,batch_json=excluded.batch_json', batch.id, batch.recipe_id, batch.recipe_version, batch.created_at, JSON.stringify(batch));
@@ -70,19 +47,19 @@ export class LibraryRepo {
     return (await this.db.getAllAsync<{ batch_json: string }>('SELECT batch_json FROM recipe_batches WHERE (? IS NULL OR recipe_id=?) ORDER BY created_at,id', recipeId ?? null, recipeId ?? null)).map((row) => parseJson(row.batch_json, recipeBatchSchema));
   }
   async deleteRecipeBatch(id: string): Promise<void> { await this.db.runAsync('DELETE FROM recipe_batches WHERE id=?', id); }
-  async upsertSavedMeal(input: SavedMeal): Promise<SavedMeal> {
-    const meal = savedMealSchema.parse(input);
-    await this.db.runAsync('INSERT INTO saved_meals VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,meal_json=excluded.meal_json,pinned=excluded.pinned,use_count=excluded.use_count,last_used_at=excluded.last_used_at', meal.id, meal.name, JSON.stringify(meal), Number(meal.pinned), meal.use_count, meal.last_used_at);
+  async upsertMealTemplate(input: z.input<typeof mealTemplateSchema>): Promise<MealTemplate> {
+    const meal = mealTemplateSchema.parse(input);
+    await this.db.runAsync('INSERT INTO meal_templates VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,meal_json=excluded.meal_json,pinned=excluded.pinned,use_count=excluded.use_count,last_used_at=excluded.last_used_at', meal.id, meal.name, JSON.stringify(meal), Number(meal.pinned), meal.use_count, meal.last_used_at);
     return meal;
   }
-  async getSavedMeal(id: string): Promise<SavedMeal | null> {
-    const row = await this.db.getFirstAsync<{ meal_json: string }>('SELECT meal_json FROM saved_meals WHERE id=?', id);
-    return row ? parseJson(row.meal_json, savedMealSchema) : null;
+  async getMealTemplate(id: string): Promise<MealTemplate | null> {
+    const row = await this.db.getFirstAsync<{ meal_json: string }>('SELECT meal_json FROM meal_templates WHERE id=?', id);
+    return row ? parseJson(row.meal_json, mealTemplateSchema) : null;
   }
-  async listSavedMeals(): Promise<SavedMeal[]> {
-    return (await this.db.getAllAsync<{ meal_json: string }>('SELECT meal_json FROM saved_meals ORDER BY pinned DESC,use_count DESC,last_used_at DESC,id')).map((row) => parseJson(row.meal_json, savedMealSchema));
+  async listMealTemplates(): Promise<MealTemplate[]> {
+    return (await this.db.getAllAsync<{ meal_json: string }>('SELECT meal_json FROM meal_templates ORDER BY pinned DESC,use_count DESC,last_used_at DESC,id')).map((row) => parseJson(row.meal_json, mealTemplateSchema));
   }
-  async deleteSavedMeal(id: string): Promise<void> { await this.db.runAsync('DELETE FROM saved_meals WHERE id=?', id); }
+  async deleteMealTemplate(id: string): Promise<void> { await this.db.runAsync('DELETE FROM meal_templates WHERE id=?', id); }
   async upsertUserFoodUnit(key: string, input: FoodUnit): Promise<void> {
     const unit = foodUnitSchema.parse(input);
     await this.db.runAsync('INSERT INTO user_food_units VALUES(?,?,?,?) ON CONFLICT(food_key,label) DO UPDATE SET grams=excluded.grams,ml=excluded.ml', key, unit.label, unit.grams, unit.ml);

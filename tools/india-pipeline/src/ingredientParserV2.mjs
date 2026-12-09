@@ -357,7 +357,26 @@ const VERIFIED_ALIASES = {
   'fdc:173627': 'chicken thigh|chicken thighs|boneless chicken thighs|chicken leg|chicken legs',
   'fdc:171116': 'chicken mince|minced chicken|ground chicken|chicken keema|minced chicken keema',
   'ifct:O001': 'mutton|goat|goat meat|mutton pieces|mutton keema|minced mutton|keema',
-  'fdc:172545': 'lamb|lamb meat|lamb shoulder|lamb leg|ground lamb|minced lamb|lamb mince|beef|pork',
+  'fdc:172545': 'lamb|lamb meat|lamb shoulder|lamb leg|ground lamb|minced lamb|lamb mince',
+  'fdc:171796': 'ground beef|hamburger|hamburger meat|beef mince|minced beef|ground chuck|ground sirloin|ground round|lean ground beef',
+  'fdc:171804': 'beef|beef steak|sirloin steak|flank steak|skirt steak|ribeye|beef roast|chuck roast|beef stew meat|stewing beef|beef brisket|beef tenderloin|roast beef|steak|veal',
+  'fdc:167818': 'pork|pork chop|pork chops|pork loin|pork tenderloin|pork shoulder|pork butt|pork roast|pork belly|pork ribs|spareribs|baby back ribs',
+  'fdc:167902': 'ground pork|pork mince|minced pork',
+  'fdc:168277': 'bacon|streaky bacon|smoked bacon|bacon strips|bacon slices|canadian bacon',
+  'fdc:173864': 'ham|cooked ham|smoked ham|deli ham|diced ham|sliced ham',
+  'fdc:174603': 'prosciutto|pancetta|salami|genoa salami|mortadella|capicola|bologna|cured pork',
+  'fdc:172952': 'italian sausage|sausage|pork sausage|sweet italian sausage|hot italian sausage|mild italian sausage|breakfast sausage|smoked sausage|kielbasa|andouille sausage|bratwurst|frankfurter|hot dog',
+  'fdc:173859': 'chorizo|mexican chorizo|spanish chorizo|chorizo sausage',
+  'fdc:174575': 'pepperoni|pepperoni slices',
+  'fdc:171505': 'turkey|ground turkey|turkey breast|cooked turkey|roast turkey',
+  'fdc:172410': 'duck|duck breast',
+  'fdc:171955': 'cod|cod fillets|haddock|halibut|sea bass|snapper|red snapper|mahi mahi|trout|catfish|pollock|flounder|sole|swordfish',
+  'fdc:173709': 'tuna|canned tuna|tuna fish|chunk light tuna|albacore tuna|tuna steaks',
+  'fdc:174183': 'anchovies|anchovy|anchovy fillets|anchovy fillet|anchovy paste',
+  'fdc:174220': 'scallops|sea scallops|bay scallops',
+  'fdc:174214': 'clams|canned clams|minced clams|chopped clams',
+  'fdc:174216': 'mussels|oysters',
+  'fdc:174223': 'squid|calamari|octopus',
   'fdc:174210': 'prawns|shrimp|fresh prawns|raw prawns|fresh shrimp|raw shrimp|king prawns|tiger prawns|jumbo prawns|peeled prawns|cleaned prawns|jhinga',
   'fdc:171971': 'cooked shrimp|cooked prawns',
   'fdc:175176': 'fish|fish fillets|fish fillet|fish pieces|white fish|tilapia|pomfret|rohu|katla|basa|seer fish|king fish|surmai|cod|haddock|hilsa|bangda',
@@ -503,7 +522,97 @@ const VERIFIED_ALIASES = {
   'fdc:171893': 'coffee|instant coffee|coffee powder|instant coffee powder|espresso powder|filter coffee powder',
   'fdc:173227': 'tea|tea leaves|black tea|black tea leaves|chai patti|tea powder|tea bag|tea bags|green tea|assam tea',
   'fdc:171583': 'vegetable stock|vegetable broth|veg stock|stock|broth',
-  'fdc:172884': 'chicken stock|chicken broth|mutton stock|bone broth',
+  'fdc:172884': 'chicken stock|chicken broth|mutton stock|bone broth|chicken bouillon',
+  'fdc:171538': 'beef broth|beef stock|beef consomme|beef bouillon',
+  'fdc:171155': 'cream of mushroom soup|cream of chicken soup|cream of celery soup|condensed cream of mushroom soup|condensed cream of chicken soup',
+
+  // World Dairy, Cheeses, Pantry, Sauces, Alcohols, Produce & Baking (Verified USDA SR Legacy)
+  'fdc:171257': 'sour cream|light sour cream|reduced fat sour cream|creme fraiche|mexican crema|crema',
+  'fdc:171255': 'half and half|half half|half and half cream',
+  'fdc:172194': 'evaporated milk',
+  'fdc:172179': 'small curd cottage cheese|creamed cottage cheese|low fat cottage cheese',
+  'fdc:170850': 'provolone|provolone cheese',
+  'fdc:170844': 'monterey jack|monterey jack cheese|pepper jack|pepper jack cheese|monterey jack pepper cheese|colby jack|colby jack cheese|colby cheese',
+  'fdc:172216': 'mexican cheese|mexican blend cheese|mexican style cheese|shredded mexican cheese|taco cheese|four cheese blend|italian blend cheese',
+  'fdc:173420': 'feta|feta cheese|crumbled feta|queso fresco|cotija|cotija cheese|halloumi',
+  'fdc:171251': 'swiss cheese|swiss|gruyere|gruyere cheese|emmental|jarlsberg',
+  'fdc:171241': 'gouda|gouda cheese|edam|havarti|fontina|fontina cheese|muenster|asiago|asiago cheese',
+  'fdc:172177': 'brie|brie cheese|camembert',
+  'fdc:172175': 'blue cheese|bleu cheese|gorgonzola|gorgonzola cheese|roquefort|stilton',
+  'fdc:173435': 'goat cheese|chevre',
+  'fdc:171249': 'romano|romano cheese|pecorino|pecorino romano|pecorino romano cheese|parmigiano reggiano',
+  'fdc:172438': 'refried beans|canned refried beans',
+  'fdc:175200': 'pinto beans|cooked pinto beans|canned pinto beans',
+  'fdc:175203': 'white beans|cannellini beans|navy beans|great northern beans|butter beans|lima beans|garbanzo|canned white beans|canned cannellini beans',
+  'fdc:167558': 'tortilla chips|corn chips|taco shells|tostada shells|nachos|potato chips',
+  'fdc:175036': 'corn tortilla|corn tortillas',
+  'fdc:167535': 'flour tortilla|flour tortillas|tortilla|tortillas|wrap|wraps',
+  'fdc:171192': 'marinara|marinara sauce|spaghetti sauce|pasta sauce|pizza sauce|enchilada sauce|red enchilada sauce|tomato basil sauce|vodka sauce',
+  'fdc:174524': 'salsa|chunky salsa|salsa verde|pico de gallo|picante sauce|taco sauce',
+  'fdc:171705': 'guacamole',
+  'fdc:171579': 'pesto|basil pesto|pesto sauce',
+  'fdc:169279': 'sauerkraut|kimchi',
+  'fdc:172442': 'miso|miso paste|white miso|red miso|shiro miso|doenjang|gochujang',
+  'fdc:174531': 'fish sauce|nam pla|nuoc mam',
+  'fdc:174529': 'oyster sauce',
+  'fdc:172886': 'hoisin|hoisin sauce|teriyaki|teriyaki sauce|black bean sauce|plum sauce',
+  'fdc:171610': 'worcestershire|worcestershire sauce',
+  'fdc:172234': 'mustard|dijon mustard|yellow mustard|whole grain mustard|grain mustard|spicy brown mustard|prepared mustard|stone ground mustard|english mustard|horseradish',
+  'fdc:169094': 'olives|black olives|ripe olives|green olives|kalamata olives|spanish olives|stuffed olives',
+  'fdc:172238': 'capers',
+  'fdc:168558': 'pickles|dill pickles|pickle relish|sweet relish|gherkins|cornichons',
+  'fdc:168567': 'sun dried tomatoes|sun dried tomato|sundried tomatoes',
+  'fdc:168546': 'roasted red peppers|roasted red pepper|pimentos|pimientos|canned green chiles|diced green chiles|green chiles|green chilis|chipotle peppers',
+  'fdc:169205': 'artichoke|artichokes|artichoke hearts|marinated artichoke hearts',
+  'fdc:172243': 'taco seasoning|taco seasoning mix|fajita seasoning|chili seasoning|ranch seasoning|italian seasoning mix|cajun seasoning|creole seasoning|old bay seasoning|curry paste|red curry paste|green curry paste|yellow curry paste',
+  'fdc:174815': 'brandy|cognac|rum|dark rum|light rum|white rum|tequila|vodka|whiskey|whisky|bourbon|scotch|gin|grand marnier|cointreau|triple sec|kahlua|amaretto|kirsch|liquor|liqueur|schnapps',
+  'fdc:174837': 'white wine|dry white wine|sauvignon blanc|chardonnay|pinot grigio|champagne|prosecco|vermouth|dry vermouth',
+  'fdc:173190': 'red wine|dry red wine|cabernet|merlot|burgundy|chianti|port|port wine|marsala|marsala wine|madeira',
+  'fdc:168746': 'beer|ale|lager|stout|guinness|hard cider',
+  'fdc:169070': 'sherry|dry sherry|cooking wine|chinese cooking wine|shaoxing wine|rice wine|mirin',
+  'fdc:167723': 'sake',
+  'fdc:172241': 'balsamic vinegar|balsamic glaze',
+  'fdc:172240': 'red wine vinegar|sherry vinegar|sherry wine vinegar|champagne vinegar',
+  'fdc:169988': 'celery|celery ribs|celery stalks|celery stalk|celery rib',
+  'fdc:169246': 'leek|leeks',
+  'fdc:168389': 'asparagus|asparagus spears',
+  'fdc:170390': 'bok choy|baby bok choy|napa cabbage|chinese cabbage|bean sprouts|mung bean sprouts|water chestnuts|bamboo shoots',
+  'fdc:169242': 'shiitake|shiitake mushrooms|dried shiitake mushrooms|portobello|portobello mushrooms|chanterelle|porcini',
+  'fdc:168576': 'jalapeno|jalapenos|jalapeno pepper|jalapeno peppers|poblano|poblano pepper|habanero|serrano|anaheim chile',
+  'fdc:168566': 'tomatillo|tomatillos',
+  'fdc:169295': 'butternut squash|acorn squash|spaghetti squash|yellow squash|summer squash|winter squash',
+  'fdc:169247': 'lettuce|romaine lettuce|iceberg lettuce|butter lettuce|mixed greens|salad greens|mesclun|watercress|endive|radicchio',
+  'fdc:168421': 'kale|swiss chard|collard greens|turnip greens|bok choy greens',
+  'fdc:169387': 'arugula|rocket',
+  'fdc:169385': 'fennel bulb|fennel',
+  'fdc:169661': 'maple syrup|pure maple syrup',
+  'fdc:168820': 'molasses|blackstrap molasses|treacle',
+  'fdc:168837': 'corn syrup|light corn syrup|dark corn syrup|karo syrup',
+  'fdc:173584': 'shortening|vegetable shortening|crisco',
+  'fdc:171401': 'lard|pork fat|bacon fat|bacon drippings|duck fat|schmaltz',
+  'fdc:172346': 'margarine|oleo',
+  'fdc:169599': 'gelatin|unflavored gelatin|gelatine|agar agar',
+  'fdc:167995': 'marshmallows|marshmallow|mini marshmallows|miniature marshmallows',
+  'fdc:175024': 'pie crust|pie shell|pastry shell|shortcrust pastry|pizza dough|pizza crust',
+  'fdc:172790': 'puff pastry|puff pastry sheets|phyllo|phyllo dough|filo|filo pastry|wonton wrappers|spring roll wrappers|egg roll wrappers',
+  'fdc:171711': 'blueberries|blueberry|frozen blueberries',
+  'fdc:167755': 'raspberries|raspberry|blackberries|blackberry|mixed berries|berries',
+  'fdc:171722': 'cranberries|cranberry|dried cranberries|craisins',
+  'fdc:171719': 'cherries|cherry|maraschino cherries|dried cherries|tart cherries',
+  'fdc:169928': 'peaches|peach|nectarine|nectarines',
+  'fdc:169118': 'pears|pear',
+  'fdc:171697': 'apricots|apricot|dried apricots',
+  'fdc:169949': 'plums|plum|prunes|dried plums',
+  'fdc:168896': 'bread flour|strong flour|high gluten flour|pizza flour|00 flour|tipo 00 flour',
+  'fdc:169723': 'cake flour|pastry flour',
+  'fdc:168886': 'rye flour',
+  'fdc:168867': 'cornmeal|yellow cornmeal|polenta|grits|masa harina',
+  'fdc:169699': 'couscous|israeli couscous|pearl couscous|orzo',
+  'fdc:174915': 'pita|pita bread|pita pockets|naan bread|flatbread',
+  'fdc:172675': 'french bread|italian bread|baguette|ciabatta|sourdough|sourdough bread|crusty bread|country bread|brioche|challah|focaccia|english muffin|bagel|croissant',
+  'fdc:170272': 'chocolate|dark chocolate|bittersweet chocolate|semisweet chocolate|semi sweet chocolate|chocolate chips|milk chocolate|white chocolate|chocolate chunks|compound chocolate|unsweetened chocolate|bakers chocolate|baking chocolate',
+  'fdc:170416': 'parsley|italian parsley|flat leaf parsley|curly parsley|fresh parsley|parsley leaves|basil|fresh basil|basil leaves|thai basil|dill|dill leaves|fresh dill|dill weed|suva|shepu|thyme|fresh thyme|dried thyme|oregano|dried oregano|mexican oregano|rosemary|fresh rosemary|sage|fresh sage|tarragon|marjoram|savory|chives|fresh chives|mixed herbs|italian herbs|italian seasoning|herbes de provence|lemongrass',
+  'fdc:173471': 'vanilla extract|vanilla|vanilla bean|vanilla pod|vanilla essence|almond extract|peppermint extract|lemon extract|orange extract|rum extract|rose essence|cardamom essence|kewra essence|kewra water|rose water',
 };
 
 const CURATED_CATALOG = new Map();
@@ -717,6 +826,40 @@ const PROFILE_UNIT_DEFAULTS = {
   'fdc:172545': { gPerMl: 0.65, piece: 50, leg: 1800, shoulder: 1500 },
   'fdc:174210': { gPerMl: 0.65, piece: 15, small: 8, medium: 15, large: 25 },
   'fdc:175176': { gPerMl: 0.65, piece: 120, fillet: 150, steak: 150 },
+  'fdc:175167': { gPerMl: 0.65, piece: 170, fillet: 170, steak: 170 },
+  'fdc:171796': { gPerMl: 0.65, piece: 115, patty: 115 },
+  'fdc:171804': { gPerMl: 0.65, piece: 200, steak: 225, roast: 1200 },
+  'fdc:167818': { gPerMl: 0.65, piece: 150, chop: 150, loin: 900, tenderloin: 450, rib: 120 },
+  'fdc:168277': { gPerMl: 0.60, piece: 25, slice: 25, strip: 25, rasher: 25 },
+  'fdc:173864': { gPerMl: 0.65, piece: 28, slice: 28, steak: 225 },
+  'fdc:174603': { gPerMl: 0.65, piece: 18, slice: 18 },
+  'fdc:172952': { gPerMl: 0.65, piece: 85, link: 85 },
+  'fdc:173859': { gPerMl: 0.65, piece: 85, link: 85 },
+  'fdc:174575': { gPerMl: 0.60, piece: 3, slice: 3 },
+  'fdc:174183': { gPerMl: 0.70, piece: 4, fillet: 4 },
+  'fdc:167535': { gPerMl: 0.35, piece: 45, small: 30, medium: 45, large: 65 },
+  'fdc:175036': { gPerMl: 0.35, piece: 26, small: 22, medium: 26, large: 35 },
+  'fdc:174915': { gPerMl: 0.30, piece: 60, small: 40, medium: 60, large: 80 },
+  'fdc:172675': { gPerMl: 0.25, piece: 35, slice: 35, loaf: 450, roll: 60 },
+  'fdc:175024': { gPerMl: 0.55, piece: 220, crust: 220, shell: 220 },
+  'fdc:172790': { gPerMl: 0.50, piece: 250, sheet: 250 },
+  'fdc:169295': { gPerMl: 0.52, piece: 200, small: 140, medium: 200, large: 320 },
+  'fdc:168576': { gPerMl: 0.50, piece: 14, small: 10, medium: 14, large: 22 },
+  'fdc:169246': { gPerMl: 0.40, piece: 90, small: 65, medium: 90, large: 130 },
+  'fdc:169385': { gPerMl: 0.42, piece: 235, bulb: 235 },
+  'fdc:169988': { gPerMl: 0.45, piece: 40, stalk: 40, rib: 40, bunch: 450 },
+  'fdc:168546': { gPerMl: 0.60, piece: 50 },
+  'fdc:168567': { gPerMl: 0.40, piece: 4, half: 4 },
+  'fdc:173471': { gPerMl: 0.88, piece: 4, pod: 4, bean: 4 },
+  'fdc:171705': { gPerMl: 0.62, piece: 150, half: 75 },
+  'fdc:168566': { gPerMl: 0.58, piece: 35 },
+  'fdc:168389': { gPerMl: 0.55, piece: 16, spear: 16, bunch: 350 },
+  'fdc:169205': { gPerMl: 0.55, piece: 120, heart: 35 },
+  'fdc:169094': { gPerMl: 0.55, piece: 4 },
+  'fdc:168558': { gPerMl: 0.60, piece: 35, spear: 30, slice: 7 },
+  'fdc:169247': { gPerMl: 0.15, piece: 350, head: 450, leaf: 15, bunch: 300 },
+  'fdc:171186': { gPerMl: 0.70, piece: 15 },
+  'fdc:172394': { gPerMl: 0.65, piece: 1400 },
   'fdc:173227': { gPerMl: 0.30, bag: 2, piece: 2 }, // tea leaves/bags (dry tea brewed has ~0 kcal!)
 };
 
@@ -766,11 +909,12 @@ function fallbackDensity(profile) {
 const NUM_RE = '(?:\\d+\\s+\\d+\\s*/\\s*\\d+|\\d+\\s*/\\s*\\d+|\\d+(?:\\.\\d+)?|\\.\\d+)';
 const COUNT_UNITS = [
   'cloves?', 'sticks?', 'sprigs?', 'slices?', 'pods?', 'leaf', 'leaves', 'nos?', 'pieces?', 'pcs?',
-  'cans?', 'tins?', 'jars?', 'bottles?', 'packets?', 'pkts?', 'sachets?',
+  'cans?', 'tins?', 'jars?', 'bottles?', 'packets?', 'pkts?', 'packages?', 'pkgs?', 'containers?',
+  'boxes?', 'bags?', 'envelopes?', 'sachets?', 'cartons?', 'tubs?', 'tubes?',
   'inch(?:es)?', 'pinch(?:es)?', 'dash(?:es)?', 'drops?', 'handfuls?', 'fistfuls?', 'bunch(?:es)?',
-  'stalks?', 'ribs?', 'bulbs?', 'heads?', 'florets?', 'cubes?', 'wedges?', 'rings?', 'strips?',
-  'fillets?', 'breasts?', 'thighs?', 'legs?', 'drumsticks?', 'steaks?', 'sheets?', 'buns?', 'rolls?',
-  'loafs?', 'loaves?', 'knobs?', 'dollops?', 'scoops?', 'strands?', 'threads?', 'buds?', 'bags?', 'balls?', 'halves?',
+  'stalks?', 'ribs?', 'bulbs?', 'heads?', 'ears?', 'cobs?', 'florets?', 'cubes?', 'wedges?', 'rings?', 'strips?', 'rashers?', 'links?',
+  'fillets?', 'breasts?', 'thighs?', 'legs?', 'drumsticks?', 'steaks?', 'chops?', 'sheets?', 'buns?', 'rolls?',
+  'loafs?', 'loaves?', 'knobs?', 'dollops?', 'scoops?', 'strands?', 'threads?', 'buds?', 'bags?', 'balls?', 'halves?', 'spears?', 'shells?', 'crusts?',
 ];
 const ALL_UNITS = [
   ...Object.keys(MASS_G),
@@ -846,7 +990,7 @@ export function normalizeUnit(rawUnit) {
   return u;
 }
 
-const COOKING_MEDIUM_RE = /\b(?:oil|ghee|butter|vanaspati)\b.*\b(?:for\s+(?:deep\s+|shallow\s+|pan\s+)?fry(?:ing)?|for\s+greasing|for\s+roasting|for\s+brushing|for\s+tempering|for\s+tadka|for\s+cooking|for\s+drizzling|as\s+(?:needed|required|reqd?))\b|^(?:vegetable\s+|cooking\s+|refined\s+|sunflower\s+|groundnut\s+|mustard\s+|coconut\s+)?(?:oil|ghee)\s*(?:[-:]\s*)?(?:as\s+(?:needed|required|reqd?)|for\s+.*)?$/i;
+const COOKING_MEDIUM_RE = /\b(?:oil|ghee|butter|vanaspati|margarine|shortening|lard)\b.*(?:\b(?:for\s+(?:deep[- ]?|shallow[- ]?|pan[- ]?)?fry(?:ing)?|for\s+greasing|for\s+roasting|for\s+brushing|for\s+tempering|for\s+tadka|for\s+cooking|for\s+drizzling|for\s+serving|as\s+(?:needed|required|reqd?))\b)|^(?:(?:extra\s+virgin\s+|virgin\s+)?olive\s+|vegetable\s+|cooking\s+|refined\s+|sunflower\s+|groundnut\s+|peanut\s+|canola\s+|corn\s+|sesame\s+|mustard\s+|coconut\s+|unsalted\s+|salted\s+|melted\s+)?(?:oil|ghee|butter)(?:\s*[,;:\-–]\s*(?:as\s+(?:needed|required|reqd?)|for\s+.*|optional.*))?$/i;
 
 const PREP_STRIP_RE = /\b(?:finely|roughly|thinly|thickly|freshly|lightly|gently|well|very|extra|small|medium|large|big|jumbo|tiny|whole|chopped|diced|minced|sliced|shredded|grated|cubed|peeled|crushed|trimmed|scrubbed|deveined|shelled|seeded|deseeded|slit|rinsed|washed|coarsely|sieved|sifted|beaten|whisked|beaten|melted|softened|chilled|cold|warm|hot|lukewarm|room temperature|soaked|drained|blanched|halved|quartered|julienned|cubed|pitted|stoned|hulled|trimmed|cleaned|scraped|torn|broken|crumbled|mashed|de-seeded|deseeded|skinned|boneless|skinless|lengthwise|diagonally|lightly toasted|dry roasted|toasted|lightly roasted|heaped|heaping|level|packed|loosely|tightly|optional|approx|approximately|about|around)\b/g;
 
@@ -913,13 +1057,26 @@ export function parseIngredientLineV2(raw) {
     return { ignored: 'Plain water or ice' };
   }
 
-  // 2. Unmeasured salt
+  // 2. Unmeasured salt, salt & pepper, or nonstick cooking spray
   if (
-    /^(?:(?:sea|kosher|table|black|rock|pink|himalayan|fine|coarse|sendha|kala)\s+)?salt(?:\s+and\s+(?:black\s+)?pepper)?$/i.test(plain) ||
+    /^(?:(?:sea|kosher|table|black|rock|pink|himalayan|fine|coarse|sendha|kala)\s+)?salt(?:\s*(?:and)?\s*(?:fresh(?:ly)?\s+)?(?:ground\s+|cracked\s+)?(?:black\s+|white\s+)?pepper)?$/i.test(plain) ||
     /(?:^|\b)salt\b.*\b(?:to taste|as needed|as required|as reqd?|per taste)\b/i.test(plain) ||
     /^(?:to taste|as needed|as required)\s+salt$/i.test(plain)
   ) {
     return { ignored: 'Unmeasured salt', unmeasuredSalt: true };
+  }
+  if (/\b(?:non[- ]?stick\s+)?cooking\s+spray\b|\bvegetable\s+oil\s+spray\b|\bpam\s+spray\b/i.test(plain)) {
+    return { ignored: 'Cooking spray (negligible)' };
+  }
+
+  // 2b. Unquantified optional/garnish/dusting/serving-only lines (never ignore quantified lines!)
+  const hasAnyLeadingNumber = new RegExp(`^${NUM_RE}`, 'i').test(line);
+  if (
+    !hasAnyLeadingNumber &&
+    /\b(?:optional|for\s+garnish(?:ing)?|to\s+garnish|for\s+dusting|for\s+rolling|for\s+serving|to\s+serve|to\s+sprinkle|as\s+garnish)\b/i.test(line) &&
+    !/\b(?:oil|ghee|butter|fry(?:ing)?)\b/i.test(line)
+  ) {
+    return { ignored: 'Unquantified optional/garnish' };
   }
 
   // 3. Unquantified cooking medium (e.g., "Oil for deep frying", "Oil as required")
@@ -1211,8 +1368,24 @@ export function convertToGrams(qty, unit, profileId, profile, prepInfo, dictEntr
   if (uKey === 'slice') return { grams: qty * 25, method: 'slice_est' };
   if (uKey === 'cube') return { grams: qty * 18, method: 'cube_est' };
   if (uKey === 'can' || uKey === 'tin') return { grams: qty * 400, method: 'can_est' };
-  if (uKey === 'packet' || uKey === 'pkt') return { grams: qty * 100, method: 'pkt_est' };
-  if (uKey === 'sachet') return { grams: qty * 5, method: 'sachet_est' };
+  if (uKey === 'jar') return { grams: qty * 450, method: 'jar_est' };
+  if (uKey === 'bottle') return { grams: qty * 355, method: 'bottle_est' };
+  if (uKey === 'container' || uKey === 'tub' || uKey === 'carton') return { grams: qty * 227, method: 'container_est' };
+  if (uKey === 'box' || uKey === 'bag') return { grams: qty * 340, method: 'box_est' };
+  if (uKey === 'package' || uKey === 'pkg' || uKey === 'packet' || uKey === 'pkt') {
+    const isSeasoning = /\b(?:seasoning|spice|yeast|gelatin|mix|bouillon|pudding)\b/i.test(profile.name || '');
+    return { grams: qty * (isSeasoning ? 28 : 225), method: 'pkt_est' };
+  }
+  if (uKey === 'envelope' || uKey === 'sachet') return { grams: qty * 7, method: 'sachet_est' };
+  if (uKey === 'head') return { grams: qty * 400, method: 'head_est' };
+  if (uKey === 'ear' || uKey === 'cob') return { grams: qty * 100, method: 'ear_est' };
+  if (uKey === 'rib' || uKey === 'stalk') return { grams: qty * 40, method: 'stalk_est' };
+  if (uKey === 'spear') return { grams: qty * 16, method: 'spear_est' };
+  if (uKey === 'strip' || uKey === 'rasher') return { grams: qty * 25, method: 'strip_est' };
+  if (uKey === 'link') return { grams: qty * 85, method: 'link_est' };
+  if (uKey === 'chop') return { grams: qty * 150, method: 'chop_est' };
+  if (uKey === 'sheet' || uKey === 'crust' || uKey === 'shell') return { grams: qty * 220, method: 'sheet_est' };
+  if (uKey === 'loaf') return { grams: qty * 450, method: 'loaf_est' };
   if (uKey === 'piece' && defaults?.piece) return { grams: qty * defaults.piece, method: 'curated_piece' };
 
   return null;
@@ -1221,7 +1394,7 @@ export function convertToGrams(qty, unit, profileId, profile, prepInfo, dictEntr
 /**
  * Resolves a single ingredient line into { id, grams, ... } or { ignored } or { cookingMedium } or { issue }.
  */
-export function resolveIngredientV2(raw, ctx, externalDict = null) {
+export function resolveIngredientV2(raw, ctx, externalDict = null, options = null) {
   const parsed = parseIngredientLineV2(raw);
   if (parsed.ignored || parsed.cookingMedium) return parsed;
 
@@ -1247,6 +1420,12 @@ export function resolveIngredientV2(raw, ctx, externalDict = null) {
     }
     if (/\b(?:kidney|rajma)\b/.test(lc)) {
       return { id: 'fdc:175194', grams: (parsed.qty || 1) * 250, method: 'canned_drained_est', source: 'curated', normName: 'canned kidney beans', extraDeepFry: parsed.extraDeepFry };
+    }
+    if (/\b(?:pinto\s+bean)\b/.test(lc)) {
+      return { id: 'fdc:175200', grams: (parsed.qty || 1) * 250, method: 'canned_drained_est', source: 'curated', normName: 'canned pinto beans', extraDeepFry: parsed.extraDeepFry };
+    }
+    if (/\b(?:white\s+bean|cannellini|navy\s+bean|great\s+northern)\b/.test(lc)) {
+      return { id: 'fdc:175203', grams: (parsed.qty || 1) * 250, method: 'canned_drained_est', source: 'curated', normName: 'canned white beans', extraDeepFry: parsed.extraDeepFry };
     }
     if (/\b(?:black\s+bean)\b/.test(lc)) {
       return { id: 'fdc:173735', grams: (parsed.qty || 1) * 250, method: 'canned_drained_est', source: 'curated', normName: 'canned black beans', extraDeepFry: parsed.extraDeepFry };
@@ -1279,6 +1458,15 @@ export function resolveIngredientV2(raw, ctx, externalDict = null) {
       qty: parsed.qty,
       raw,
     };
+  }
+
+  // Cuisine-aware cottage cheese disambiguation:
+  // South Asian cuisines use "cottage cheese" to mean Paneer (ifct:L003); rest of the world means USDA Cottage Cheese (fdc:172179).
+  if (match.id === 'ifct:L003' && /\bcottage cheese\b/i.test(raw) && !/\bpaneer|panir\b/i.test(raw)) {
+    const cui = String(options?.cuisine || '').toLowerCase();
+    if (cui && !/^(?:indian|pakistani|nepalese|bangladeshi|india)$/.test(cui)) {
+      match = { ...match, id: 'fdc:172179' };
+    }
   }
 
   // Disambiguate "3-4 tomatoes, paste" (whole tomatoes made into paste) when unit is count/empty

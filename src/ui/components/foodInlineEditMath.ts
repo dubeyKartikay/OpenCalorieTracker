@@ -261,15 +261,15 @@ export function formatEditedFieldsSummary(changedFields: readonly string[]): str
 export interface ReadOnlyEditHint {
   message: string;
   actionLabel: string | null;
-  actionKind: 'copy-custom' | 'edit-recipe' | null;
+  actionKind: 'copy-custom' | 'edit-meal' | null;
 }
 
 /**
  * Subtle contextual hint shown only when a user taps an otherwise-editable field
- * (name, energy, nutrient) on a read-only food, recipe, or saved meal.
+ * (name, energy, nutrient) on a read-only food or saved meal.
  */
 export function getReadOnlyEditHint(
-  kind: 'food' | 'recipe' | 'meal',
+  kind: 'food' | 'meal',
   isDatabaseFood: boolean,
 ): ReadOnlyEditHint | null {
   if (isDatabaseFood) {
@@ -279,18 +279,11 @@ export function getReadOnlyEditHint(
       actionKind: 'copy-custom',
     };
   }
-  if (kind === 'recipe') {
-    return {
-      message: 'Edit via ingredients',
-      actionLabel: 'Edit recipe',
-      actionKind: 'edit-recipe',
-    };
-  }
   if (kind === 'meal') {
     return {
-      message: 'Sum of logged items',
-      actionLabel: null,
-      actionKind: null,
+      message: 'Edit via ingredients',
+      actionLabel: 'Edit meal',
+      actionKind: 'edit-meal',
     };
   }
   return null;

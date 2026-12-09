@@ -171,15 +171,10 @@ describe('foodInlineEditMath', () => {
         actionLabel: 'Copy & edit',
         actionKind: 'copy-custom',
       });
-      expect(getReadOnlyEditHint('recipe', false)).toEqual({
-        message: 'Edit via ingredients',
-        actionLabel: 'Edit recipe',
-        actionKind: 'edit-recipe',
-      });
       expect(getReadOnlyEditHint('meal', false)).toEqual({
-        message: 'Sum of logged items',
-        actionLabel: null,
-        actionKind: null,
+        message: 'Edit via ingredients',
+        actionLabel: 'Edit meal',
+        actionKind: 'edit-meal',
       });
     });
   });

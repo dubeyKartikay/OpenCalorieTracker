@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { parseResponsesSseStream } from './sse';
+import { readResponsesSseStream } from './sse';
 import { AIError, AI_MODEL_OPTIONS, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, modelSupportsVision } from './types';
-import type { AIAuthMode, AICompletionRequest, AIModelOption, AIProvider } from './types';
+import type { AIAuthMode, AICompletionRequest, AIModelOption, AIProvider, AIResponseItem, AIToolRequest } from './types';
 
 export const OPENAI_MODELS_ENDPOINT = 'https://api.openai.com/v1/models';
 
@@ -213,6 +213,18 @@ export class OpenAIResponsesProvider implements AIProvider {
   }
 
   async completeJson(request: AICompletionRequest): Promise<unknown> {
+    const { text } = await this.complete(request);
+    try { return z.record(z.string(), z.unknown()).parse(JSON.parse(text)); }
+    catch { throw new AIError('malformed_output'); }
+  }
+
+  async completeWithTools(request: AIToolRequest): Promise<AIResponseItem[]> {
+    const { items } = await this.complete(request, request);
+    if (!items.length) throw new AIError('malformed_output');
+    return items;
+  }
+
+  private async complete(request: AICompletionRequest, toolRequest?: AIToolRequest) {
     if (this.options.authMode === 'disconnected') throw new AIError('not_connected');
     const model = request.model ?? DEFAULT_AI_MODEL;
     if (request.imageDataUrl !== undefined) {
@@ -241,11 +253,18 @@ export class OpenAIResponsesProvider implements AIProvider {
       if (request.imageDataUrl !== undefined) content.push({ type: 'input_image', image_url: request.imageDataUrl });
       const bodyJson = JSON.stringify({
         model,
-        instructions: `${request.instructions}\nReturn one JSON object only. No Markdown, prose, or code fences.`,
-        input: [{ role: 'user', content }],
+        instructions: toolRequest ? request.instructions : `${request.instructions}\nReturn one JSON object only. No Markdown, prose, or code fences.`,
+        input: [{ role: 'user', content }, ...(toolRequest?.history ?? [])],
         store: false,
         stream: true,
-        ...(this.options.enableJsonFormat ? { text: { format: { type: 'json_object' } } } : {}),
+        ...(toolRequest ? {
+          tools: this.options.authMode === 'chatgpt_oauth'
+            ? [{ type: 'namespace', name: 'meal_draft', description: 'Search foods and prepare the current meal draft.', tools: toolRequest.tools }]
+            : toolRequest.tools,
+          tool_choice: 'required',
+          parallel_tool_calls: false,
+          include: ['reasoning.encrypted_content'],
+        } : this.options.enableJsonFormat ? { text: { format: { type: 'json_object' } } } : {}),
       });
 
       assertCanSend();
@@ -265,10 +284,9 @@ export class OpenAIResponsesProvider implements AIProvider {
       // Prefer streaming ReadableStream (expo/fetch, Node, Web); fall back cleanly to text() on runtimes without response.body.
       const sseSource = response.body ?? await response.text();
       if (!sseSource) throw new AIError('malformed_output');
-      const text = await parseResponsesSseStream(sseSource);
+      const result = await readResponsesSseStream(sseSource);
       assertCanSend();
-      try { return z.record(z.string(), z.unknown()).parse(JSON.parse(text)); }
-      catch { throw new AIError('malformed_output'); }
+      return result;
     } catch (error) {
       if (authSignal?.aborted || (this.options.canSendRequest && !this.options.canSendRequest())) throw new AIError('not_connected');
       if (error instanceof AIError) throw error;

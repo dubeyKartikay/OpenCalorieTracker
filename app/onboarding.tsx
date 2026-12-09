@@ -51,13 +51,18 @@ export default function Onboarding() {
   const targetKcal = manualKcal ?? preview.estimate?.targetKcal ?? null;
   const canFinish = mode !== null && (mode === 'observe' || (targetKcal !== null && targetKcal > 0));
   const chooseMode = (next: GoalPeriod['mode']) => { setMode(next); setManualKcal(null); };
-  const startTracking = () => void action.run(async () => {
+  const finishOnboarding = (destination: '/(tabs)' | 'databases') => void action.run(async () => {
     if (mode === null || !canFinish) return;
     await controller.completeOnboarding({ ageConfirmed18Plus: true, energyUnit, weightUnit,
       goal: { mode, target_kcal: mode === 'observe' ? null : targetKcal,
         ...(mode === 'observe' ? { protein_g: null, carbs_g: null, fat_g: null, fiber_g: null } : macros) } });
-    router.replace('/(tabs)');
+    if (destination === 'databases') {
+      router.replace({ pathname: '/settings', params: { section: 'databases' } });
+    } else {
+      router.replace('/(tabs)');
+    }
   });
+  const startTracking = () => finishOnboarding('/(tabs)');
   const units = <View style={{ gap: spacing.s12 }}><Heading>Units</Heading><View style={[ui.row, { gap: 8 }]}>
     <View style={{ flex: 1 }}><SegmentedSwitch options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} value={weightUnit} onChange={value => setWeightUnit(value as 'kg' | 'lb')} /></View>
     <View style={{ flex: 1 }}><SegmentedSwitch options={[{ value: 'kcal', label: 'kcal' }, { value: 'kJ', label: 'kJ' }]} value={energyUnit} onChange={value => setEnergyUnit(value as 'kcal' | 'kJ')} /></View>
@@ -114,6 +119,7 @@ export default function Onboarding() {
       <ErrorMessage message={action.error} />
       <Button label={mode === 'observe' ? action.busy ? 'Starting…' : 'Start tracking' : 'Review setup'} primary disabled={action.busy || !canFinish}
         onPress={mode === 'observe' ? startTracking : () => setStep(4)} />
+      {mode === 'observe' && <Button label="Start & download food packs" quiet disabled={action.busy || !canFinish} onPress={() => finishOnboarding('databases')} />}
     </>}
     {step === 4 && <Card><Heading>Ready to start tracking</Heading>
       <Label>{modes.find(item => item.mode === mode)?.label}{mode === 'observe' ? ' — targets off' : ` · ${energy(targetKcal, energyUnit)}/day`}</Label>
@@ -121,9 +127,10 @@ export default function Onboarding() {
         <Muted>{manualKcal === null ? 'Using your Mifflin–St Jeor estimate.' : 'Using your manually entered target.'}</Muted>
         <Label>Protein {number(macros.protein_g, 1)} g · Carbs {number(macros.carbs_g, 1)} g · Fat {number(macros.fat_g, 1)} g · Fiber {number(macros.fiber_g, 1)} g</Label>
       </>}
-      <Muted>Energy in {energyUnit} · Weight in {weightUnit}. You can change your setup in Settings.</Muted>
+      <Muted>Energy in {energyUnit} · Weight in {weightUnit}. Food databases are downloaded on demand so the app stays lightweight.</Muted>
       <ErrorMessage message={action.error} />
       <Button label={action.busy ? 'Starting…' : 'Start tracking'} primary disabled={action.busy || !canFinish} onPress={startTracking} />
+      <Button label="Start & download food packs" quiet disabled={action.busy || !canFinish} onPress={() => finishOnboarding('databases')} />
     </Card>}
   </Page>;
 }

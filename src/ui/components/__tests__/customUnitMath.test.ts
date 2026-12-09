@@ -60,7 +60,7 @@ const liquidFood: FoodRecord = {
 
 const recipePerServing: FoodRecord = {
   ...solidFood,
-  id: 'recipe:dal',
+  id: 'meal:dal',
   name: 'Dal chawal',
   basis: 'per_serving',
   serving_g: 300,
@@ -184,11 +184,11 @@ describe('customUnitMath', () => {
     expect(merged[0]).toEqual({ amount: 2, unit: 'bowl', kcal: 1000 });
   });
 
-  it('formats recipe serving labels as whole recipe and appends fallback units after food-specific units', () => {
-    expect(formatQuantityLabel({ amount: 1, unit: 'serving' }, recipePerServing)).toBe('1 whole recipe');
-    expect(formatQuantityLabel({ amount: 2, unit: 'serving' }, recipePerServing)).toBe('2 whole recipes');
-    expect(formatQuantityLabel({ amount: 1, unit: 'portion' }, recipePerServing)).toBe('1 portion');
-    expect(formatQuantityLabel({ amount: 1, unit: 'serving' }, servingOnlyFood)).toBe('1 serving');
+  it('formats serving labels and appends fallback units after food-specific units', () => {
+    expect(formatQuantityLabel({ amount: 1, unit: 'serving' })).toBe('1 serving');
+    expect(formatQuantityLabel({ amount: 2, unit: 'serving' })).toBe('2 servings');
+    expect(formatQuantityLabel({ amount: 1, unit: 'portion' })).toBe('1 portion');
+    expect(formatQuantityLabel({ amount: 1, unit: 'serving' })).toBe('1 serving');
 
     const withDensity: FoodRecord = {
       ...solidFood,

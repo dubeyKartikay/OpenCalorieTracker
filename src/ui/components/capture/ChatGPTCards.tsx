@@ -21,7 +21,7 @@ const FOOTER = 'Disconnecting deletes nothing · manual logging always works';
 const TRUST_ITEMS: readonly { icon: DoopIconName; title: string; detail: string }[] = [
   { icon: 'lock', title: 'Direct to OpenAI', detail: 'Tokens stay in encrypted device storage' },
   { icon: 'sparkle', title: 'Uses your ChatGPT plan', detail: 'Plus, Pro, or Business · set limits on OpenAI' },
-  { icon: 'info', title: 'Meal input only', detail: 'Your diary and ChatGPT chats stay separate' },
+  { icon: 'info', title: 'Meal analysis data', detail: 'OpenAI receives your meal input and relevant catalog results' },
 ];
 
 export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {

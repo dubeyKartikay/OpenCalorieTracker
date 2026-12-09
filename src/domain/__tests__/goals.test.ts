@@ -43,6 +43,12 @@ describe('goal estimation', () => {
   it('refuses to generate a target when the floor and rate cap conflict', () => {
     expect(() => estimateDailyTarget(input, { ...policy, minimumKcal: 5000 })).toThrow('conflict');
   });
+  it('refuses to generate a Lose target when the calorie floor would create a surplus', () => {
+    expect(() => estimateDailyTarget(
+      { ...input, weightKg: 45, heightCm: 150, ageYears: 45, equationCoefficient: -161, mode: 'lose', weeklyRateKg: 0.25 },
+      { ...policy, minimumKcal: 1500 },
+    )).toThrow('conflict');
+  });
   it('requires adult confirmation and all equation inputs', () => {
     expect(() => estimateDailyTarget({ ...input, adultConfirmed: false } as unknown as TargetInputs, policy)).toThrow();
     expect(() => estimateDailyTarget({ ...input, ageYears: 17 }, policy)).toThrow();

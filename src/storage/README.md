@@ -9,7 +9,7 @@ import { openDatabaseAsync } from 'expo-sqlite';
 import { createExpoSqliteDriver, migrateDatabase, DiaryRepo, LibraryRepo } from '@/storage';
 import { FoodSourceRegistry } from '@/catalog';
 
-const userDb = createExpoSqliteDriver(await openDatabaseAsync('user.db'));
+const userDb = createExpoSqliteDriver(await openDatabaseAsync('user-meals.db'));
 await migrateDatabase(userDb);
 const diary = new DiaryRepo(userDb);
 const library = new LibraryRepo(userDb);
@@ -30,16 +30,14 @@ Import/copy a pack file with the platform filesystem, open a **separate read-onl
 
 Search returns `{ yours, database }`, each ordered by semantic tier, preparation, priority and within-source rank. `limit` is a per-source candidate bound and per-output-bucket bound (default 50). FTS/BM25 scores never cross pack boundaries. Barcode lookup returns a food or `null`; invalid/ambiguous input throws the domain `BarcodeError`. Eight digits require an explicit symbology.
 
-Personal unit keys are `pack_id:food_id` for pack records and the record ID for personal items. Personal units override a pack unit with the same label without modifying that pack. Use the exported `foodKey(food)` helper to compute keys. Saved meals use `SavedMeal`/`savedMealSchema` from storage and frozen ingredient `items`. Search represents recipes as `recipe:<uuid>` and saved meals as `meal:<uuid>`. Their `per_serving` basis is the **entire recipe/meal**, with cooked weight available for converting gram quantities. Use the recipe's `servings_count` to choose an initial fraction for an individual serving.
+Personal unit keys are the packed food key or the personal record ID. Use the exported foodKey helper to compute them. Meals use MealTemplate with frozen ingredients and a meal-prefixed catalog ID. The nutrition basis is one serving, calculated as the total divided by the configured serving count or one by default. Cooked weight enables conversion to grams.
 
-For recipes/saved meals, call `catalog.userLibrary.getNutritionForQuantity(id, quantity)` and copy its `unknownCount` into the snapshot's `unknown_nutrient_counts`. This preserves partial nutrient coverage across multiple ingredients. A `FoodRecord` alone cannot represent missing ingredient counts. Cooked batches remain frozen `RecipeBatch` records; calculate them with domain `calculateBatchServing` and copy its counts in the same way.
-
+Call catalog.userLibrary.getNutritionForQuantity for meals and copy unknownCount into the diary snapshot. RecipeBatch records capture the ingredients and yield for one cook. Use calculateBatchServing for those snapshots.
 ## Export and restore
 
-`exportBundleV1` returns the exact existing domain `ExportBundleV1` contract. `restoreBundleV1` validates before writing and uses one transaction. Merge retains existing rows on ID/idempotency conflicts; replace clears user tables before restoring. Diary snapshots, recipe versions and batch ingredients round-trip without recalculation.
+Version 2 backups include meal templates, cooked batches, diary snapshots, water logs, custom foods and barcode links, personal units and learned portions, goals, weigh-ins, and pack metadata.
 
-The domain V1 contract contains diary days, custom food records, recipes, recipe batches, goals, weigh-ins and pack metadata. It has **no fields for custom barcode links, saved meals, personal units, learned portions, preferences, or installed file paths/settings**. Those cannot be exported under the current strict schema. Replace clears those local values; merge retains them. Restored pack metadata is registered with an empty path and disabled until its actual file is imported again. Extending backup coverage requires a separately versioned domain export contract.
-
+restoreBundle validates before writing and runs in one transaction. Merge retains matching local records. Replace restores the backup after clearing the corresponding user tables. Pack metadata is restored disabled until the pack file is imported.
 ## Verification
 
 Storage/catalog tests use real Node SQLite, including FTS5, in-memory databases, actual temporary `.octpack.sqlite` files, read-only opens, close/reopen persistence, failure-trigger rollback, and the full search → portion → confirm → restart → export/restore path.

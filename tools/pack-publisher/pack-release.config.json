@@ -1,0 +1,41 @@
+{
+  "catalog_id": "opencalorietracker-official",
+  "name": "OpenCalorieTracker Food Packs",
+  "description": "Offline SQLite food packs with validated FTS5 indexes and deterministic nutrition profiles.",
+  "packs": [
+    {
+      "source": "../../assets/packs/india-curated.octpack.sqlite",
+      "asset_name": "india-curated.octpack.sqlite",
+      "description": "29,488 curated Indian dishes plus 542 IFCT 2017 base ingredients with 11-nutrient profiles.",
+      "tags": ["india", "indian", "dishes", "ifct", "ingredients", "regional"],
+      "recommended": true,
+      "default_priority": 100
+    },
+    {
+      "source": "../../assets/packs/indian-restaurants.octpack.sqlite",
+      "asset_name": "indian-restaurants.octpack.sqlite",
+      "description": "3,994 menu items from popular restaurants and chains across India.",
+      "tags": ["india", "restaurants", "chains", "fast-food", "branded"],
+      "recommended": true,
+      "default_priority": 200
+    },
+    {
+      "source": "../../assets/packs/world-dishes.octpack.sqlite",
+      "asset_name": "world-dishes.octpack.sqlite",
+      "description": "Complete global pack with 102,108 dishes across 75 world cuisines.",
+      "tags": ["world", "global", "international", "cuisines", "dishes"],
+      "recommended": true,
+      "default_priority": 300
+    }
+  ],
+  "pack_dirs": [
+    {
+      "dir": "../world-pipeline/dist/world-packs",
+      "optional": true,
+      "description_template": "Standalone {slug} regional cuisine pack (subset of the Global World Pack).",
+      "tags": ["world", "cuisine", "regional"],
+      "recommended": false,
+      "default_priority": 350
+    }
+  ]
+}

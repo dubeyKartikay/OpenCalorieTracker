@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAction, useAppRuntime, useAsyncResource, usePreferences } from '../../../src/app/AppRuntimeContext';
 import { MEALS, mealsForDay, parseRouteDate, type BatchServingAmount } from '../../../src/app/controller';
 import { generateId, MAX_BATCH_FRACTION } from '../../../src/domain';
-import type { Recipe, RecipeBatch } from '../../../src/domain';
+import type { MealTemplate, RecipeBatch } from '../../../src/domain';
 import { UndoToast } from '../../../src/ui/components/Diary';
 import { SegmentedSwitch } from '../../../src/ui/components/capture';
 import { LearnedPortionChips, MealDestinationPills, NumericEditor, RevealPanel } from '../../../src/ui/components/doop';
@@ -22,7 +22,7 @@ function BatchDetail({
   targetDate,
 }: {
   batch: RecipeBatch;
-  recipe: Recipe | null;
+  recipe: MealTemplate | null;
   targetMeal?: string | undefined;
   targetDate?: string | undefined;
 }) {
@@ -39,13 +39,14 @@ function BatchDetail({
       : { mode: 'grams', grams: Math.min(150, cookedWeightG) },
   );
   const [customOpen, setCustomOpen] = useState(false);
+  const [customMode, setCustomMode] = useState<BatchServingAmount['mode']>(amount.mode);
   const [customDraft, setCustomDraft] = useState('');
   const [loggedMeals, setLoggedMeals] = useState<string[]>([]);
 
   const total = controller.previewRecipeTotals(batch.ingredients);
   const portion = controller.previewBatchServing(batch, amount);
   const density = formatEnergyDensity(total.nutrients?.kcal, cookedWeightG, energyUnit);
-  const recipeName = recipe?.name ?? 'Recipe batch';
+  const recipeName = recipe?.name ?? 'Cooked batch';
 
   const updateAmount = (next: BatchServingAmount) => {
     if (next.mode === 'fraction' && (!Number.isFinite(next.fraction) || next.fraction <= 0 || next.fraction > MAX_BATCH_FRACTION)) return;
@@ -84,7 +85,7 @@ function BatchDetail({
   const customValid = customDraft.trim() !== ''
     && Number.isFinite(customNumeric)
     && customNumeric > 0
-    && (amount.mode === 'grams'
+    && (customMode === 'grams'
       ? (cookedWeightG === null || customNumeric <= cookedWeightG)
       : customNumeric <= MAX_BATCH_FRACTION);
 
@@ -112,7 +113,7 @@ function BatchDetail({
       <BackHeader
         title={recipeName}
         subtitle={formatWeekdayDate(batch.created_at)}
-        onBack={() => goBackOrReplace('/recipes')}
+        onBack={() => goBackOrReplace('/(tabs)/library')}
       />
 
       <RecipeHero
@@ -148,6 +149,7 @@ function BatchDetail({
           }}
           onMore={() => {
             hapticSelection();
+            setCustomMode(amount.mode);
             setCustomDraft(String(amount.mode === 'grams' ? amount.grams : amount.fraction));
             setCustomOpen(open => !open);
           }}
@@ -161,16 +163,16 @@ function BatchDetail({
                   { value: 'grams', label: 'Grams' },
                   { value: 'fraction', label: 'Fraction' },
                 ]}
-                value={amount.mode}
+                value={customMode}
                 disabled={action.busy}
                 onChange={nextMode => {
                   hapticSelection();
                   if (nextMode === 'grams') {
                     const nextGrams = cookedWeightG !== null ? Math.min(100, cookedWeightG) : 100;
-                    updateAmount({ mode: 'grams', grams: nextGrams });
+                    setCustomMode('grams');
                     setCustomDraft(String(nextGrams));
                   } else {
-                    updateAmount({ mode: 'fraction', fraction: 0.25 });
+                    setCustomMode('fraction');
                     setCustomDraft('0.25');
                   }
                 }}
@@ -178,9 +180,9 @@ function BatchDetail({
             ) : null}
             <NumericEditor
               value={customDraft}
-              placeholder={amount.mode === 'grams' ? '150' : '0.25'}
+              placeholder={customMode === 'grams' ? '150' : '0.25'}
               onChange={setCustomDraft}
-              unit={amount.mode === 'grams' ? 'g' : 'batch'}
+              unit={customMode === 'grams' ? 'g' : 'batch'}
               maxDecimals={2}
               allowEmpty
               confirmDisabled={action.busy || !customValid}
@@ -189,10 +191,13 @@ function BatchDetail({
               onConfirm={() => {
                 if (!customValid) return;
                 hapticLight();
-                updateAmount(amount.mode === 'grams' ? { mode: 'grams', grams: customNumeric } : { mode: 'fraction', fraction: customNumeric });
+                updateAmount(customMode === 'grams' ? { mode: 'grams', grams: customNumeric } : { mode: 'fraction', fraction: customNumeric });
                 setCustomOpen(false);
               }}
-              onCancel={() => setCustomOpen(false)}
+              onCancel={() => {
+                setCustomMode(amount.mode);
+                setCustomOpen(false);
+              }}
             />
           </RevealPanel>
         ) : null}
@@ -218,6 +223,7 @@ function BatchDetail({
             <RecIngredientRow
               key={`${index}:${ingredient.food.source_pack_id ?? 'user'}:${ingredient.food.id}`}
               ingredient={ingredient}
+              energyUnit={energyUnit}
               original={
                 recipe?.version === batch.recipe_version
                   ? recipe.ingredients.find(
@@ -229,6 +235,13 @@ function BatchDetail({
           ))}
         </View>
       </View>
+
+      {batch.notes?.trim() && (
+        <View style={styles.sectionBlock}>
+          <SectionRule label="Cooking notes" />
+          <Muted>{batch.notes}</Muted>
+        </View>
+      )}
 
       <ErrorMessage message={action.error} />
     </Page>
@@ -245,14 +258,14 @@ export default function BatchScreen() {
     useCallback(async () => {
       const batch = await controller.getBatch(batchId);
       if (!batch) return null;
-      return { batch, recipe: await controller.getRecipe(batch.recipe_id) };
+      return { batch, recipe: await controller.getMealTemplate(batch.recipe_id) };
     }, [batchId, controller]),
     batchId,
   );
   if (resource.value) return <BatchDetail key={resource.value.batch.id} {...resource.value} targetMeal={targetMeal} targetDate={targetDate} />;
   return (
     <Page>
-      <BackHeader title="Batch" onBack={() => goBackOrReplace('/recipes')} />
+      <BackHeader title="Batch" onBack={() => goBackOrReplace('/(tabs)/library')} />
       <ErrorMessage message={resource.error} />
       <Muted>{resource.loading ? 'Loading…' : resource.error ? 'Could not load batch.' : 'Batch not found.'}</Muted>
     </Page>

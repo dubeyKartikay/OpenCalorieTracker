@@ -1,26 +1,26 @@
+import { router } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
-import { availableUnits, defaultQuantity } from '../../../app/controller';
-import { calculateNutrition, scaleNutrients } from '../../../domain';
-import type { NutrientAggregate, NutrientProfile, RecipeIngredient } from '../../../domain';
-import { macroShare } from '../../format';
-import { hapticLight, hapticSelection, hapticWarning } from '../../haptics';
-import { colors, fontFace, macroColors, radius, spacing, tabularNums } from '../../tokens';
+import { defaultQuantity } from '../../../app/controller';
+import { scaleNutrients, type NutrientAggregate, type RecipeIngredient } from '../../../domain';
+import { hapticLight, hapticSelection } from '../../haptics';
+import { colors, fontFace, radius, spacing, tabularNums } from '../../tokens';
 import { LocalFoodSearchPager, useScrollNodeIntoView } from '../capture';
-import { MacroProportionBar, NumericEditor } from '../doop';
+import { NumericEditor } from '../doop/InlineKeypad';
 import { RevealPanel } from '../doop/Motion';
-import { DoopIcon, inferFoodGlyph } from '../DoopIcons';
-import { DottedValue, energyValue, number, SectionRule } from '../primitives';
+import { DoopIcon } from '../DoopIcons';
+import { DottedValue, number, SectionRule } from '../primitives';
+import { RecIngredientRow, RecipeHero } from './MealParts';
 import {
   formatEnergyDensity,
-  formatIngredientDelta,
   isValidRecipeDraft,
   type RecipeDraftShape,
 } from './recipeViewMath';
 
 export type RecipeDraft = RecipeDraftShape;
 export const validRecipeDraft = isValidRecipeDraft;
+export { RecIngredientRow, RecipeHero } from './MealParts';
 
 /** Incomplete keypad input stays local until a valid quantity is applied (also reused by Onboarding & Settings). */
 export function NumericField({ label, value, onChange, unit, optional = false, minimum = 0, maximum, integer = false, disabled = false }: {
@@ -70,81 +70,6 @@ export function NumericField({ label, value, onChange, unit, optional = false, m
       />
     )}
   </View>;
-}
-
-/** Shared Tokyo Night Hero for Recipe Detail, New Recipe, Cook Batch, and Batch Detail — mirrors Food Detail. */
-export function RecipeHero({
-  nutrients,
-  energyUnit,
-  rightTop,
-  rightSub,
-  basisToggle,
-}: {
-  nutrients: NutrientProfile | null | undefined;
-  energyUnit: 'kcal' | 'kJ';
-  rightTop?: string | null | undefined;
-  rightSub?: string | null | undefined;
-  basisToggle?: { label: string; onPress: () => void } | undefined;
-}) {
-  const shares = macroShare(nutrients?.protein_g ?? 0, nutrients?.carbs_g ?? 0, nutrients?.fat_g ?? 0);
-  return (
-    <View style={styles.hero}>
-      <View style={styles.heroTop}>
-        <View style={styles.heroEnergyRow}>
-          <Text style={styles.heroEnergyValue}>{number(energyValue(nutrients?.kcal, energyUnit))}</Text>
-          <Text style={styles.heroEnergyUnit}>{energyUnit}</Text>
-        </View>
-        <View style={styles.heroRight}>
-          {basisToggle ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Switch summary view, currently ${basisToggle.label}`}
-              onPress={() => {
-                hapticSelection();
-                basisToggle.onPress();
-              }}
-              style={({ pressed }) => [styles.basisPill, pressed && styles.pressed]}
-            >
-              <Text style={styles.basisPillText}>{basisToggle.label}</Text>
-            </Pressable>
-          ) : rightTop ? (
-            <Text style={styles.heroRightMain}>{rightTop}</Text>
-          ) : null}
-          {rightSub ? <Text style={styles.heroRightSub}>{rightSub}</Text> : null}
-        </View>
-      </View>
-
-      <MacroProportionBar
-        proteinG={nutrients?.protein_g ?? 0}
-        carbsG={nutrients?.carbs_g ?? 0}
-        fatG={nutrients?.fat_g ?? 0}
-        height={6}
-        gap={2}
-        style={styles.heroBar}
-      />
-
-      <View style={styles.heroRule} />
-
-      <View style={styles.macroCols}>
-        {([
-          ['Protein', nutrients?.protein_g, shares.protein, macroColors.protein],
-          ['Carbs', nutrients?.carbs_g, shares.carbs, macroColors.carbs],
-          ['Fat', nutrients?.fat_g, shares.fat, macroColors.fat],
-        ] as const).map(([label, grams, pct, dotColor]) => (
-          <View key={label} style={styles.macroCol}>
-            <View style={styles.macroColHead}>
-              <View style={[styles.macroDot, { backgroundColor: dotColor }]} />
-              <Text style={styles.macroColLabel}>{label}</Text>
-            </View>
-            <Text style={styles.macroColVal}>
-              {number(grams, 1)} g
-              {pct > 0 ? <Text style={styles.macroColPct}> · {pct}%</Text> : null}
-            </Text>
-          </View>
-        ))}
-      </View>
-    </View>
-  );
 }
 
 /** 1-tap visual yield pills (Weight & Servings) opening NumericEditor directly without double-tap nesting. */
@@ -265,110 +190,6 @@ export function RecYieldPills({
   );
 }
 
-/** Spacious mobile-first ingredient row with food glyph, tappable quantity pill, and inline keypad. */
-export function RecIngredientRow({
-  ingredient,
-  original,
-  onChange,
-  onRemove,
-  disabled = false,
-}: {
-  ingredient: RecipeIngredient;
-  original?: RecipeIngredient | undefined;
-  onChange?: ((ingredient: RecipeIngredient) => void) | undefined;
-  onRemove?: (() => void) | undefined;
-  disabled?: boolean;
-}) {
-  const energyUnit = usePreferences().value?.energyUnit ?? 'kcal';
-  const [editing, setEditing] = useState(false);
-  const [amount, setAmount] = useState(String(ingredient.quantity.amount));
-  const [unit, setUnit] = useState(ingredient.quantity.unit);
-  const kcal = (() => {
-    try { return calculateNutrition(ingredient.food, ingredient.quantity).kcal; }
-    catch { return null; }
-  })();
-  const valid = amount.trim() !== '' && Number.isFinite(Number(amount)) && Number(amount) > 0;
-  const delta = formatIngredientDelta(ingredient, original);
-  const canEdit = Boolean(onChange && !disabled);
-
-  const toggleEdit = () => {
-    if (!canEdit) return;
-    hapticSelection();
-    if (!editing) {
-      setAmount(String(ingredient.quantity.amount));
-      setUnit(ingredient.quantity.unit);
-    }
-    setEditing(current => !current);
-  };
-
-  return (
-    <View style={styles.ingredient}>
-      <Pressable
-        accessibilityRole={canEdit ? 'button' : 'text'}
-        accessibilityLabel={`${ingredient.food.name}, ${number(ingredient.quantity.amount, 2)} ${ingredient.quantity.unit}, ${number(energyValue(kcal, energyUnit))} ${energyUnit}`}
-        accessibilityState={canEdit ? { expanded: editing, disabled } : undefined}
-        disabled={!canEdit}
-        onPress={toggleEdit}
-        style={({ pressed }) => [styles.ingredientLine, pressed && canEdit && styles.pressed]}
-      >
-        <View style={styles.ingredientGlyph}>
-          <DoopIcon name={inferFoodGlyph(ingredient.food.name, 'food')} size={17} color={colors.muted} />
-        </View>
-        <View style={styles.ingredientMain}>
-          <Text numberOfLines={1} style={styles.ingredientName}>{ingredient.food.name}</Text>
-          {delta ? <Text style={styles.deltaText}>{delta}</Text> : null}
-        </View>
-        <View style={[styles.qtyPill, editing && styles.qtyPillActive, delta && styles.qtyPillChanged]}>
-          <Text style={[styles.qtyPillText, (editing || delta) && styles.qtyPillTextAccent]}>
-            {number(ingredient.quantity.amount, 2)} {ingredient.quantity.unit}
-          </Text>
-        </View>
-        <Text style={styles.ingredientKcal}>{number(energyValue(kcal, energyUnit))}</Text>
-      </Pressable>
-
-      {editing && onChange ? (
-        <RevealPanel visible direction="down" style={styles.ingredientEditor}>
-          <NumericEditor
-            value={amount}
-            onChange={setAmount}
-            units={availableUnits(ingredient.food)}
-            selectedUnit={unit}
-            onSelectUnit={setUnit}
-            maxDecimals={2}
-            allowEmpty
-            confirmDisabled={!valid || disabled}
-            confirmLabel="Apply amount"
-            cancelLabel="Cancel"
-            onConfirm={() => {
-              if (!valid) return;
-              hapticLight();
-              onChange({ ...ingredient, quantity: { amount: Number(amount), unit } });
-              setEditing(false);
-            }}
-            onCancel={() => setEditing(false)}
-          />
-          {onRemove ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Remove ${ingredient.food.name}`}
-              disabled={disabled}
-              onPress={() => {
-                hapticWarning();
-                setEditing(false);
-                onRemove();
-              }}
-              style={({ pressed }) => [styles.removeRow, pressed && styles.pressed]}
-            >
-              <DoopIcon name="trash" size={14} color={colors.danger} />
-              <Text style={styles.removeText}>Remove</Text>
-            </Pressable>
-          ) : null}
-        </RevealPanel>
-      ) : null}
-    </View>
-  );
-}
-
 function IngredientSearch({
   onAdd,
   onClose,
@@ -380,10 +201,12 @@ function IngredientSearch({
   disabled: boolean;
   energyUnit: 'kcal' | 'kJ';
 }) {
+  const { controller } = useAppRuntime();
   const [query, setQuery] = useState('');
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const liveQuery = query.trim();
+  const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
   const search = useCatalogSearch(liveQuery);
   const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
   const candidates = liveQuery && search.value ? [...search.value.yours, ...search.value.database] : [];
@@ -443,7 +266,16 @@ function IngredientSearch({
         error={search.error}
         energyUnit={energyUnit}
         disabled={disabled}
-        emptyMessage="No matches"
+        emptyMessage={hasEnabledPacks ? 'No matches' : 'No food databases installed yet.'}
+        emptyAction={!hasEnabledPacks ? (
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })}
+            style={{ paddingVertical: 6 }}
+          >
+            <Text style={{ ...fontFace('semibold'), color: colors.accent, fontSize: 13 }}>Download food packs →</Text>
+          </Pressable>
+        ) : undefined}
         trailingIcon="plus"
         addLabel={food => `Add ${food.name}`}
         onAdd={food => {
@@ -480,6 +312,7 @@ export function RecipeEditor({
   const { controller } = useAppRuntime();
   const energyUnit = usePreferences().value?.energyUnit ?? 'kcal';
   const [adding, setAdding] = useState(false);
+  const [showCookingDetails, setShowCookingDetails] = useState(Boolean(value.cooked_weight_g || value.servings_count || value.notes || originalIngredients));
   const [viewMode, setViewMode] = useState<'serving' | 'total'>('serving');
   const searchAnchorRef = useRef<ComponentRef<typeof View> | null>(null);
   const getSearchAnchor = useCallback(() => searchAnchorRef.current, []);
@@ -499,8 +332,8 @@ export function RecipeEditor({
     <View style={styles.editorRoot}>
       {showName ? (
         <TextInput
-          accessibilityLabel="Recipe name"
-          placeholder="Recipe name"
+          accessibilityLabel="Meal name"
+          placeholder="Meal name"
           placeholderTextColor={colors.muted}
           selectionColor={colors.accent}
           value={value.name}
@@ -526,7 +359,34 @@ export function RecipeEditor({
         rightSub={density}
       />
 
-      <RecYieldPills value={value} onChange={onChange} disabled={disabled} />
+      <View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showCookingDetails }}
+          onPress={() => setShowCookingDetails(open => !open)}
+          style={styles.valueButton}
+        >
+          <Text style={styles.label}>Cooking details</Text>
+          <View style={showCookingDetails && styles.expandedChevron}>
+            <DoopIcon name="chevronDown" size={16} color={colors.muted} />
+          </View>
+        </Pressable>
+        {showCookingDetails && (
+          <View style={styles.yieldBlock}>
+            <RecYieldPills value={value} onChange={onChange} disabled={disabled} />
+            <TextInput
+              accessibilityLabel="Cooking notes"
+              placeholder="Cooking notes"
+              placeholderTextColor={colors.muted}
+              value={value.notes ?? ''}
+              editable={!disabled}
+              onChangeText={notes => onChange({ ...value, notes })}
+              multiline
+              style={styles.notesInput}
+            />
+          </View>
+        )}
+      </View>
 
       <View style={styles.ingredientsSection}>
         <SectionRule
@@ -543,6 +403,7 @@ export function RecipeEditor({
             <RecIngredientRow
               key={`${index}:${ingredient.food.source_pack_id ?? 'user'}:${ingredient.food.id}`}
               ingredient={ingredient}
+              energyUnit={energyUnit}
               original={original}
               disabled={disabled}
               onChange={next => onChange({
@@ -590,6 +451,7 @@ export function RecipeEditor({
 
 const styles = StyleSheet.create({
   editorRoot: { gap: spacing.s16 },
+  expandedChevron: { transform: [{ rotate: '180deg' }] },
   nameInput: {
     ...fontFace('bold'),
     fontSize: 22,
@@ -599,34 +461,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.hairline,
   },
-  hero: { paddingTop: spacing.s2, paddingBottom: spacing.s2 },
-  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.s12 },
-  heroEnergyRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
-  heroEnergyValue: { ...fontFace('bold'), ...tabularNums, fontSize: 36, lineHeight: 40, color: colors.ink, letterSpacing: -0.6 },
-  heroEnergyUnit: { ...fontFace('semibold'), fontSize: 15, color: colors.muted },
-  heroRight: { alignItems: 'flex-end', gap: 4, flexShrink: 1 },
-  heroRightMain: { ...fontFace('semibold'), fontSize: 14, color: colors.ink },
-  heroRightSub: { ...fontFace('medium'), ...tabularNums, fontSize: 12, color: colors.muted },
-  basisPill: {
-    minHeight: 30,
-    paddingHorizontal: 10,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: 'rgba(122,162,247,0.42)',
-    backgroundColor: 'rgba(122,162,247,0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  basisPillText: { ...fontFace('semibold'), fontSize: 12, color: colors.accent },
-  heroBar: { marginTop: spacing.s12 },
-  heroRule: { height: 1, backgroundColor: colors.hairline, marginTop: spacing.s16, marginBottom: spacing.s10 },
-  macroCols: { flexDirection: 'row', gap: spacing.s12 },
-  macroCol: { flex: 1, gap: 4 },
-  macroColHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  macroDot: { width: 7, height: 7, borderRadius: 3.5 },
-  macroColLabel: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
-  macroColVal: { ...fontFace('semibold'), ...tabularNums, fontSize: 15, color: colors.ink },
-  macroColPct: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
+  notesInput: { ...fontFace(), color: colors.ink, fontSize: 14, paddingVertical: spacing.s8, borderBottomWidth: 1, borderBottomColor: colors.hairline },
   yieldBlock: { gap: spacing.s8 },
   yieldPillsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.s8 },
   yieldPill: {
@@ -653,52 +488,6 @@ const styles = StyleSheet.create({
   yieldPillTextEmpty: { color: colors.muted },
   yieldEditor: { paddingTop: spacing.s4 },
   ingredientsSection: { gap: spacing.s6 },
-  ingredient: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
-  ingredientLine: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
-  ingredientGlyph: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ingredientMain: { flex: 1, minWidth: 0, gap: 1 },
-  ingredientName: { ...fontFace('semibold'), color: colors.ink, fontSize: 14 },
-  deltaText: { ...fontFace('semibold'), ...tabularNums, fontSize: 11, color: colors.accent },
-  qtyPill: {
-    minHeight: 30,
-    paddingHorizontal: 10,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qtyPillActive: {
-    borderColor: colors.accent,
-    backgroundColor: 'rgba(122,162,247,0.14)',
-  },
-  qtyPillChanged: {
-    borderColor: 'rgba(122,162,247,0.45)',
-    backgroundColor: 'rgba(122,162,247,0.10)',
-  },
-  qtyPillText: { ...fontFace('semibold'), ...tabularNums, fontSize: 12, color: colors.ink },
-  qtyPillTextAccent: { color: colors.accent },
-  ingredientKcal: { ...fontFace('bold'), ...tabularNums, minWidth: 38, textAlign: 'right', color: colors.ink, fontSize: 14 },
-  ingredientEditor: { paddingBottom: spacing.s10, gap: spacing.s6 },
-  removeRow: {
-    alignSelf: 'flex-start',
-    minHeight: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-  },
-  removeText: { ...fontFace('semibold'), fontSize: 13, color: colors.danger },
   addWrap: { paddingTop: spacing.s6 },
   addPill: {
     alignSelf: 'flex-start',

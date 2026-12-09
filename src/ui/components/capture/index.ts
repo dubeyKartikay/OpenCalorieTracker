@@ -5,13 +5,12 @@
  * take plain props, render with the Doop Tokyo Night tokens, and leave all
  * persistence and AI wiring to the screens that mount them.
  */
-export { AIFailedCard, DraftAskChips, DraftItemCard, MealDraftPanel, SparklePromptRow } from './DraftCards';
+export { AICaptureLoadingCard, AIFailedCard, DraftAskChips, MealDraftPanel, SparklePromptRow } from './DraftCards';
 export type {
+  AICaptureLoadingCardProps,
   AIFailedCardProps,
   DraftAskChipsProps,
   DraftAskOption,
-  DraftItemCardProps,
-  DraftPortionCertainty,
   MealDraftPanelProps,
   SparklePromptRowProps,
 } from './DraftCards';

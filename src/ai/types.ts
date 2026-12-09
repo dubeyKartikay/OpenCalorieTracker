@@ -5,6 +5,7 @@ import type * as schemas from './schemas';
 
 export type AIAuthMode = 'disconnected' | 'chatgpt_oauth' | 'api_key';
 export type AIModelsCatalogState = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
+export type MealCaptureStage = 'extracting' | 'matching' | 'calculating' | 'verifying';
 export interface AIModelOption { id: string; label: string; supportsVision: boolean }
 /** Fallback defaults when offline or disconnected before the account's live /v1/models catalog loads. */
 export const AI_MODEL_OPTIONS: readonly AIModelOption[] = [
@@ -61,8 +62,22 @@ export interface AICompletionRequest {
   model?: string | undefined;
   signal?: AbortSignal | undefined;
 }
-/** Providers return parsed JSON; each operation validates its own Zod schema. */
-export interface AIProvider { completeJson(request: AICompletionRequest): Promise<unknown> }
+export type AIResponseItem = Record<string, unknown>;
+export interface AIResponseTool {
+  type: 'function';
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  strict: false;
+}
+export interface AIToolRequest extends AICompletionRequest {
+  tools: readonly AIResponseTool[];
+  history: readonly AIResponseItem[];
+}
+export interface AIProvider {
+  completeJson(request: AICompletionRequest): Promise<unknown>;
+  completeWithTools?(request: AIToolRequest): Promise<AIResponseItem[]>;
+}
 export interface MealCaptureCatalog {
   search(query: string, options?: SearchOptions): Promise<{ yours: SearchCandidate[]; database: SearchCandidate[] }>;
   /** Composite personal foods carry partial coverage beyond the FoodRecord's known subtotal. */

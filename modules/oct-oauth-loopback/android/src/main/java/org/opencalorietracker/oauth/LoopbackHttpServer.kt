@@ -48,7 +48,14 @@ class LoopbackHttpServer(
         }
         try {
           socket.use {
-            val requestLine = readRequest(it, deadline)
+            val requestDeadline = minOf(deadline, System.nanoTime() + 2_000_000_000L)
+            val requestLine = try {
+              readRequest(it, requestDeadline)
+            } catch (_: IOException) {
+              // Chrome can open speculative sockets and close them without sending a request.
+              remainingMillis(deadline)
+              return@use
+            }
             val parts = requestLine.split(' ')
             if (parts.size != 3 || parts[0] != "GET" ||
               parts[2] !in listOf("HTTP/1.0", "HTTP/1.1") || !parts[1].startsWith("/")) {
@@ -142,10 +149,14 @@ class LoopbackHttpServer(
     val footnote = if (returnToApp) "Secure local callback · You can close this tab if the app does not open" else "No account data was stored · Return to the app to retry"
     val body = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">$refreshMeta<title>OpenCalorieTracker</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#1a1b26;color:#c0caf5;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}.card{width:100%;max-width:360px;background:#24283b;border:1px solid #2e3348;border-radius:20px;padding:32px 24px 26px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45)}.badge{width:56px;height:56px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:$badgeBg;border:1.5px solid $badgeBorder}.brand{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#7aa2f7;margin:0 0 8px}h1{margin:0 0 8px;font-size:20px;font-weight:700;letter-spacing:-.02em;color:#e4e8fb}p{margin:0;font-size:14px;color:#9aa5ce}.cta{display:block;margin-top:24px;padding:13px 18px;border-radius:12px;background:#7aa2f7;color:#1a1b26;text-decoration:none;font-weight:700;font-size:14px}.cta.ghost{background:#2e3348;color:#c0caf5}.foot{margin-top:16px;font-size:11px;color:#565f89}</style></head><body><main class="card"><div class="badge">$glyph</div><div class="brand">OpenCalorieTracker</div><h1>$heading</h1><p>$message</p>$action<p class="foot">$footnote</p></main></body></html>""".toByteArray(Charsets.UTF_8)
     val headers = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n\r\n"
-    socket.getOutputStream().apply {
-      write(headers.toByteArray(Charsets.US_ASCII))
-      write(body)
-      flush()
+    try {
+      socket.getOutputStream().apply {
+        write(headers.toByteArray(Charsets.US_ASCII))
+        write(body)
+        flush()
+      }
+    } catch (_: IOException) {
+      // A closed browser connection cannot change the callback validation result.
     }
   }
 

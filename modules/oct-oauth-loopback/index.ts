@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import type { LoopbackAuthPort } from '../../src/ai/oauth';
+import { OAUTH_CALLBACK_TIMEOUT_MS, type LoopbackAuthPort } from '../../src/ai/oauth';
 
 interface NativeLoopbackModule {
   startSessionAsync(expectedState: string, path: string): Promise<{ sessionId: string; port: number }>;
@@ -8,7 +8,6 @@ interface NativeLoopbackModule {
 }
 
 const nativeModule = requireOptionalNativeModule<NativeLoopbackModule>('OctOAuthLoopback');
-const CALLBACK_TIMEOUT_MS = 120_000;
 
 function cancellationError(): Error {
   const error = new Error('Sign-in was cancelled');
@@ -57,7 +56,7 @@ export function createNativeLoopbackAuthPort(): LoopbackAuthPort | null {
 
       const callback = new Promise<{ code: string; state: string; clientId?: string | undefined }>((resolve, reject) => {
         rejectCallback = reject;
-        native.awaitCallbackAsync(sessionId, CALLBACK_TIMEOUT_MS).then(
+        native.awaitCallbackAsync(sessionId, OAUTH_CALLBACK_TIMEOUT_MS).then(
           (result) => {
             settled = true;
             resolve({

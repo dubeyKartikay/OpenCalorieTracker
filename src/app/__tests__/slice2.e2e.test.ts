@@ -88,9 +88,9 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     const app = await open();
     await pack(app, HOME_PACK);
     const roti = await food(app, 'roti');
-    const saved = await app.saveSavedMeal({
+    const saved = await app.saveMealTemplate({
       name: 'Three rotis',
-      items: [{ food: roti, quantity: { amount: 120, unit: 'g' } }],
+      ingredients: [{ food: roti, quantity: { amount: 120, unit: 'g' } }],
     });
     const savedKcal = Math.round(calculateNutrition(roti, { amount: 120, unit: 'g' }).kcal);
 
@@ -143,17 +143,17 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     const custom = await app.saveCustomFood({ ...oats, id: generateId(), name: 'My bowl', provenance_kind: 'user', source_pack_id: null, source_id: null, source_version: null });
     expect((await app.getTodaySuggestions(1))[0]).toMatchObject({ kind: 'food', food: { id: custom.id } });
     const items = [{ food: oats, quantity: { amount: 100, unit: 'g' } }];
-    const frequent = await app.saveSavedMeal({ name: 'Oat breakfast', items });
-    const pinned = await app.saveSavedMeal({ name: 'Pinned bowl', items });
-    await app.logSavedMeal(frequent.id, 'Breakfast', DATE, 'frequent-1');
-    await app.toggleSavedMealPinned(pinned.id, true);
+    const frequent = await app.saveMealTemplate({ name: 'Oat breakfast', ingredients: items });
+    const pinned = await app.saveMealTemplate({ name: 'Pinned bowl', ingredients: items });
+    await app.logMealTemplate(frequent.id, 'Breakfast', DATE, 'frequent-1');
+    await app.setMealTemplatePinned(pinned.id, true);
     expect((await app.getTodaySuggestions()).map(item => item.id)).toEqual([pinned.id, frequent.id]);
     expect((await app.getTodaySuggestions())[0]?.kind).toBe('saved_meal');
-    await app.toggleSavedMealPinned(pinned.id, false);
+    await app.setMealTemplatePinned(pinned.id, false);
     expect((await app.getTodaySuggestions(1))[0]?.id).toBe(frequent.id);
-    const renamed = await app.saveSavedMeal({ id: frequent.id, name: 'Renamed bowl', items });
-    expect(renamed.use_count).toBe(1); expect(await app.listSavedMeals()).toHaveLength(2);
-    expect((await app.logSavedMeal(frequent.id, 'Snack', 'saved-today')).date).toBe(localDate());
+    const renamed = await app.saveMealTemplate({ id: frequent.id, name: 'Renamed bowl', ingredients: items });
+    expect(renamed.use_count).toBe(1); expect(await app.listMealTemplates()).toHaveLength(2);
+    expect((await app.logMealTemplate(frequent.id, 'Snack', 'saved-today')).date).toBe(localDate());
     expect(await app.getTodaySuggestions(0)).toEqual([]);
     await expect(app.getTodaySuggestions(-1)).rejects.toThrow();
   });
@@ -163,17 +163,17 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     const oats = await food(app); const dal = await food(app, 'arhar dal');
     expect(dal.nutrients.fiber_g).toBeNull();
     const items = [{ food: oats, quantity: { amount: 100, unit: 'g' } }, { food: dal, quantity: { amount: 100, unit: 'g' } }];
-    const saved = await app.saveSavedMeal({ name: 'Dal and oats', items });
-    const entry = await app.logSavedMeal(saved.id, 'Dinner', DATE, 'saved-dinner');
+    const saved = await app.saveMealTemplate({ name: 'Dal and oats', ingredients: items });
+    const entry = await app.logMealTemplate(saved.id, 'Dinner', DATE, 'saved-dinner');
     const total = calculateRecipeTotal(items);
     expect(entry.nutrients).toEqual(total.nutrients);
     expect(entry.unknown_nutrient_counts).toEqual(total.unknownCount);
     expect(entry.nutrients.fiber_g).toBeGreaterThan(0); expect(entry.unknown_nutrient_counts?.fiber_g).toBe(1);
-    expect(await app.logSavedMeal(saved.id, 'Lunch', DATE, 'saved-dinner')).toEqual(entry);
-    expect((await app.listSavedMeals())[0]?.use_count).toBe(1);
+    expect(await app.logMealTemplate(saved.id, 'Lunch', DATE, 'saved-dinner')).toEqual(entry);
+    expect((await app.listMealTemplates())[0]?.use_count).toBe(1);
     await app.undo(); expect(await app.deps.diary.getEntry(entry.id)).toBeNull();
     await app.deps.diary.restoreEntry(entry);
-    await app.saveSavedMeal({ id: saved.id, name: 'Changed meal', items: [{ food: oats, quantity: { amount: 1, unit: 'g' } }] });
+    await app.saveMealTemplate({ id: saved.id, name: 'Changed meal', ingredients: [{ food: oats, quantity: { amount: 1, unit: 'g' } }] });
     const updated = await app.updateEntryQuantity(entry, { amount: 0.5, unit: 'serving' });
     expect(updated.nutrients.kcal).toBe(entry.nutrients.kcal / 2);
     expect(updated.unknown_nutrient_counts).toEqual(entry.unknown_nutrient_counts);
@@ -185,11 +185,11 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     const path = join(directory(), 'user.db'); let app = await open(path); await pack(app); await pack(app, HOME_PACK);
     const dal = await food(app, 'arhar dal'); const oats = await food(app);
     const ingredients = [{ food: dal, quantity: { amount: 500, unit: 'g' } }, { food: oats, quantity: { amount: 100, unit: 'g' } }];
-    const recipe = await app.saveRecipe({ name: 'Dal tadka', ingredients, cooked_weight_g: 1000, servings_count: 6 });
+    const recipe = await app.saveMealTemplate({ name: 'Dal tadka', ingredients, cooked_weight_g: 1000, servings_count: 6 });
     expect(recipe.version).toBe(1);
-    const edited = await app.saveRecipe({ ...recipe, notes: 'More dal', ingredients: [{ food: dal, quantity: { amount: 600, unit: 'g' } }] });
-    expect(edited.version).toBe(2); expect(await app.getRecipe(recipe.id)).toEqual(edited);
-    expect(await app.listRecipes()).toEqual([edited]);
+    const edited = await app.saveMealTemplate({ ...recipe, notes: 'More dal', ingredients: [{ food: dal, quantity: { amount: 600, unit: 'g' } }] });
+    expect(edited.version).toBe(2); expect(await app.getMealTemplate(recipe.id)).toEqual(edited);
+    expect(await app.listMealTemplates()).toEqual([edited]);
     expect(app.previewRecipeTotals(ingredients)).toEqual(calculateRecipeTotal(ingredients));
     const batch = await app.cookBatch({ recipeId: recipe.id, ingredients, cooked_weight_g: 1180, servings_count: 6, notes: 'Actual yield' });
     expect(batch).toMatchObject({ recipe_version: 2, ingredients, cooked_weight_g: 1180 });
@@ -200,9 +200,11 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     const entry = await app.logBatchServing({ batch, recipeName: recipe.name, amount, meal: 'Lunch', date: DATE, idempotencyKey: 'batch-lunch' });
     expect(entry.nutrients).toEqual(expected.nutrients); expect(entry.unknown_nutrient_counts).toEqual(expected.unknownCount);
     expect(entry.provenance_kind).toBe('recipe_batch'); expect(entry.food.source_version).toBe('2');
+    expect(await app.logBatchServing({ batch, recipeName: recipe.name, amount, meal: 'Lunch', date: DATE, idempotencyKey: 'batch-lunch' })).toEqual(entry);
+    expect((await app.getMealTemplate(recipe.id))?.use_count).toBe(1);
     await app.undo(); expect(await app.deps.diary.getEntry(entry.id)).toBeNull(); await app.deps.diary.restoreEntry(entry);
-    await app.saveRecipe({ ...edited, ingredients: [{ food: oats, quantity: { amount: 1, unit: 'g' } }], cooked_weight_g: 20 });
-    expect((await app.getRecipe(recipe.id))?.version).toBe(3);
+    await app.saveMealTemplate({ ...edited, ingredients: [{ food: oats, quantity: { amount: 1, unit: 'g' } }], cooked_weight_g: 20 });
+    expect((await app.getMealTemplate(recipe.id))?.version).toBe(3);
     expect(await app.getBatch(batch.id)).toEqual(batch); expect(await app.deps.diary.getEntry(entry.id)).toEqual(entry);
     const updated = await app.updateEntryQuantity(entry, { amount: 300, unit: 'g' });
     expect(updated.nutrients.kcal).toBeCloseTo(entry.nutrients.kcal * 2, 10);
@@ -217,7 +219,11 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
 
   it('cooks from the current recipe by default and validates missing yields and invalid portions', async () => {
     const app = await open(); await pack(app); const oats = await food(app);
-    const recipe = await app.saveRecipe({ name: 'Unweighed bowl', ingredients: [{ food: oats, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: null, servings_count: 2 });
+    const recipe = await app.saveMealTemplate({ name: 'Unweighed bowl', ingredients: [{ food: oats, quantity: { amount: 100, unit: 'g' } }], cooked_weight_g: null, servings_count: 2 });
+    const logged = await app.logMealTemplate(recipe.id, 'Lunch', DATE, 'unweighed-serving');
+    expect(logged.quantity).toEqual({ amount: 1, unit: 'serving' });
+    expect(logged.nutrients.kcal).toBeCloseTo(calculateRecipeTotal(recipe.ingredients).nutrients!.kcal / 2);
+    expect((await app.getTodaySuggestions(1))[0]?.id).toBe(recipe.id);
     const batch = await app.cookBatch({ recipeId: recipe.id, cooked_weight_g: null, servings_count: 2 });
     expect(batch.ingredients).toEqual(recipe.ingredients);
     expect(() => app.previewBatchServing(batch, { mode: 'grams', grams: 150 })).toThrow('weight');

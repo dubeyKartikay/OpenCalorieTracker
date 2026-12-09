@@ -1,5 +1,5 @@
-import { calculateNutrition, exportBundleV1Schema } from '../domain';
-import type { ExportBundleV1, GoalPeriod } from '../domain';
+import { calculateNutrition, exportBundleSchema, parseExportBundle } from '../domain';
+import type { ExportBundle, GoalPeriod } from '../domain';
 import type { SqlDatabase } from './driver';
 import { DiaryRepo } from './repos/diaryRepo';
 import { GoalsRepo } from './repos/goalsRepo';
@@ -8,7 +8,7 @@ import { PacksRepo } from './repos/packsRepo';
 import { WaterRepo } from './repos/waterRepo';
 import { nowIso } from './repos/shared';
 
-export async function exportBundleV1(db: SqlDatabase, exportedAt = nowIso()): Promise<ExportBundleV1> {
+export async function exportBundle(db: SqlDatabase, exportedAt = nowIso()): Promise<ExportBundle> {
   return db.withTransactionAsync(async (tx) => {
     const library = new LibraryRepo(tx);
     const goals = new GoalsRepo(tx);
@@ -18,14 +18,13 @@ export async function exportBundleV1(db: SqlDatabase, exportedAt = nowIso()): Pr
     const customFoodBarcodes = await tx.getAllAsync<{ food_id: string; raw_code: string; symbology: string; gtin14: string | null }>(
       'SELECT id AS food_id,barcode_raw AS raw_code,barcode_symbology AS symbology,barcode_gtin14 AS gtin14 FROM custom_foods WHERE barcode_raw IS NOT NULL AND barcode_symbology IS NOT NULL ORDER BY id',
     );
-    return exportBundleV1Schema.parse({
-      schema_version: 1, exported_at: exportedAt,
+    return exportBundleSchema.parse({
+      schema_version: 2, exported_at: exportedAt,
       diary_days: await new DiaryRepo(tx).listDiaryDays(),
-      custom_foods: await library.listCustomFoods(), recipes: await library.listRecipes(),
+      custom_foods: await library.listCustomFoods(), meals: await library.listMealTemplates(),
       recipe_batches: await library.listRecipeBatches(), goal_periods: await goals.listGoalPeriods(),
       weigh_ins: await goals.listWeighIns(), packs: (await new PacksRepo(tx).listInstalledPacks()).map((row) => row.meta),
       water_logs: await new WaterRepo(tx).listWaterLogs(),
-      saved_meals: await library.listSavedMeals(),
       user_food_units: userFoodUnits,
       custom_food_barcodes: customFoodBarcodes,
       learned_portions: await library.listAllLearnedPortions(),
@@ -42,22 +41,18 @@ export function deduplicateGoalPeriods(goals: readonly GoalPeriod[]): { goals: G
   return { goals: unique, dropped: goals.length - unique.length };
 }
 
-/** V1 exports pack metadata, never local filesystem paths or pack database contents. */
-export async function restoreBundleV1(db: SqlDatabase, rawBundle: unknown, options: { mode: 'replace' | 'merge' }): Promise<void> {
-  const bundle = exportBundleV1Schema.parse(rawBundle);
+/** Backups contain pack metadata without local filesystem paths or pack database contents. */
+export async function restoreBundle(db: SqlDatabase, rawBundle: unknown, options: { mode: 'replace' | 'merge' }): Promise<void> {
+  const bundle = parseExportBundle(rawBundle);
   if (options.mode !== 'replace' && options.mode !== 'merge') throw new Error('Invalid restore mode');
   // Validate ingredient conversions before modifying any stored records.
-  for (const recipe of bundle.recipes) {
+  for (const recipe of bundle.meals) {
     for (const ingredient of recipe.ingredients) calculateNutrition(ingredient.food, ingredient.quantity);
   }
   for (const batch of bundle.recipe_batches) {
     for (const ingredient of batch.ingredients) calculateNutrition(ingredient.food, ingredient.quantity);
   }
-  for (const meal of bundle.saved_meals ?? []) {
-    for (const ingredient of meal.items) calculateNutrition(ingredient.food, ingredient.quantity);
-  }
   const { goals: uniqueGoals } = deduplicateGoalPeriods(bundle.goal_periods);
-  const hasSavedMeals = bundle.saved_meals !== undefined;
   const hasUserFoodUnits = bundle.user_food_units !== undefined;
   const hasCustomFoodBarcodes = bundle.custom_food_barcodes !== undefined;
   const hasLearnedPortions = bundle.learned_portions !== undefined;
@@ -77,9 +72,8 @@ export async function restoreBundleV1(db: SqlDatabase, rawBundle: unknown, optio
         'diary_entries',
         'diary_days',
         'custom_foods',
-        'recipes',
+        'meal_templates',
         'recipe_batches',
-        ...(hasSavedMeals ? ['saved_meals'] : []),
         ...(hasUserFoodUnits ? ['user_food_units'] : []),
         ...(hasLearnedPortions ? ['learned_portions'] : []),
         'goal_periods',
@@ -114,12 +108,10 @@ export async function restoreBundleV1(db: SqlDatabase, rawBundle: unknown, optio
         await library.upsertCustomFood(food, barcode);
       }
     }
-    // Restore versions verbatim, bypassing the editor's intentional version bump.
-    for (const recipe of bundle.recipes) await tx.runAsync('INSERT INTO recipes VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING', recipe.id, recipe.name, recipe.version, JSON.stringify(recipe), nowIso());
-    for (const batch of bundle.recipe_batches) if (!await library.getRecipeBatch(batch.id)) await library.upsertRecipeBatch(batch);
-    for (const meal of bundle.saved_meals ?? []) {
-      if (!await library.getSavedMeal(meal.id)) await library.upsertSavedMeal(meal);
+    for (const meal of bundle.meals) {
+      if (!await library.getMealTemplate(meal.id)) await library.upsertMealTemplate(meal);
     }
+    for (const batch of bundle.recipe_batches) if (!await library.getRecipeBatch(batch.id)) await library.upsertRecipeBatch(batch);
     for (const unit of bundle.user_food_units ?? []) {
       await tx.runAsync(
         'INSERT INTO user_food_units(food_key,label,grams,ml) VALUES(?,?,?,?) ON CONFLICT(food_key,label) DO NOTHING',

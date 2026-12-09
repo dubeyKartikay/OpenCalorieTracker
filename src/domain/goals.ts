@@ -71,7 +71,10 @@ export function estimateDailyTarget(input: TargetInputs, policyInput: TargetPoli
   const targetKcal = uncappedTargetKcal === null ? null : Math.max(policy.minimumKcal, uncappedTargetKcal);
   if (uncappedTargetKcal !== null && uncappedTargetKcal < policy.minimumKcal) notices.push('The generated target uses the documented minimum. A lower target requires manual entry.');
   const impliedWeeklyChangeKg = targetKcal === null ? 0 : (targetKcal - maintenanceKcal) * 7 / policy.kcalPerKg;
-  // A conflicting floor and rate cap cannot both be honored by generating a target.
+  // A conflicting floor and rate cap (or a floor that turns a weight-loss goal into a surplus) cannot be honored.
+  if (inputs.mode === 'lose' && targetKcal !== null && targetKcal >= maintenanceKcal) {
+    throw new RangeError('The minimum target and Lose goal conflict for these inputs; choose Maintain/Observe or enter a target manually');
+  }
   if (targetKcal !== null && Math.abs(impliedWeeklyChangeKg) > policy.maxWeeklyRateKg + 1e-10) {
     throw new RangeError('The minimum target and weekly rate cap conflict for these inputs; review the policy or enter a target manually');
   }

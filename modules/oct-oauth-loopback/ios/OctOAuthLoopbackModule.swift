@@ -292,7 +292,8 @@ private final class LoopbackSession {
       guard let self else { return }
       self.connections.removeValue(forKey: id)
       if let result {
-        self.finish(error == nil ? result : .failure(LoopbackFailure(message: "Could not send the sign-in response")))
+        // Complete with the validated callback result even if the browser closed the socket before the HTML write finished.
+        self.finish(result)
       }
     })
   }

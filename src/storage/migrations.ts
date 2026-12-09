@@ -1,7 +1,11 @@
+import { generateId } from '../domain';
 import type { SqlDatabase } from './driver';
 
-export const USER_SCHEMA_VERSION = 3;
-const migrations = [String.raw`
+export const USER_SCHEMA_VERSION = 4;
+
+type MigrationStep = string | ((tx: SqlDatabase) => Promise<void>);
+
+const migrations: MigrationStep[] = [String.raw`
 CREATE TABLE diary_days (date TEXT PRIMARY KEY, completeness TEXT NOT NULL CHECK(completeness IN ('complete','partial','none')), updated_at TEXT NOT NULL);
 CREATE TABLE diary_entries (id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE NOT NULL, date TEXT NOT NULL, occurred_at TEXT NOT NULL, time_zone TEXT NOT NULL, meal TEXT NOT NULL, draft_state TEXT NOT NULL CHECK(draft_state IN ('draft','confirmed')), snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX diary_entries_date_meal ON diary_entries(date, meal);
@@ -32,7 +36,95 @@ DELETE FROM goal_periods WHERE rowid NOT IN (
 );
 DROP INDEX IF EXISTS goal_periods_date;
 CREATE UNIQUE INDEX goal_periods_date ON goal_periods(effective_from_date);
-`];
+`, async (tx) => {
+  await tx.execAsync(
+    'CREATE TABLE IF NOT EXISTS meal_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, meal_json TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, use_count INTEGER NOT NULL DEFAULT 0, last_used_at TEXT)',
+  );
+  const tables = new Set(
+    (await tx.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table'")).map(t => t.name),
+  );
+  if (tables.has('recipes')) {
+    const rows = await tx.getAllAsync<{ id: string; name: string; version: number; recipe_json: string }>('SELECT id,name,version,recipe_json FROM recipes');
+    for (const row of rows) {
+      const parsed = JSON.parse(row.recipe_json) as Record<string, unknown>;
+      const migrated = {
+        id: row.id,
+        name: typeof parsed.name === 'string' ? parsed.name : row.name,
+        version: typeof parsed.version === 'number' ? parsed.version : row.version,
+        ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
+        cooked_weight_g: parsed.cooked_weight_g ?? null,
+        servings_count: parsed.servings_count ?? null,
+        notes: parsed.notes ?? null,
+        pinned: Boolean(parsed.pinned ?? false),
+        use_count: typeof parsed.use_count === 'number' ? parsed.use_count : 0,
+        last_used_at: typeof parsed.last_used_at === 'string' ? parsed.last_used_at : null,
+      };
+      await tx.runAsync(
+        'INSERT INTO meal_templates(id,name,meal_json,pinned,use_count,last_used_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',
+        migrated.id,
+        migrated.name,
+        JSON.stringify(migrated),
+        Number(migrated.pinned),
+        migrated.use_count,
+        migrated.last_used_at,
+      );
+    }
+    await tx.execAsync('DROP TABLE recipes');
+  }
+  if (tables.has('saved_meals')) {
+    const existingIds = new Set(
+      (await tx.getAllAsync<{ id: string }>('SELECT id FROM meal_templates')).map(r => r.id),
+    );
+    const rows = await tx.getAllAsync<{ id: string; name: string; meal_json: string; pinned: number; use_count: number; last_used_at: string | null }>(
+      'SELECT id,name,meal_json,pinned,use_count,last_used_at FROM saved_meals',
+    );
+    for (const row of rows) {
+      const parsed = JSON.parse(row.meal_json) as Record<string, unknown>;
+      const ingredients = Array.isArray(parsed.ingredients)
+        ? parsed.ingredients
+        : Array.isArray(parsed.items)
+          ? parsed.items
+          : [];
+      const templateId = existingIds.has(row.id) ? generateId() : row.id;
+      existingIds.add(templateId);
+      const migrated = {
+        id: templateId,
+        name: typeof parsed.name === 'string' ? parsed.name : row.name,
+        version: typeof parsed.version === 'number' ? parsed.version : 1,
+        ingredients,
+        cooked_weight_g: parsed.cooked_weight_g ?? null,
+        servings_count: parsed.servings_count ?? null,
+        notes: parsed.notes ?? null,
+        pinned: Boolean(row.pinned),
+        use_count: row.use_count ?? 0,
+        last_used_at: row.last_used_at ?? null,
+      };
+      await tx.runAsync(
+        'INSERT INTO meal_templates(id,name,meal_json,pinned,use_count,last_used_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',
+        migrated.id,
+        migrated.name,
+        JSON.stringify(migrated),
+        Number(migrated.pinned),
+        migrated.use_count,
+        migrated.last_used_at,
+      );
+    }
+    await tx.execAsync('DROP TABLE saved_meals');
+  }
+  // Remap legacy recipe:<id> keys in user_food_units and learned_portions to meal:<id>.
+  await tx.execAsync(`
+    INSERT OR IGNORE INTO user_food_units(food_key,label,grams,ml)
+    SELECT 'meal:' || substr(food_key, 8), label, grams, ml
+    FROM user_food_units
+    WHERE food_key LIKE 'recipe:%';
+    DELETE FROM user_food_units WHERE food_key LIKE 'recipe:%';
+    INSERT OR IGNORE INTO learned_portions(food_key,unit,amount,use_count,last_used_at)
+    SELECT 'meal:' || substr(food_key, 8), unit, amount, use_count, last_used_at
+    FROM learned_portions
+    WHERE food_key LIKE 'recipe:%';
+    DELETE FROM learned_portions WHERE food_key LIKE 'recipe:%';
+  `);
+}];
 
 export async function migrateDatabase(db: SqlDatabase): Promise<void> {
   await db.execAsync('PRAGMA foreign_keys = ON');
@@ -40,7 +132,9 @@ export async function migrateDatabase(db: SqlDatabase): Promise<void> {
     const version = (await tx.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))!.user_version;
     if (version > USER_SCHEMA_VERSION) throw new Error(`Unsupported user database version: ${version}`);
     for (let i = version; i < migrations.length; i++) {
-      await tx.execAsync(migrations[i]!);
+      const step = migrations[i]!;
+      if (typeof step === 'string') await tx.execAsync(step);
+      else await step(tx);
       await tx.execAsync(`PRAGMA user_version = ${i + 1}`);
     }
   });

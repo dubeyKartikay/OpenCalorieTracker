@@ -133,10 +133,14 @@ describe('calorie search across user library and packs', () => {
     await library.upsertCustomFood(customClose);
 
     const mealId = generateId();
-    await library.upsertSavedMeal({
+    await library.upsertMealTemplate({
       id: mealId,
       name: 'Saved lunch',
-      items: [{ food: food({ nutrients: { ...food().nutrients, kcal: 150 } }), quantity: { amount: 200, unit: 'g' } }], // 300 kcal total
+      version: 1,
+      ingredients: [{ food: food({ nutrients: { ...food().nutrients, kcal: 150 } }), quantity: { amount: 200, unit: 'g' } }], // 300 kcal total
+      cooked_weight_g: null,
+      servings_count: 1,
+      notes: null,
       pinned: false,
       use_count: 0,
       last_used_at: null,
@@ -153,8 +157,8 @@ describe('calorie search across user library and packs', () => {
     const ranged = await registry.search('300-325');
     expect(ranged.database.map(item => item.food.id)).toEqual(['a-100g', 'b-close', 'a-far']);
 
-    // exactSavedMeals option (used by AI lookup) stays on text search and does not trigger calorie matching.
-    expect((await registry.search('300', { exactSavedMeals: true })).database).toEqual([]);
+    // exactMeals option (used by AI lookup) stays on text search and does not trigger calorie matching.
+    expect((await registry.search('300', { exactMeals: true })).database).toEqual([]);
 
     await registry.close();
   });

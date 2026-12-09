@@ -131,11 +131,11 @@ describe('Slice 4 against real Node SQLite', () => {
     for (const amount of [0, -1, NaN, Infinity]) expect(() => app.updateDraftItemQuantity(0, { amount, unit: 'g' })).toThrow();
     await expect(app.saveActiveDraftAsMeal('  ')).rejects.toThrow();
     const meal = await app.saveActiveDraftAsMeal('  Oats bowl  ');
-    expect(meal.name).toBe('Oats bowl'); expect(meal.items[0]).toMatchObject({ quantity, food: edited.items[0]!.food });
+    expect(meal.name).toBe('Oats bowl'); expect(meal.ingredients[0]).toMatchObject({ quantity, food: edited.items[0]!.food });
     expect((await app.day(DATE)).totals.entryCount).toBe(0); expect(app.getActiveDraft()).not.toBeNull();
-    const logged = await app.logSavedMeal(meal.id, 'Breakfast', DATE, 'saved-ai-meal');
+    const logged = await app.logMealTemplate(meal.id, 'Breakfast', DATE, 'saved-ai-meal');
     expect(logged.nutrients).toEqual(nutrients); expect((await app.day(DATE)).totals.entryCount).toBe(1);
-    expect((await app.listSavedMeals())[0]?.use_count).toBe(1);
+    expect((await app.listMealTemplates())[0]?.use_count).toBe(1);
   });
 
   it('exports confirmed diary snapshots safely and preserves the EWMA in weight CSV', async () => {
@@ -197,11 +197,11 @@ describe('Slice 4 against real Node SQLite', () => {
     await enableHealth(app); await prepareAI(app);
     const entry = await confirm(app); await app.undo(); expect(records.size).toBe(0);
     const original = await confirm(app);
-    const meal = await app.saveSavedMeal({ name: 'Bowl', items: [{ food, quantity: { amount: 100, unit: 'g' } }] });
-    const saved = await app.logSavedMeal(meal.id, 'Lunch', DATE, 'health-saved');
+    const meal = await app.saveMealTemplate({ name: 'Bowl', ingredients: [{ food, quantity: { amount: 100, unit: 'g' } }] });
+    const saved = await app.logMealTemplate(meal.id, 'Lunch', DATE, 'health-saved');
     expect([...records.values()].some(record => record.entryId === saved.id)).toBe(true);
     await app.undo(); expect(records.size).toBe(1);
-    const recipe = await app.saveRecipe({ name: 'Batch', ingredients: meal.items, cooked_weight_g: 100, servings_count: 1 });
+    const recipe = await app.saveMealTemplate({ name: 'Batch', ingredients: meal.ingredients, cooked_weight_g: 100, servings_count: 1 });
     const batch = await app.cookBatch({ recipeId: recipe.id, cooked_weight_g: 100, servings_count: 1 });
     await app.logBatchServing({ batch, recipeName: recipe.name, amount: { mode: 'grams', grams: 50 }, meal: 'Lunch', date: DATE, idempotencyKey: 'health-batch' });
     expect(records.size).toBe(2); await app.undo(); expect(records.size).toBe(1);
@@ -260,11 +260,11 @@ describe('Slice 4 against real Node SQLite', () => {
     const pinsAfter = await app.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins');
     expect(JSON.parse(pinsAfter!.value_json)).toEqual([]);
 
-    const meal = await app.saveSavedMeal({ name: 'Oats meal', items: [{ food, quantity: { amount: 100, unit: 'g' } }] });
+    const meal = await app.saveMealTemplate({ name: 'Oats meal', ingredients: [{ food, quantity: { amount: 100, unit: 'g' } }] });
     const mealFood = await app.deps.catalog.getById(null, `meal:${meal.id}`);
     await app.toggleFoodPin(mealFood!, true);
-    expect((await app.deps.library.getSavedMeal(meal.id))?.pinned).toBe(true);
-    await app.deleteSavedMeal(meal.id);
-    expect(await app.deps.library.getSavedMeal(meal.id)).toBeNull();
+    expect((await app.deps.library.getMealTemplate(meal.id))?.pinned).toBe(true);
+    await app.deleteMealTemplate(meal.id);
+    expect(await app.deps.library.getMealTemplate(meal.id)).toBeNull();
   });
 });

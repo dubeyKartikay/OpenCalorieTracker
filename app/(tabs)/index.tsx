@@ -74,7 +74,7 @@ export default function Today() {
   const lastWater = water.value?.logs[water.value.logs.length - 1];
 
   const commit = (suggestion: TodaySuggestion, meal = activeMeal) => void action.run(async () => {
-    if (suggestion.kind === 'saved_meal') await controller.logSavedMeal(suggestion.id, meal, generateId());
+    if (suggestion.kind === 'saved_meal') await controller.logMealTemplate(suggestion.id, meal, generateId());
     else await controller.confirm({ food: suggestion.food, quantity: defaultQuantity(suggestion.food), meal, idempotencyKey: generateId() });
     hapticSuccess();
   });
@@ -171,7 +171,7 @@ export default function Today() {
         <Animated.View style={pushOff.pushDownStyle}>
           <WaterCard totalMl={water.value?.totalMl ?? 0} disabled={action.busy || water.loading} expanded={waterExpanded} onAdd={amount => void action.run(() => controller.addWater(amount))}
             onOpenChange={open => { setWaterExpanded(open); if (open) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 140); }}
-            onClear={() => void action.run(async () => { for (const log of water.value?.logs ?? []) await controller.deleteWaterLog(log.id); })}
+            onClear={() => void action.run(() => controller.clearWaterLogs())}
             {...(lastWater ? { lastAmountMl: lastWater.amount_ml, onUndo: () => void action.run(() => controller.deleteWaterLog(lastWater.id)) } : {})} />
           {waterExpanded ? (
             <Pressable

@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { calculateBatchServing, generateId, nutrientKeys } from '../../domain';
-import type { HealthSyncRecord, OfflinePhotoDraft, Recipe, WaterLog } from '../../domain';
-import { exportBundleV1, restoreBundleV1 } from '../exportImport';
-import { migrateDatabase } from '../migrations';
+import type { HealthSyncRecord, OfflinePhotoDraft, MealTemplate, WaterLog } from '../../domain';
+import { exportBundle, restoreBundle } from '../exportImport';
+import { migrateDatabase, USER_SCHEMA_VERSION } from '../migrations';
 import { DiaryRepo } from '../repos/diaryRepo';
 import { GoalsRepo } from '../repos/goalsRepo';
 import { LibraryRepo } from '../repos/libraryRepo';
@@ -33,16 +33,17 @@ describe('real user SQLite migrations and transaction isolation', () => {
     const snapshot = await diary.confirmEntry(entry());
     await migrateDatabase(db);
     expect(await diary.getEntry(snapshot.id)).toEqual(snapshot);
-    expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 3 });
+    expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
     expect(await db.getFirstAsync('PRAGMA foreign_keys')).toEqual({ foreign_keys: 1 });
     await expect(db.runAsync('INSERT INTO diary_days VALUES(?,?,?)', '2026-01-01', 'invalid', at)).rejects.toThrow();
     await expect(db.runAsync('INSERT INTO user_food_units VALUES(?,?,?,?)', 'rice', 'cup', null, null)).rejects.toThrow();
   });
   it('rejects future migrations without changing their version', async () => {
     const db = scope.open();
-    await db.execAsync('PRAGMA user_version=4');
+    const future = USER_SCHEMA_VERSION + 1;
+    await db.execAsync(`PRAGMA user_version=${future}`);
     await expect(migrateDatabase(db)).rejects.toThrow('Unsupported');
-    expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 4 });
+    expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: future });
   });
   it('upgrades a persisted v1 database to v2 while preserving historical data', async () => {
     const path = join(await scope.directory(), 'user.db');
@@ -60,7 +61,7 @@ describe('real user SQLite migrations and transaction isolation', () => {
     const upgraded = scope.open(path);
     await migrateDatabase(upgraded);
     await migrateDatabase(upgraded);
-    expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 3 });
+    expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
     expect(await new DiaryRepo(upgraded).getEntry(snapshot.id)).toEqual(snapshot);
     expect(await new LibraryRepo(upgraded).getCustomFood('v1-custom')).toEqual(food({ id: 'v1-custom' }));
     expect(await upgraded.getFirstAsync('SELECT value_json FROM preferences WHERE key=?', 'theme')).toEqual({ value_json: '"dark"' });
@@ -141,19 +142,19 @@ describe('library, recipes, goals and installed packs', () => {
   it('keeps old cooked batches and diary snapshots isolated from recipe edits', async () => {
     const db = await scope.user();
     const library = new LibraryRepo(db);
-    const original: Recipe = { id: generateId(), name: 'Dal', version: 1, ingredients: [{ food: food(), quantity: { amount: 200, unit: 'g' } }], cooked_weight_g: 400, servings_count: 2, notes: null };
-    await library.upsertRecipe(original);
+    const original: MealTemplate = { id: generateId(), name: 'Dal', version: 1, ingredients: [{ food: food(), quantity: { amount: 200, unit: 'g' } }], cooked_weight_g: 400, servings_count: 2, notes: null, pinned: false, use_count: 0, last_used_at: null };
+    await library.upsertMealTemplate(original);
     const batch = { id: generateId(), recipe_id: original.id, recipe_version: 1, created_at: at, ingredients: original.ingredients, cooked_weight_g: 400, servings_count: 2, notes: null };
     await library.upsertRecipeBatch(batch);
     const snapshot = await new DiaryRepo(db).confirmEntry(entry());
     const before = calculateBatchServing(batch, 100);
-    const edited = await library.upsertRecipe({ ...original, version: 99, cooked_weight_g: 500, ingredients: [{ food: food({ name: 'Changed' }), quantity: { amount: 500, unit: 'g' } }] });
+    const edited = await library.upsertMealTemplate({ ...original, version: 2, cooked_weight_g: 500, ingredients: [{ food: food({ name: 'Changed' }), quantity: { amount: 500, unit: 'g' } }] });
     expect(edited.version).toBe(2);
     expect(await library.getRecipeBatch(batch.id)).toEqual(batch);
     expect(calculateBatchServing((await library.getRecipeBatch(batch.id))!, 100)).toEqual(before);
     expect(await new DiaryRepo(db).getEntry(snapshot.id)).toEqual(snapshot);
-    await library.deleteRecipe(original.id);
-    expect(await library.listRecipes()).toEqual([]);
+    await library.deleteMealTemplate(original.id);
+    expect(await library.listMealTemplates()).toEqual([]);
     expect(await library.listRecipeBatches(original.id)).toEqual([batch]);
   });
   it('deduplicates concurrent Health imports using external source id', async () => {
@@ -180,11 +181,11 @@ describe('library, recipes, goals and installed packs', () => {
     expect(await library.listUserFoodUnits(custom.id)).toEqual([{ label: 'bowl', grams: 180, ml: null }]);
     await library.deleteUserFoodUnit(custom.id, 'bowl');
     expect(await library.listUserFoodUnits(custom.id)).toEqual([]);
-    const meal = { id: generateId(), name: 'Rice meal', items: [{ food: custom, quantity: { amount: 100, unit: 'g' } }], pinned: true, use_count: 0, last_used_at: null };
-    await library.upsertSavedMeal(meal);
-    expect(await library.listSavedMeals()).toEqual([meal]);
-    expect(await library.getSavedMeal(meal.id)).toEqual(meal);
-    await library.deleteSavedMeal(meal.id);
+    const meal = { id: generateId(), name: 'Rice meal', version: 1, cooked_weight_g: null, servings_count: null, notes: null, ingredients: [{ food: custom, quantity: { amount: 100, unit: 'g' } }], pinned: true, use_count: 0, last_used_at: null };
+    await library.upsertMealTemplate(meal);
+    expect(await library.listMealTemplates()).toEqual([meal]);
+    expect(await library.getMealTemplate(meal.id)).toEqual(meal);
+    await library.deleteMealTemplate(meal.id);
     await library.recordLearnedPortion(custom.id, { amount: 100, unit: 'g' }, '2026-11-21T00:00:00Z');
     await library.recordLearnedPortion(custom.id, { amount: 150, unit: 'g' }, '2026-11-22T00:00:00Z');
     await library.recordLearnedPortion(custom.id, { amount: 100, unit: 'g' }, '2026-11-21T00:00:00Z');
@@ -284,70 +285,70 @@ describe('water, health sync and offline photo repositories', () => {
 });
 
 describe('validated atomic export/restore', () => {
-  it('round-trips every V1 collection and recipe version exactly', async () => {
+  it('round-trips every backup collection and meal version exactly', async () => {
     const db = await scope.user();
     const library = new LibraryRepo(db);
-    const recipe: Recipe = { id: generateId(), name: 'Rice', version: 7, ingredients: [{ food: food(), quantity: { amount: 200, unit: 'g' } }], cooked_weight_g: 300, servings_count: 2, notes: 'Frozen' };
-    await library.upsertRecipe(recipe);
-    await library.upsertRecipeBatch({ id: generateId(), recipe_id: recipe.id, recipe_version: 6, created_at: at, ingredients: recipe.ingredients, cooked_weight_g: 320, servings_count: 2, notes: null });
+    const meal: MealTemplate = { id: generateId(), name: 'Rice', version: 7, ingredients: [{ food: food(), quantity: { amount: 200, unit: 'g' } }], cooked_weight_g: 300, servings_count: 2, notes: 'Frozen', pinned: false, use_count: 0, last_used_at: null };
+    await library.upsertMealTemplate(meal);
+    await library.upsertRecipeBatch({ id: generateId(), recipe_id: meal.id, recipe_version: 6, created_at: at, ingredients: meal.ingredients, cooked_weight_g: 320, servings_count: 2, notes: null });
     await library.upsertCustomFood(food({ id: 'custom', source_pack_id: null, provenance_kind: 'user' }));
     await new DiaryRepo(db).confirmEntry(entry());
     await new GoalsRepo(db).upsertGoalPeriod({ id: generateId(), effective_from_date: '2026-11-01', mode: 'maintain', target_kcal: 2000, protein_g: null, carbs_g: null, fat_g: null, fiber_g: null });
     await new GoalsRepo(db).recordWeighIn({ id: generateId(), measured_at: at, date: '2026-11-23', weight_kg: 70, source: 'health', external_source_id: 'health:1' });
     await new PacksRepo(db).registerPack(meta(), '/private/path');
     await new WaterRepo(db).addWaterLog(water());
-    const bundle = await exportBundleV1(db, at);
+    const bundle = await exportBundle(db, at);
     const fresh = await scope.user();
-    await restoreBundleV1(fresh, JSON.parse(JSON.stringify(bundle)), { mode: 'replace' });
-    expect(await exportBundleV1(fresh, at)).toEqual(bundle);
+    await restoreBundle(fresh, JSON.parse(JSON.stringify(bundle)), { mode: 'replace' });
+    expect(await exportBundle(fresh, at)).toEqual(bundle);
     expect((await new PacksRepo(fresh).listInstalledPacks())[0]).toMatchObject({ enabled: false, file_path: '' });
-    await restoreBundleV1(fresh, bundle, { mode: 'merge' });
-    expect(await exportBundleV1(fresh, at)).toEqual(bundle);
+    await restoreBundle(fresh, bundle, { mode: 'merge' });
+    expect(await exportBundle(fresh, at)).toEqual(bundle);
   });
   it('rejects malformed bundles before replace deletes anything', async () => {
     const db = await scope.user();
     const diary = new DiaryRepo(db);
     const snapshot = await diary.confirmEntry(entry());
-    const bundle = await exportBundleV1(db, at);
-    await expect(restoreBundleV1(db, { ...bundle, schema_version: 2 }, { mode: 'replace' })).rejects.toThrow();
+    const bundle = await exportBundle(db, at);
+    await expect(restoreBundle(db, { ...bundle, schema_version: 1 }, { mode: 'replace' })).rejects.toThrow();
     expect(await diary.getEntry(snapshot.id)).toEqual(snapshot);
   });
   it('rolls back all deletes and inserts when SQLite fails midway through restore', async () => {
     const db = await scope.user();
     await new DiaryRepo(db).confirmEntry(entry());
-    const before = await exportBundleV1(db, at);
+    const before = await exportBundle(db, at);
     const incoming = { ...before, custom_foods: [food({ id: 'reject-me' })] };
     await db.execAsync("CREATE TRIGGER reject_custom BEFORE INSERT ON custom_foods WHEN new.id='reject-me' BEGIN SELECT RAISE(ABORT,'forced failure'); END;");
-    await expect(restoreBundleV1(db, incoming, { mode: 'replace' })).rejects.toThrow('forced failure');
-    expect(await exportBundleV1(db, at)).toEqual(before);
+    await expect(restoreBundle(db, incoming, { mode: 'replace' })).rejects.toThrow('forced failure');
+    expect(await exportBundle(db, at)).toEqual(before);
   });
   it('deduplicates merge on id and idempotency key, retaining local snapshots', async () => {
     const db = await scope.user();
     const diary = new DiaryRepo(db);
     const original = await diary.confirmEntry(entry());
-    const bundle = await exportBundleV1(db, at);
+    const bundle = await exportBundle(db, at);
     const incoming = { ...bundle, diary_days: [{ ...bundle.diary_days[0]!, entries: [{ ...original, id: generateId(), meal: 'Retry' }, { ...original, idempotency_key: generateId(), meal: 'Same id' }] }] };
-    await restoreBundleV1(db, incoming, { mode: 'merge' });
+    await restoreBundle(db, incoming, { mode: 'merge' });
     expect((await diary.getDiaryDay(original.date))?.entries).toEqual([original]);
   });
-  it('restores old v1 JSON without water_logs and clears device-local records on replace', async () => {
+  it('restores a backup without water_logs and clears device-local records on replace', async () => {
     const db = await scope.user();
     const snapshot = await new DiaryRepo(db).confirmEntry(entry());
-    const bundle = await exportBundleV1(db, at);
+    const bundle = await exportBundle(db, at);
     const legacy: Record<string, unknown> = { ...bundle };
     delete legacy.water_logs;
     await new WaterRepo(db).addWaterLog(water());
     await new HealthSyncRepo(db).upsertRecord(healthRecord({ entry_id: snapshot.id }));
     await new PhotoDraftRepo(db).saveDraft(photoDraft());
-    await restoreBundleV1(db, JSON.parse(JSON.stringify(legacy)), { mode: 'replace' });
+    await restoreBundle(db, JSON.parse(JSON.stringify(legacy)), { mode: 'replace' });
     expect(await new DiaryRepo(db).getEntry(snapshot.id)).toEqual(snapshot);
     expect(await new WaterRepo(db).listWaterLogs()).toEqual([]);
     expect(await new HealthSyncRepo(db).listRecords()).toEqual([]);
     expect(await new PhotoDraftRepo(db).listDrafts()).toEqual([]);
-    expect(await exportBundleV1(db, at)).toEqual(bundle);
+    expect(await exportBundle(db, at)).toEqual(bundle);
   });
 
-  it('includes water in v1 backups, excludes device-local data, and merges water idempotently', async () => {
+  it('includes water in backups, excludes device-local data, and merges water idempotently', async () => {
     const db = await scope.user();
     const local = water();
     const sync = healthRecord();
@@ -355,21 +356,21 @@ describe('validated atomic export/restore', () => {
     await new WaterRepo(db).addWaterLog(local);
     await new HealthSyncRepo(db).upsertRecord(sync);
     await new PhotoDraftRepo(db).saveDraft(draft);
-    const bundle = await exportBundleV1(db, at);
+    const bundle = await exportBundle(db, at);
     expect(bundle.water_logs).toEqual([local]);
     expect(bundle).not.toHaveProperty('health_sync_records');
     expect(bundle).not.toHaveProperty('offline_photo_drafts');
     expect(JSON.stringify(bundle)).not.toContain(draft.image_data_url);
     const extra = water({ occurred_at: '2026-11-23T16:00:00Z', amount_ml: 500 });
     const incoming = { ...bundle, water_logs: [{ ...local, amount_ml: 999 }, extra] };
-    await restoreBundleV1(db, JSON.parse(JSON.stringify(incoming)), { mode: 'merge' });
-    await restoreBundleV1(db, incoming, { mode: 'merge' });
+    await restoreBundle(db, JSON.parse(JSON.stringify(incoming)), { mode: 'merge' });
+    await restoreBundle(db, incoming, { mode: 'merge' });
     expect(await new WaterRepo(db).listWaterLogs()).toEqual([local, extra]);
     expect(await new WaterRepo(db).getDailyWaterMl(local.date)).toBe(750);
     expect(await new HealthSyncRepo(db).listRecords()).toEqual([sync]);
     expect(await new PhotoDraftRepo(db).listDrafts()).toEqual([draft]);
-    await restoreBundleV1(db, bundle, { mode: 'replace' });
-    expect(await exportBundleV1(db, at)).toEqual(bundle);
+    await restoreBundle(db, bundle, { mode: 'replace' });
+    expect(await exportBundle(db, at)).toEqual(bundle);
     expect(await new HealthSyncRepo(db).listRecords()).toEqual([]);
     expect(await new PhotoDraftRepo(db).listDrafts()).toEqual([]);
   });
@@ -382,12 +383,12 @@ describe('validated atomic export/restore', () => {
     await new WaterRepo(db).addWaterLog(log);
     await new HealthSyncRepo(db).upsertRecord(sync);
     await new PhotoDraftRepo(db).saveDraft(draft);
-    const before = await exportBundleV1(db, at);
-    await expect(restoreBundleV1(db, { ...before, water_logs: [{ ...log, amount_ml: 0 }] }, { mode: 'replace' })).rejects.toThrow();
+    const before = await exportBundle(db, at);
+    await expect(restoreBundle(db, { ...before, water_logs: [{ ...log, amount_ml: 0 }] }, { mode: 'replace' })).rejects.toThrow();
     expect(await new WaterRepo(db).listWaterLogs()).toEqual([log]);
     await db.execAsync("CREATE TRIGGER reject_water BEFORE INSERT ON water_logs BEGIN SELECT RAISE(ABORT,'forced water failure'); END;");
-    await expect(restoreBundleV1(db, before, { mode: 'replace' })).rejects.toThrow('forced water failure');
-    expect(await exportBundleV1(db, at)).toEqual(before);
+    await expect(restoreBundle(db, before, { mode: 'replace' })).rejects.toThrow('forced water failure');
+    expect(await exportBundle(db, at)).toEqual(before);
     expect(await new HealthSyncRepo(db).listRecords()).toEqual([sync]);
     expect(await new PhotoDraftRepo(db).listDrafts()).toEqual([draft]);
   });
@@ -398,15 +399,15 @@ describe('validated atomic export/restore', () => {
     const goals = new GoalsRepo(db);
     const customFood = food({ id: 'custom-barcoded', source_pack_id: null, provenance_kind: 'user' });
     await library.upsertCustomFood(customFood, { rawCode: '4006381333931', symbology: 'ean_13' });
-    const meal = await library.upsertSavedMeal({ id: generateId(), name: 'Oats combo', items: [{ food: customFood, quantity: { amount: 100, unit: 'g' } }], pinned: true, use_count: 3, last_used_at: at });
+    const meal = await library.upsertMealTemplate({ id: generateId(), name: 'Oats combo', version: 1, cooked_weight_g: null, servings_count: null, notes: null, ingredients: [{ food: customFood, quantity: { amount: 100, unit: 'g' } }], pinned: true, use_count: 3, last_used_at: at });
     await library.upsertUserFoodUnit('custom-barcoded', { label: 'scoop', grams: 30, ml: null });
     await library.recordLearnedPortion('custom-barcoded', { amount: 2, unit: 'scoop' }, at);
     await goals.upsertGoalPeriod({ id: generateId(), effective_from_date: '2026-11-01', mode: 'maintain', target_kcal: 2100, protein_g: null, carbs_g: null, fat_g: null, fiber_g: null });
 
-    const bundle = await exportBundleV1(db, at);
+    const bundle = await exportBundle(db, at);
     const fresh = await scope.user();
-    await restoreBundleV1(fresh, JSON.parse(JSON.stringify(bundle)), { mode: 'replace' });
-    expect(await new LibraryRepo(fresh).listSavedMeals()).toEqual([meal]);
+    await restoreBundle(fresh, JSON.parse(JSON.stringify(bundle)), { mode: 'replace' });
+    expect(await new LibraryRepo(fresh).listMealTemplates()).toEqual([meal]);
     expect(await new LibraryRepo(fresh).listUserFoodUnits('custom-barcoded')).toEqual([{ label: 'scoop', grams: 30, ml: null }]);
     expect(await new LibraryRepo(fresh).listLearnedPortions('custom-barcoded')).toHaveLength(1);
     expect((await new LibraryRepo(fresh).findCustomFoodByBarcode({ rawCode: '4006381333931', symbology: 'ean_13', gtin14: '04006381333931' }))?.id).toBe('custom-barcoded');
@@ -416,9 +417,110 @@ describe('validated atomic export/restore', () => {
       ...bundle,
       goal_periods: [{ id: generateId(), effective_from_date: '2026-11-01', mode: 'lose' as const, target_kcal: 1700, protein_g: null, carbs_g: null, fat_g: null, fiber_g: null }],
     };
-    await restoreBundleV1(fresh, conflictingBundle, { mode: 'merge' });
+    await restoreBundle(fresh, conflictingBundle, { mode: 'merge' });
     const mergedGoals = await new GoalsRepo(fresh).listGoalPeriods();
     expect(mergedGoals).toHaveLength(1);
     expect(mergedGoals[0]?.target_kcal).toBe(2100);
+  });
+
+  it('migrates legacy v3 databases (recipes + saved_meals) to v4 meal_templates without losing data', async () => {
+    const db = scope.open(':memory:');
+    await db.execAsync(`
+      CREATE TABLE diary_days (date TEXT PRIMARY KEY, completeness TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE diary_entries (id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE NOT NULL, date TEXT NOT NULL, occurred_at TEXT NOT NULL, time_zone TEXT NOT NULL, meal TEXT NOT NULL, draft_state TEXT NOT NULL, snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE custom_foods (id TEXT PRIMARY KEY, name TEXT NOT NULL, brand TEXT, food_json TEXT NOT NULL, barcode_raw TEXT, barcode_symbology TEXT, barcode_gtin14 TEXT, updated_at TEXT NOT NULL);
+      CREATE TABLE recipes (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL, recipe_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE recipe_batches (id TEXT PRIMARY KEY, recipe_id TEXT NOT NULL, recipe_version INTEGER NOT NULL, created_at TEXT NOT NULL, batch_json TEXT NOT NULL);
+      CREATE TABLE saved_meals (id TEXT PRIMARY KEY, name TEXT NOT NULL, meal_json TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, use_count INTEGER NOT NULL DEFAULT 0, last_used_at TEXT);
+      CREATE TABLE user_food_units (food_key TEXT NOT NULL, label TEXT NOT NULL, grams REAL, ml REAL, PRIMARY KEY(food_key,label));
+      CREATE TABLE learned_portions (food_key TEXT NOT NULL, unit TEXT NOT NULL, amount REAL NOT NULL, use_count INTEGER NOT NULL DEFAULT 1, last_used_at TEXT NOT NULL, PRIMARY KEY(food_key,unit,amount));
+      CREATE TABLE goal_periods (id TEXT PRIMARY KEY, effective_from_date TEXT NOT NULL, goal_json TEXT NOT NULL);
+      CREATE UNIQUE INDEX goal_periods_date ON goal_periods(effective_from_date);
+      CREATE TABLE weigh_ins (id TEXT PRIMARY KEY, date TEXT NOT NULL, measured_at TEXT NOT NULL, source TEXT NOT NULL, external_source_id TEXT UNIQUE, weigh_in_json TEXT NOT NULL);
+      CREATE TABLE installed_packs (pack_id TEXT PRIMARY KEY, file_path TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 100, meta_json TEXT NOT NULL, installed_at TEXT NOT NULL);
+      CREATE TABLE preferences (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE water_logs (id TEXT PRIMARY KEY, date TEXT NOT NULL, occurred_at TEXT NOT NULL, amount_ml REAL NOT NULL);
+      CREATE TABLE health_sync_records (entry_id TEXT PRIMARY KEY, platform TEXT NOT NULL, external_record_id TEXT NOT NULL, synced_at TEXT NOT NULL, status TEXT NOT NULL);
+      CREATE TABLE offline_photo_drafts (id TEXT PRIMARY KEY, date TEXT NOT NULL, meal TEXT NOT NULL, note TEXT NOT NULL, image_data_url TEXT NOT NULL, created_at TEXT NOT NULL);
+      PRAGMA user_version = 3;
+    `);
+    const recipeId = generateId();
+    const savedMealId = generateId();
+    const item = { food: food(), quantity: { amount: 100, unit: 'g' } };
+    await db.runAsync(
+      'INSERT INTO recipes VALUES(?,?,?,?,?)',
+      recipeId,
+      'Legacy Dal',
+      2,
+      JSON.stringify({ id: recipeId, name: 'Legacy Dal', version: 2, ingredients: [item], cooked_weight_g: 400, servings_count: 2, notes: 'Mom recipe' }),
+      at,
+    );
+    await db.runAsync(
+      'INSERT INTO saved_meals VALUES(?,?,?,?,?,?)',
+      savedMealId,
+      'Quick Oats',
+      JSON.stringify({ id: savedMealId, name: 'Quick Oats', items: [item], pinned: true, use_count: 4, last_used_at: at }),
+      1,
+      4,
+      at,
+    );
+    // Also seed a colliding saved_meal sharing recipeId and legacy recipe:<id> units/portions.
+    await db.runAsync(
+      'INSERT INTO saved_meals VALUES(?,?,?,?,?,?)',
+      recipeId,
+      'Colliding Saved Meal',
+      JSON.stringify({ id: recipeId, name: 'Colliding Saved Meal', items: [item], pinned: false, use_count: 1, last_used_at: at }),
+      0,
+      1,
+      at,
+    );
+    await db.runAsync('INSERT INTO user_food_units VALUES(?,?,?,?)', `recipe:${recipeId}`, 'bowl', 250, null);
+    await db.runAsync('INSERT INTO learned_portions VALUES(?,?,?,?,?)', `recipe:${recipeId}`, 'bowl', 1, 3, at);
+
+    await migrateDatabase(db);
+    const version = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+    expect(version).toBe(USER_SCHEMA_VERSION);
+    const lib = new LibraryRepo(db);
+    const templates = await lib.listMealTemplates();
+    expect(templates).toHaveLength(3);
+    expect(templates.find(t => t.id === recipeId)).toMatchObject({ name: 'Legacy Dal', version: 2, cooked_weight_g: 400, servings_count: 2, notes: 'Mom recipe' });
+    expect(templates.find(t => t.id === savedMealId)).toMatchObject({ name: 'Quick Oats', version: 1, pinned: true, use_count: 4, last_used_at: at });
+    expect(templates.some(t => t.name === 'Colliding Saved Meal' && t.id !== recipeId)).toBe(true);
+    expect(await lib.listUserFoodUnits(`meal:${recipeId}`)).toEqual([{ label: 'bowl', grams: 250, ml: null }]);
+    expect(await lib.listLearnedPortions(`meal:${recipeId}`)).toHaveLength(1);
+  });
+
+  it('restores legacy v1 JSON exports by converting recipes and saved_meals into meal_templates', async () => {
+    const db = await scope.user();
+    const recipeId = generateId();
+    const savedMealId = generateId();
+    const item = { food: food(), quantity: { amount: 100, unit: 'g' } };
+    const v1Backup = {
+      schema_version: 1,
+      exported_at: at,
+      diary_days: [],
+      custom_foods: [],
+      recipes: [{ id: recipeId, name: 'V1 Curry', version: 3, ingredients: [item], cooked_weight_g: 500, servings_count: 2, notes: null }],
+      saved_meals: [
+        { id: savedMealId, name: 'V1 Shake', items: [item], pinned: true, use_count: 2, last_used_at: at },
+        { id: recipeId, name: 'V1 Colliding Meal', items: [item], pinned: false, use_count: 1, last_used_at: at },
+      ],
+      user_food_units: [{ food_key: `recipe:${recipeId}`, label: 'bowl', grams: 220, ml: null }],
+      learned_portions: [{ food_key: `recipe:${recipeId}`, unit: 'bowl', amount: 1, use_count: 2, last_used_at: at }],
+      recipe_batches: [],
+      goal_periods: [],
+      weigh_ins: [],
+      packs: [],
+      water_logs: [],
+    };
+    await restoreBundle(db, v1Backup, { mode: 'replace' });
+    const lib = new LibraryRepo(db);
+    const templates = await lib.listMealTemplates();
+    expect(templates).toHaveLength(3);
+    expect(templates.find(t => t.id === savedMealId)?.pinned).toBe(true);
+    expect(templates.find(t => t.id === recipeId)?.version).toBe(3);
+    expect(templates.some(t => t.name === 'V1 Colliding Meal' && t.id !== recipeId)).toBe(true);
+    expect(await lib.listUserFoodUnits(`meal:${recipeId}`)).toEqual([{ label: 'bowl', grams: 220, ml: null }]);
+    expect(await lib.listLearnedPortions(`meal:${recipeId}`)).toHaveLength(1);
   });
 });

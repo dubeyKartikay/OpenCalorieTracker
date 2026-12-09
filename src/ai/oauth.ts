@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AIError } from './types';
+import { AIError, type AIErrorCode } from './types';
 
 export const OPENAI_AUTHORIZE_ENDPOINT = 'https://auth.openai.com/api/accounts/authorize';
 export const OPENAI_TOKEN_ENDPOINT = 'https://auth.openai.com/api/accounts/oauth/token';
@@ -11,6 +11,8 @@ export const OPENAI_REQUIRED_PLAN_SCOPE = 'chatgpt.tokens.use.direct';
 export const OPENAI_OAUTH_SCOPE = `openid profile email offline_access resource.invoke ${OPENAI_REQUIRED_PLAN_SCOPE}`;
 export const OPENAI_DYNAMIC_CLIENT_ID = 'dynamic_agent_client';
 export const DEFAULT_AGENT_NAME_HINT = 'OpenCalorieTracker';
+export const OAUTH_CALLBACK_TIMEOUT_MS = 300_000;
+export const OAUTH_TOKEN_TIMEOUT_MS = 30_000;
 
 export interface PkcePair {
   codeVerifier: string;
@@ -120,21 +122,40 @@ const tokenSchema = z.object({
 });
 export type OAuthTokens = z.infer<typeof tokenSchema>;
 
-const TERMINAL_OAUTH_ERRORS = new Set([
+const TERMINAL_OAUTH_ERRORS = [
   'invalid_grant',
   'invalid_client',
   'unauthorized_client',
   'access_denied',
   'invalid_scope',
   'expired_token',
-]);
+] as const;
+type OAuthRejection = typeof TERMINAL_OAUTH_ERRORS[number];
+type OAuthTransportFailure = 'dns' | 'tls' | 'timeout' | 'connection' | 'request';
 
-async function readOAuthErrorCode(response: Response): Promise<string | null> {
+export class OAuthTokenError extends AIError {
+  constructor(code: AIErrorCode, readonly status?: number, readonly rejection?: OAuthRejection, readonly transport?: OAuthTransportFailure) {
+    super(code);
+  }
+}
+
+function classifyOAuthTransportFailure(error: unknown): OAuthTransportFailure {
+  if (!(error instanceof Error)) return 'request';
+  const diagnostic = `${error.message} ${error.cause instanceof Error ? error.cause.message : ''}`;
+  if (/unknownhost|unable to resolve host|ENOTFOUND|EAI_AGAIN/i.test(diagnostic)) return 'dns';
+  if (/SSL|TLS|certificate|trust anchor/i.test(diagnostic)) return 'tls';
+  if (/timed out|timeout/i.test(diagnostic)) return 'timeout';
+  if (/connection|socket|network request failed|unexpected end of stream/i.test(diagnostic)) return 'connection';
+  return 'request';
+}
+
+async function readOAuthErrorCode(response: Response): Promise<OAuthRejection | undefined> {
   try {
     const body = await response.json() as { error?: unknown };
-    return typeof body?.error === 'string' ? body.error.trim().toLowerCase() : null;
+    const code = typeof body?.error === 'string' ? body.error.trim().toLowerCase() : undefined;
+    return TERMINAL_OAUTH_ERRORS.find(allowed => allowed === code);
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -147,28 +168,25 @@ async function postTokenForm(
     const response = await fetchImpl(OPENAI_TOKEN_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      credentials: 'omit',
       body: new URLSearchParams(form).toString(),
       ...(signal ? { signal } : {}),
     });
-    if (response.status === 429) throw new AIError('quota_exhausted');
-    if (response.status === 401 || response.status === 403) throw new AIError('auth_expired');
-    if (response.status === 400) {
-      const errorCode = await readOAuthErrorCode(response);
-      if (errorCode && TERMINAL_OAUTH_ERRORS.has(errorCode)) {
-        throw new AIError('auth_expired');
-      }
-      throw new AIError('network');
+    if (!response.ok) {
+      const status = response.status;
+      if (status === 429) throw new OAuthTokenError('quota_exhausted', status);
+      const rejection = status >= 400 && status < 500 ? await readOAuthErrorCode(response) : undefined;
+      throw new OAuthTokenError(rejection || status === 401 || status === 403 ? 'auth_expired' : 'network', status, rejection);
     }
-    if (!response.ok) throw new AIError('network');
     let value: unknown;
-    try { value = await response.json(); } catch { throw new AIError('malformed_output'); }
+    try { value = await response.json(); } catch { throw new OAuthTokenError('malformed_output', response.status); }
     const parsed = tokenSchema.safeParse(value);
-    if (!parsed.success) throw new AIError('malformed_output');
+    if (!parsed.success) throw new OAuthTokenError('malformed_output', response.status);
     return parsed.data;
   } catch (error) {
     if (error instanceof AIError) throw error;
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw new AIError('timeout');
-    throw new AIError('network');
+    throw new OAuthTokenError('network', undefined, undefined, classifyOAuthTransportFailure(error));
   }
 }
 

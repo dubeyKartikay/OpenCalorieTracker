@@ -32,10 +32,80 @@ const CATEGORY_LABELS = {
 };
 
 function cleanDisplay(s) {
-  return String(s || '').replace(/\s+/g, ' ').trim();
+  return String(s || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function buildFoodFromDish(dish, usedIds) {
+function titleToken(t) {
+  return String(t || '')
+    .replace(/[_+]+/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b[a-z]/g, c => c.toUpperCase());
+}
+
+function disambiguateDuplicateNames(dishes) {
+  const byName = new Map();
+  for (const d of dishes) {
+    const k = cleanDisplay(d.canonical_name).toLowerCase();
+    if (!k) continue;
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(d);
+  }
+  const overrides = new Map();
+  for (const group of byName.values()) {
+    if (group.length <= 1) continue;
+    // Keep the largest-cluster primary variant with the clean base name
+    const sorted = [...group].sort((a, b) => (b.cluster_size || 0) - (a.cluster_size || 0));
+    const usedNames = new Set([cleanDisplay(sorted[0].canonical_name).toLowerCase()]);
+    for (let i = 1; i < sorted.length; i++) {
+      const d = sorted[i];
+      const base = cleanDisplay(d.canonical_name);
+      const sigParts = String(d.variant_sig || '')
+        .split('|')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(titleToken)
+        .filter(tok => !base.toLowerCase().includes(tok.toLowerCase()));
+      let candidate = sigParts.length ? `${base} (${sigParts.join(', ')})` : '';
+      if (!candidate || usedNames.has(candidate.toLowerCase())) {
+        const region = d.cuisine_region && d.cuisine_region !== 'pan_indian' ? titleToken(d.cuisine_region) : '';
+        if (region && !base.toLowerCase().includes(region.toLowerCase())) {
+          candidate = `${base} (${region})`;
+        }
+      }
+      if (!candidate || usedNames.has(candidate.toLowerCase())) {
+        const rep = cleanDisplay(d.rep_name || '').replace(/\s+recipe\s*$/i, '').trim();
+        if (rep && rep.length <= 90 && !usedNames.has(rep.toLowerCase())) {
+          candidate = rep;
+        }
+      }
+      if (!candidate || usedNames.has(candidate.toLowerCase())) {
+        let n = 2;
+        while (usedNames.has(`${base} (Variant ${n})`.toLowerCase())) n++;
+        candidate = `${base} (Variant ${n})`;
+      }
+      usedNames.add(candidate.toLowerCase());
+      overrides.set(d.rep_id, candidate);
+    }
+  }
+  return overrides;
+}
+
+function buildFoodFromDish(dish, usedIds, nameOverride = null) {
   const nut = dish.nutrition;
   const ps = nut?.per_serving;
   if (!ps || !Number.isFinite(ps.kcal) || !Number.isFinite(ps.protein_g) || !Number.isFinite(ps.carbs_g) || !Number.isFinite(ps.fat_g)) {
@@ -49,12 +119,12 @@ function buildFoodFromDish(dish, usedIds) {
   }
   usedIds.add(id);
 
-  const name = cleanDisplay(dish.canonical_name);
+  const name = cleanDisplay(nameOverride || dish.canonical_name);
   if (!name) return null;
 
   const seenAlias = new Set([key(name)]);
   const aliases = [];
-  for (const cand of [dish.rep_name, ...(dish.aliases || [])]) {
+  for (const cand of [dish.canonical_name, dish.rep_name, ...(dish.aliases || [])]) {
     const a = cleanDisplay(cand).replace(/\s+recipe\s*$/i, '').trim();
     const ak = key(a);
     if (a && ak && !seenAlias.has(ak) && a.length <= 120) {
@@ -119,22 +189,38 @@ function buildFoodFromIfct(profile, usedIds) {
       ? Math.round(x * 10) / 10
       : Math.round(x * 100) / 100;
   };
+  const kcal = round('kcal', v.kcal) ?? 0;
+  const protein_g = round('protein_g', v.protein_g) ?? 0;
+  let carbs_g = round('carbs_g', v.carbs_g) ?? 0;
+  const fat_g = round('fat_g', v.fat_g) ?? 0;
+  let fiber_g = round('fiber_g', v.fiber_g);
+  let sugar_g = round('sugar_g', v.sugar_g);
+  let sat_fat_g = round('sat_fat_g', v.sat_fat_g);
+
+  // Enforce universal physics on IFCT 2017 base assay rows (e.g. P063/P070 sat_fat > fat, E033 sugar > carbs, E063 fiber+sugar > carbs)
+  if (sat_fat_g !== null && sat_fat_g > fat_g) sat_fat_g = fat_g;
+  if (sugar_g !== null && sugar_g > carbs_g) carbs_g = sugar_g;
+  if (fiber_g !== null && fiber_g > carbs_g) carbs_g = fiber_g;
+  if (fiber_g !== null && sugar_g !== null && fiber_g + sugar_g > carbs_g) {
+    sugar_g = Math.max(0, round('sugar_g', carbs_g - fiber_g));
+  }
+
   return {
     id: profile.id,
-    name: profile.name,
+    name: cleanDisplay(profile.name),
     brand: null,
     category: `IFCT 2017 · ${profile.group || 'Base Ingredient'}`,
     prep_state: 'raw',
     basis: 'per_100g',
     serving_g: 100,
     serving_ml: null,
-    kcal: round('kcal', v.kcal) ?? 0,
-    protein_g: round('protein_g', v.protein_g) ?? 0,
-    carbs_g: round('carbs_g', v.carbs_g) ?? 0,
-    fat_g: round('fat_g', v.fat_g) ?? 0,
-    fiber_g: round('fiber_g', v.fiber_g),
-    sugar_g: round('sugar_g', v.sugar_g),
-    sat_fat_g: round('sat_fat_g', v.sat_fat_g),
+    kcal,
+    protein_g,
+    carbs_g,
+    fat_g,
+    fiber_g,
+    sugar_g,
+    sat_fat_g,
     sodium_mg: round('sodium_mg', v.sodium_mg),
     calcium_mg: round('calcium_mg', v.calcium_mg),
     iron_mg: round('iron_mg', v.iron_mg),
@@ -168,11 +254,15 @@ async function main() {
   let dishCount = 0;
   let ifctCount = 0;
 
+  const rawDishes = [];
   const rl = createInterface({ input: createReadStream(resolve(values.catalog)).pipe(createGunzip()), crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line.trim()) continue;
-    const dish = JSON.parse(line);
-    const f = buildFoodFromDish(dish, usedIds);
+    rawDishes.push(JSON.parse(line));
+  }
+  const nameOverrides = disambiguateDuplicateNames(rawDishes);
+  for (const dish of rawDishes) {
+    const f = buildFoodFromDish(dish, usedIds, nameOverrides.get(dish.rep_id) || null);
     if (f) {
       foods.push(f);
       dishCount++;

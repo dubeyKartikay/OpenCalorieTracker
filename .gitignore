@@ -15,5 +15,24 @@ web-build/
 coverage/
 *.tsbuildinfo
 
-# Local MCP credentials
+# Local MCP credentials & editor config
 .opencode/secrets/
+/opencode.json
+
+# Large local scrape / OCR / release-only pack binaries (distributed via GitHub Releases, not git)
+/raw/
+/work/
+/eng.traineddata
+tools/brand-docs/
+tools/first-party/
+tools/restaurant-pack/audit-tmp/
+tools/restaurant-pack/audit2-tmp/
+tools/restaurant-pack/check-fixes.mjs
+tools/restaurant-pack/check-fixes2.mjs
+tools/restaurant-pack/check-leftovers.mjs
+tools/restaurant-pack/check-names.mjs
+tools/restaurant-scraper/filter-uncovered.mjs
+tools/restaurant-scraper/probe-zomato*.mjs
+assets/packs/*.octpack.sqlite
+!assets/packs/custom-home-pack.octpack.sqlite
+!assets/packs/usda-fdc-starter.octpack.sqlite

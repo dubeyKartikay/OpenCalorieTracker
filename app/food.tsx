@@ -42,10 +42,9 @@ function paramString(value: string | string[] | undefined): string {
 function basisLabel(food: FoodRecord): string {
   if (food.basis === 'per_100g') return 'per 100 g';
   if (food.basis === 'per_100ml') return 'per 100 ml';
-  const unitText = kindOf(food) === 'recipe' ? 'whole recipe' : 'serving';
-  if (food.serving_g != null) return `per ${unitText} (${number(food.serving_g, 0)} g)`;
-  if (food.serving_ml != null) return `per ${unitText} (${number(food.serving_ml, 0)} ml)`;
-  return `per ${unitText}`;
+  if (food.serving_g != null) return `per serving (${number(food.serving_g, 0)} g)`;
+  if (food.serving_ml != null) return `per serving (${number(food.serving_ml, 0)} ml)`;
+  return `per serving`;
 }
 
 function prepLabel(prep: FoodRecord['prep_state']): string | null {
@@ -59,7 +58,7 @@ function formatShareText(
   nutrients: NutrientProfile | undefined,
   energyUnit: 'kcal' | 'kJ',
 ): string {
-  const lines = [`${food.name}${food.brand ? ` (${food.brand})` : ''}`, `Portion: ${labelOf(portion, food)}`];
+  const lines = [`${food.name}${food.brand ? ` (${food.brand})` : ''}`, `Portion: ${labelOf(portion)}`];
   if (!nutrients) return lines.join('\n');
   lines.push(`Energy: ${energy(nutrients.kcal, energyUnit)}`);
   lines.push(`Protein: ${number(nutrients.protein_g, 1)} g · Carbs: ${number(nutrients.carbs_g, 1)} g · Fat: ${number(nutrients.fat_g, 1)} g`);
@@ -267,6 +266,7 @@ function FoodDetail({
   const canAddCustomUnit = useMemo(() => supportedBaseUnits(food).length > 0, [food]);
   const [editState, setEditState] = useState<InlineEditModeState>(INITIAL_INLINE_EDIT_STATE);
   const [editDraft, setEditDraft] = useState<InlineFoodDraft | null>(null);
+  const [editBasisFactor, setEditBasisFactor] = useState<number | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [readOnlyHintTick, setReadOnlyHintTick] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -347,7 +347,7 @@ function FoodDetail({
     try {
       const resolved = resolveQuantityToBasis(food, current);
       if (resolved.unit === current.unit && Math.abs(resolved.amount - current.amount) < 0.01) return null;
-      if (resolved.unit === 'serving') return labelOf(resolved, food);
+      if (resolved.unit === 'serving') return labelOf(resolved);
       return `${number(resolved.amount, 0)} ${resolved.unit}`;
     } catch {
       return null;
@@ -366,11 +366,12 @@ function FoodDetail({
     Keyboard.dismiss();
     setEditState(INITIAL_INLINE_EDIT_STATE);
     setEditDraft(null);
+    setEditBasisFactor(null);
     setEditError(null);
   };
-  const openRecipeEditor = () => {
+  const openMealEditor = () => {
     setReadOnlyHintTick(0);
-    router.push({ pathname: '/recipes/[id]', params: { id: food.id.slice(7), meal: targetMeal, date: targetDate } });
+    router.push({ pathname: '/meals/[id]', params: { id: food.id.slice(5), meal: targetMeal, date: targetDate } });
   };
   const saveAsCustomCopy = () => void action.run(async () => {
     setReadOnlyHintTick(0);
@@ -413,6 +414,7 @@ function FoodDetail({
       setReadOnlyHintTick(0);
       setAddingInlineUnit(false);
       setAddingUnit(false);
+      setEditBasisFactor(basisFactor);
       setTypedState(null);
       setConfirmDelete(false);
       setEditDraft(createInlineFoodDraft(food, baseNutrients, energyUnit));
@@ -432,7 +434,7 @@ function FoodDetail({
       setEditError(null);
       if (!canEditNutrition) {
         const trimmed = editDraft.name.trim();
-        if (!trimmed) throw new Error(`Enter a ${kind === 'recipe' ? 'recipe' : 'meal'} name before saving.`);
+        if (!trimmed) throw new Error('Enter a meal name before saving.');
         if (trimmed === food.name) {
           hapticSelection();
           exitEditMode();
@@ -440,17 +442,17 @@ function FoodDetail({
         }
         Keyboard.dismiss();
         void action.run(async () => {
-          if (kind === 'recipe') await controller.renameRecipe(food.id.slice(7), trimmed);
-          else await controller.renameSavedMeal(food.id.slice(5), trimmed);
+          await controller.renameMealTemplate(food.id.slice(5), trimmed);
           hapticSuccess();
           setFoodOverride({ base: data.food, food: { ...food, name: trimmed } });
           setEditState(INITIAL_INLINE_EDIT_STATE);
           setEditDraft(null);
+          setEditBasisFactor(null);
           setEditError(null);
         });
         return;
       }
-      const result = applyInlineFoodDraft(food, editDraft, basisFactor, energyUnit);
+      const result = applyInlineFoodDraft(food, editDraft, editBasisFactor ?? basisFactor, energyUnit);
       if (!result.changed) {
         hapticSelection();
         exitEditMode();
@@ -464,6 +466,7 @@ function FoodDetail({
         setFoodOverride({ base: data.food, food: saved });
         setEditState(INITIAL_INLINE_EDIT_STATE);
         setEditDraft(null);
+        setEditBasisFactor(null);
         setEditError(null);
       });
     } catch (reason) {
@@ -553,7 +556,7 @@ function FoodDetail({
                     onPress={() => {
                       hapticLight();
                       if (readOnlyHint.actionKind === 'copy-custom') saveAsCustomCopy();
-                      else if (readOnlyHint.actionKind === 'edit-recipe') openRecipeEditor();
+                      else if (readOnlyHint.actionKind === 'edit-meal') openMealEditor();
                     }}
                     style={({ pressed }) => [styles.readOnlyAction, pressed && styles.pressed]}
                   >
@@ -597,7 +600,7 @@ function FoodDetail({
               >
                 <TextInput
                   ref={nameInputRef}
-                  accessibilityLabel={kind === 'recipe' ? 'Recipe name' : kind === 'meal' ? 'Meal name' : 'Food name'}
+                  accessibilityLabel={kind === 'meal' ? 'Meal name' : 'Food name'}
                   autoFocus={activeTarget === 'name'}
                   selectTextOnFocus
                   value={editDraft.name}
@@ -606,7 +609,7 @@ function FoodDetail({
                   onSubmitEditing={commitEdit}
                   returnKeyType="done"
                   submitBehavior="blurAndSubmit"
-                  placeholder={kind === 'recipe' ? 'Recipe name' : kind === 'meal' ? 'Meal name' : 'Food name'}
+                  placeholder={kind === 'meal' ? 'Meal name' : 'Food name'}
                   placeholderTextColor={colors.muted}
                   editable={!action.busy}
                   style={[
@@ -792,7 +795,7 @@ function FoodDetail({
             </Pressable>
           )}
           <View style={styles.heroPortion}>
-            <Text style={styles.heroPortionMain}>{labelOf(valid ? current : activeSelected, displayedFood)}</Text>
+            <Text style={styles.heroPortionMain}>{labelOf(valid ? current : activeSelected)}</Text>
             {resolvedMetric ? <Text style={styles.heroPortionSub}>{resolvedMetric}</Text> : null}
           </View>
         </View>
@@ -833,7 +836,7 @@ function FoodDetail({
         <LearnedPortionChips
           variant="calm"
           portions={displayedPortions.map(portion => ({
-            label: labelOf(portion, food),
+            label: labelOf(portion),
             energyLabel: energy(portion.kcal, energyUnit),
             selected: !hasTyped && current.amount === portion.amount && current.unit === portion.unit,
           }))}
@@ -903,7 +906,7 @@ function FoodDetail({
       </View>
 
       <View style={styles.sectionBlock}>
-        <SectionRule label="Nutrition" meta={labelOf(valid ? current : activeSelected, displayedFood)} />
+        <SectionRule label="Nutrition" meta={labelOf(valid ? current : activeSelected)} />
         <View style={[styles.nutCard, isNutritionEditMode && styles.nutCardEdit]}>
           {NUTRIENT_ROWS.map(row => {
             const rawValue = row.key === 'kcal' ? energyValue(nutrients?.kcal, energyUnit) : nutrients?.[row.key];
@@ -1070,7 +1073,7 @@ function FoodDetail({
                 <View key={`${part.food.id}-${index}`} style={styles.partRow}>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={styles.partName}>{part.food.name}</Text>
-                    <Text style={styles.partQty}>{labelOf(part.quantity, part.food)}</Text>
+                    <Text style={styles.partQty}>{labelOf(part.quantity)}</Text>
                   </View>
                   <Text style={styles.partKcal}>{energy(partKcal, energyUnit)}</Text>
                 </View>
@@ -1163,14 +1166,14 @@ function FoodDetail({
             <Text style={styles.actionText}>Share nutrition summary</Text>
           </Pressable>
 
-          {kind === 'recipe' && (
+          {kind === 'meal' && (
             <Pressable
               accessibilityRole="link"
-              onPress={openRecipeEditor}
+              onPress={openMealEditor}
               style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
             >
               <DoopIcon name="recipe" size={17} color={colors.accent} />
-              <Text style={[styles.actionText, { color: colors.accent }]}>Edit recipe & cook batch</Text>
+              <Text style={[styles.actionText, { color: colors.accent }]}>Edit meal & cook batch</Text>
               <DoopIcon name="chevronRight" size={16} color={colors.muted} />
             </Pressable>
           )}
@@ -1199,7 +1202,7 @@ function FoodDetail({
                 }
                 hapticWarning();
                 void action.run(async () => {
-                  if (kind === 'meal') await controller.deleteSavedMeal(food.id.slice(5));
+                  if (kind === 'meal') await controller.deleteMealTemplate(food.id.slice(5));
                   else await controller.deleteCustomFood(food.id);
                   goBackOrReplace('/(tabs)/library');
                 });
@@ -1270,14 +1273,13 @@ export default function FoodDetailScreen() {
       if (!baseFood) return null;
 
       const key = foodKey(baseFood);
-      const [globalUnits, personalUnits, learned, dayData, pinsRow, savedMeal, recipe, packs] = await Promise.all([
+      const [globalUnits, personalUnits, learned, dayData, pinsRow, savedMeal, packs] = await Promise.all([
         controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
         controller.deps.library.listUserFoodUnits(key),
         controller.getLearnedPortions(baseFood),
         controller.day(targetDate),
         controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
-        kindOf(baseFood) === 'meal' ? controller.deps.library.getSavedMeal(baseFood.id.slice(5)) : Promise.resolve(null),
-        kindOf(baseFood) === 'recipe' ? controller.getRecipe(baseFood.id.slice(7)) : Promise.resolve(null),
+        kindOf(baseFood) === 'meal' ? controller.getMealTemplate(baseFood.id.slice(5)) : Promise.resolve(null),
         baseFood.source_pack_id ? controller.listPacks() : Promise.resolve([]),
       ]);
 
@@ -1300,11 +1302,7 @@ export default function FoodDetailScreen() {
       );
       const kind = kindOf(food);
       const packMeta = food.source_pack_id ? packs.find(item => item.pack_id === food.source_pack_id) : undefined;
-      const sourceName = kind === 'recipe'
-        ? 'Recipe'
-        : kind === 'meal'
-          ? 'Saved meal'
-          : packMeta?.meta.name ?? food.source_pack_id ?? 'Your food';
+      const sourceName = kind === 'meal' ? 'Saved meal' : packMeta?.meta.name ?? food.source_pack_id ?? 'Your food';
 
       return {
         food,
@@ -1312,7 +1310,7 @@ export default function FoodDetailScreen() {
         portions,
         entries,
         pinned,
-        parts: recipe?.ingredients ?? savedMeal?.items,
+        parts: savedMeal?.ingredients,
         sourceName,
       };
     }, [controller, id, packId, revision, targetDate]),

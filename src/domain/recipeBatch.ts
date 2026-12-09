@@ -2,6 +2,12 @@ import { calculateNutrition, scaleNutrients, sumNutrients } from './nutrition';
 import { recipeBatchSchema, recipeIngredientSchema } from './schemas';
 import type { NutrientAggregate, RecipeBatch, RecipeIngredient } from './types';
 
+export function suggestMealName(ingredients: readonly Pick<RecipeIngredient, 'food'>[]): string {
+  const names = ingredients.slice(0, 3).map(item => item.food.name);
+  const remaining = ingredients.length - names.length;
+  return (names.join(' + ') + (remaining ? ` + ${remaining} more` : '')).slice(0, 80).trim();
+}
+
 export function calculateRecipeTotal(ingredients: readonly RecipeIngredient[]): NutrientAggregate {
   return sumNutrients(ingredients.map((input) => {
     const ingredient = recipeIngredientSchema.parse(input);

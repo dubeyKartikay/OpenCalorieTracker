@@ -2,7 +2,7 @@ import { nutrientKeys } from '../domain';
 import type { NutrientKey } from '../domain';
 import type { ParsedNutritionLabel } from './types';
 
-const decimal = '(\\d+(?:[.,]\\d+)?)';
+const decimal = '(?<![\\d.,])(\\d+(?:[.,]\\d+)?|[.,]\\d+)';
 const amountPattern = new RegExp(`${decimal}\\s*(kcal|kj|mg|mcg|µg|g)\\b`, 'gi');
 const labels: [NutrientKey, RegExp][] = [
   ['sat_fat_g', /^(?:of which\s+)?(?:saturated(?:\s+fat(?:ty acids)?)?|saturates)\b/i],
@@ -53,7 +53,7 @@ export function parseNutritionLabelText(text: string): ParsedNutritionLabel {
       }
     }
     // OCR sometimes places the value on the next line.
-    if (!/\d/.test(line) && /^\d/.test(lines[i + 1] ?? '')) {
+    if (!/\d/.test(line) && /^(?:\d|[.,]\d)/.test(lines[i + 1] ?? '')) {
       rawLine += ` ${lines[++i]}`;
       line = rawLine.replace(/\|/g, ' ').trim();
     }
@@ -95,16 +95,17 @@ export function parseNutritionLabelText(text: string): ParsedNutritionLabel {
       })();
       if (kcal && kcalMatchesFirstColumn && result.nutrients.kcal === null) result.nutrients.kcal = numeric(kcal[1]!);
       if (energyKj && kj === null) kj = numeric(energyKj[1]!);
-      const unitFirst = /^\s*\((kcal|kj)\)\s*:?\s*(\d+(?:[.,]\d+)?)/i.exec(tail);
+      const unitFirst = /^\s*\((kcal|kj)\)\s*:?\s*(?<![\d.,])(\d+(?:[.,]\d+)?|[.,]\d+)(?![\d.,])\s*(?!%)/i.exec(tail);
       if (unitFirst?.[1]?.toLowerCase() === 'kcal' && result.nutrients.kcal === null) result.nutrients.kcal = numeric(unitFirst[2]!);
       if (unitFirst?.[1]?.toLowerCase() === 'kj' && kj === null) kj = numeric(unitFirst[2]!);
       if (!kcal && !energyKj && /^calories$/i.test(label[0])) {
-        const calories = /^\s*:?\s*(\d+(?:[.,]\d+)?)(?![\d.,])\s*(?!%)/.exec(tail);
+        if (/^\s*:?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)\s*%/.test(tail)) continue;
+        const calories = /^\s*:?\s*(\d+(?:[.,]\d+)?|[.,]\d+)(?![\d.,])\s*(?!%)/.exec(tail);
         if (calories && result.nutrients.kcal === null) result.nutrients.kcal = numeric(calories[1]!);
       }
       continue;
     }
-    if (/^\s*:?\s*\d+(?:[.,]\d+)?\s*%/.test(tail)) continue; // Daily value is not an amount.
+    if (/^\s*(?:\([^)]+\))?\s*:?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)\s*%/.test(tail)) continue; // Daily value is not an amount.
     const amount = new RegExp(`^\\s*(?:\\((mg|mcg|µg|g)\\))?\\s*:?\\s*${decimal}\\s*(mg|mcg|µg|g)?(?![a-z\\d.,])\\s*(?!%)`, 'i').exec(tail);
     if (!amount) continue;
     const value = numeric(amount[2]!);

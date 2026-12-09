@@ -1,4 +1,4 @@
-import type { Recipe, RecipeIngredient } from '../../../domain';
+import type { RecipeIngredient } from '../../../domain';
 import { energyValue, number } from '../../format';
 
 export interface RecipeDraftShape {
@@ -6,6 +6,7 @@ export interface RecipeDraftShape {
   ingredients: RecipeIngredient[];
   cooked_weight_g: number | null;
   servings_count: number | null;
+  notes?: string | null;
 }
 
 /** True when a draft has a non-empty name and at least one ingredient. */
@@ -14,10 +15,11 @@ export function isValidRecipeDraft(draft: RecipeDraftShape): boolean {
 }
 
 /** True when the recipe draft diverges from the saved recipe snapshot. */
-export function isRecipeDraftDirty(draft: RecipeDraftShape, saved: Pick<Recipe, 'name' | 'ingredients' | 'cooked_weight_g' | 'servings_count'>): boolean {
+export function isRecipeDraftDirty(draft: RecipeDraftShape, saved: RecipeDraftShape): boolean {
   if (draft.name.trim() !== saved.name) return true;
   if (draft.cooked_weight_g !== saved.cooked_weight_g) return true;
   if (draft.servings_count !== saved.servings_count) return true;
+  if ((draft.notes?.trim() || null) !== (saved.notes?.trim() || null)) return true;
   if (draft.ingredients.length !== saved.ingredients.length) return true;
   for (let i = 0; i < draft.ingredients.length; i++) {
     const a = draft.ingredients[i]!;
@@ -32,22 +34,6 @@ export function isRecipeDraftDirty(draft: RecipeDraftShape, saved: Pick<Recipe, 
     }
   }
   return false;
-}
-
-/** Concise one-line metadata summary for recipe cards — never shows "not set" boilerplate. */
-export function formatRecipeCardMeta(recipe: Pick<Recipe, 'ingredients' | 'cooked_weight_g' | 'servings_count'>): string {
-  const parts: string[] = [];
-  if (recipe.servings_count != null && recipe.servings_count > 0) {
-    parts.push(`${number(recipe.servings_count, 1)} ${recipe.servings_count === 1 ? 'serving' : 'servings'}`);
-  }
-  if (recipe.cooked_weight_g != null && recipe.cooked_weight_g > 0) {
-    parts.push(`${number(recipe.cooked_weight_g, 0)} g`);
-  }
-  if (parts.length === 0) {
-    const count = recipe.ingredients.length;
-    parts.push(`${count} ${count === 1 ? 'ingredient' : 'ingredients'}`);
-  }
-  return parts.join(' · ');
 }
 
 /** Format energy density per 100 g when cooked weight is known, else null. */

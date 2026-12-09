@@ -19,7 +19,7 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { SparklePromptRow } from './DraftCards';
+import { AICaptureLoadingCard, SparklePromptRow } from './DraftCards';
 import { consumePendingMealPhoto } from './pendingMealPhoto';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
@@ -146,15 +146,20 @@ export function useMealInlineComposer({
     onLogged?.(primaryMeal);
   }, [closeField, defaultMeal, fieldMeal, onLogged]);
 
+  const capturingHere = Boolean(
+    fieldMeal && activeDraft.capturing && activeDraft.capturing.meal === fieldMeal && activeDraft.capturing.date === date,
+  );
+
   useFocusEffect(useCallback(() => {
     if (!fieldMeal || Platform.OS === 'web') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (selectedCandidate) clearSelectedCandidate();
+      if (capturingHere) activeDraft.cancelCapture();
+      else if (selectedCandidate) clearSelectedCandidate();
       else closeField();
       return true;
     });
     return () => sub.remove();
-  }, [clearSelectedCandidate, closeField, fieldMeal, selectedCandidate]));
+  }, [activeDraft, capturingHere, clearSelectedCandidate, closeField, fieldMeal, selectedCandidate]));
 
   const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
     const resolvedInput = captureInput ?? {
@@ -516,6 +521,7 @@ export interface LocalFoodSearchPagerProps {
   energyUnit: 'kcal' | 'kJ';
   disabled?: boolean | undefined;
   emptyMessage?: string | undefined;
+  emptyAction?: React.ReactNode;
   addLabel: (food: FoodRecord) => string;
   onAdd: (food: FoodRecord) => void;
   onSelectCandidate?: ((candidate: SearchCandidate) => void) | undefined;
@@ -539,6 +545,7 @@ export function LocalFoodSearchPager({
   energyUnit,
   disabled = false,
   emptyMessage = 'No local matches.',
+  emptyAction,
   addLabel,
   onAdd,
   onSelectCandidate,
@@ -645,10 +652,12 @@ export function LocalFoodSearchPager({
               style={styles.resultsState}
             >
               <Muted>{emptyMessage}</Muted>
+              {emptyAction}
             </Pressable>
           ) : (
             <View style={styles.resultsState}>
               <Muted>{emptyMessage}</Muted>
+              {emptyAction}
             </View>
           )
         ) : (
@@ -674,7 +683,7 @@ export function LocalFoodSearchPager({
                   {pageItems.map(candidate => {
                     const portion = defaultQuantity(candidate.food);
                     const nutrients = calculateNutrition(candidate.food, portion);
-                    const portionText = formatQuantityLabel(portion, candidate.food);
+                    const portionText = formatQuantityLabel(portion);
                     const loggedMeals = loggedMealsForFood ? loggedMealsForFood(candidate.food) : [];
                     return (
                       <Pressable
@@ -891,7 +900,7 @@ function InlineFoodAddCard({
         >
           <Text numberOfLines={1} style={styles.addCardName}>{food.name}</Text>
           <Text numberOfLines={1} style={styles.addCardSub}>
-            {`${candidate.sourceLabel} · ${labelOf(displayQty, food)}`}
+            {`${candidate.sourceLabel} · ${labelOf(displayQty)}`}
           </Text>
         </Pressable>
         <View style={styles.addCardEnergy}>
@@ -964,6 +973,7 @@ export function MealComposerField({
     logFood,
     saveOfflinePhoto,
   } = composer;
+  const { controller } = useAppRuntime();
 
   const loggedMealsByFoodKey = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -998,7 +1008,20 @@ export function MealComposerField({
   const cardScrollOffsetRef = useRef(0);
   const ensureCardVisible = useScrollAboveKeyboard(cardScrollRef, cardScrollOffsetRef);
 
-  const inner = (
+  const capturingForMeal = activeDraft.capturing
+    && activeDraft.capturing.meal === meal
+    && activeDraft.capturing.date === date
+    ? activeDraft.capturing
+    : null;
+
+  const inner = capturingForMeal ? (
+    <AICaptureLoadingCard
+      promptText={capturingForMeal.text}
+      photoUri={capturingForMeal.imageDataUrl}
+      stage={capturingForMeal.stage}
+      onCancel={activeDraft.cancelCapture}
+    />
+  ) : (
     <>
       <View style={[styles.fieldRow, fill && styles.fieldRowFill]}>
         <Pressable accessibilityRole="button" accessibilityLabel={`Close ${meal} input`} disabled={blocked} onPress={closeField} style={[styles.circle, styles.closeCircle]}><DoopIcon name="close" size={15} color={colors.muted} /></Pressable>
@@ -1098,7 +1121,8 @@ export function MealComposerField({
               </View>
             ) : description.trim() || photo ? (
               <SparklePromptRow
-                summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Draft this photo' : 'Connect ChatGPT to draft this meal'}
+                summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Analyze this photo' : 'Connect ChatGPT to log with AI'}
+                actionLabel={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? 'Log with AI' : 'Connect'}
                 busy={activeDraft.busy}
                 disabled={action.busy || ai.loading || !ai.value}
                 onPress={() => capture()}
@@ -1122,7 +1146,19 @@ export function MealComposerField({
               ? (calorieQuery.isRange
                 ? 'No meals found in that calorie range.'
                 : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
-              : 'No local matches. Try another search or draft with AI.'}
+              : controller.deps.catalog.listMountedPacks().some(pack => pack.enabled)
+                ? 'No local matches. Try another search or log with AI.'
+                : 'No food databases installed yet.'}
+            emptyAction={!controller.deps.catalog.listMountedPacks().some(pack => pack.enabled) ? (
+              <Button
+                label="Download food packs"
+                quiet
+                onPress={() => {
+                  closeField();
+                  router.push({ pathname: '/settings', params: { section: 'databases' } });
+                }}
+              />
+            ) : undefined}
             addLabel={food => `Add ${food.name} to ${meal}`}
             onAdd={food => logFood(food, meal)}
             onSelectCandidate={selectCandidate}
@@ -1265,8 +1301,13 @@ export function MealComposerStage({
 
   if (!mounted) return null;
 
+  const isCapturingStage = Boolean(
+    composer.activeDraft.capturing
+    && composer.activeDraft.capturing.meal === latchedMeal
+    && composer.activeDraft.capturing.date === composer.date,
+  );
   const keyboardOverlap =
-    !composer.voiceSession.active
+    !composer.voiceSession.active && !isCapturingStage
       ? measuredOverlap
       : 0;
   const maxWidth = isExpanded ? 760 : 540;
@@ -1294,7 +1335,7 @@ export function MealComposerStage({
             <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
           </View>
           <Text numberOfLines={1} accessibilityRole="header" style={styles.stageTitle}>
-            {`Adding to ${latchedMeal}`}
+            {isCapturingStage ? latchedMeal : `Adding to ${latchedMeal}`}
           </Text>
           {subtitle ? <Text style={styles.stageSubtitle}>{subtitle}</Text> : null}
         </View>
@@ -1308,7 +1349,7 @@ export function MealComposerStage({
           />
         </View>
 
-        {composer.voiceSession.active && (
+        {!isCapturingStage && composer.voiceSession.active && (
           <View style={styles.stageFooter}>
             <MealComposerFooter composer={composer} />
           </View>

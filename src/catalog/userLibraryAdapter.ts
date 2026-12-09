@@ -1,5 +1,5 @@
 import { calculateNutrition, calculateRecipeTotal, foodRecordSchema, resolveQuantityToBasis, scaleNutrients, sumNutrients } from '../domain';
-import type { FoodRecord, FoodUnit, NormalizedBarcode, NutrientAggregate, PackMeta, Quantity, RecipeIngredient } from '../domain';
+import type { FoodRecord, FoodUnit, MealTemplate, NormalizedBarcode, NutrientAggregate, PackMeta, Quantity } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { foodKey } from '../storage/repos/shared';
@@ -16,56 +16,40 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     return { pack_id: 'user', name: 'Yours', version: '1', kind: 'custom', region: null, license: 'Private', attribution_text: 'Your library', attribution_url: null, schema_version: 1 };
   }
   private mergePersonalUnits(food: FoodRecord, personal: FoodUnit[]): FoodRecord {
-    // Keep auto-derived recipe `portion` authoritative over any stale personal row with the same label.
-    const isDerivedRecipe = !food.source_pack_id && food.id.startsWith('recipe:') && food.units.some((unit) => unit.label === 'portion');
-    const filteredPersonal = isDerivedRecipe ? personal.filter((unit) => unit.label !== 'portion') : personal;
+    // Keep auto-derived meal `portion` authoritative over any stale personal row with the same label.
+    const hasDerivedPortion = !food.source_pack_id && food.id.startsWith('meal:') && food.units.some((unit) => unit.label === 'portion');
+    const filteredPersonal = hasDerivedPortion ? personal.filter((unit) => unit.label !== 'portion') : personal;
     return filteredPersonal.length > 0 ? { ...food, units: mergeFoodUnits(food.units, filteredPersonal) } : food;
   }
   private async personalUnits(food: FoodRecord): Promise<FoodRecord> {
     return this.mergePersonalUnits(food, await this.library.listUserFoodUnits(foodKey(food)));
   }
-  private loggable(
-    id: string,
-    name: string,
-    ingredients: RecipeIngredient[],
-    cookedWeight: number | null,
-    version: number | null,
-    servingsCount: number | null = null,
-  ): FoodRecord {
-    const total = calculateRecipeTotal(ingredients);
-    const derivedUnits: FoodUnit[] =
-      id.startsWith('recipe:') && cookedWeight !== null && servingsCount !== null && servingsCount > 1
-        ? [{ label: 'portion', grams: Math.round((cookedWeight / servingsCount) * 10_000) / 10_000, ml: null }]
-        : [];
+  private loggable(meal: MealTemplate, total = calculateRecipeTotal(meal.ingredients)): FoodRecord {
+    const id = 'meal:' + meal.id;
+    const servings = meal.servings_count ?? 1;
+    const servingGrams = meal.cooked_weight_g === null ? null : meal.cooked_weight_g / servings;
+    const derivedUnits: FoodUnit[] = servingGrams !== null && servings > 1
+      ? [{ label: 'portion', grams: servingGrams, ml: null }]
+      : [];
     return foodRecordSchema.parse({
-      id, name, category: id.startsWith('recipe:') ? 'Recipe' : 'Saved meal', prep_state: 'prepared',
-      basis: 'per_serving', serving_g: cookedWeight, nutrients: total.nutrients, units: derivedUnits,
-      provenance_kind: 'user', source_id: id, source_version: version === null ? null : String(version),
+      id, name: meal.name, category: 'Saved meal', prep_state: 'prepared',
+      basis: 'per_serving', serving_g: servingGrams,
+      nutrients: total.nutrients === null ? null : scaleNutrients(total.nutrients, 1 / servings),
+      units: derivedUnits, provenance_kind: 'user', source_id: id, source_version: String(meal.version),
     });
   }
   async getById(id: string): Promise<FoodRecord | null> {
-    let food = await this.library.getCustomFood(id);
-    if (!food && id.startsWith('recipe:')) {
-      const recipe = await this.library.getRecipe(id.slice(7));
-      if (recipe) food = this.loggable(id, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count);
-    }
-    if (!food && id.startsWith('meal:')) {
-      const meal = await this.library.getSavedMeal(id.slice(5));
-      if (meal) food = this.loggable(id, meal.name, meal.items, null, null);
-    }
+    const meal = id.startsWith('meal:') ? await this.library.getMealTemplate(id.slice(5)) : null;
+    const food = meal ? this.loggable(meal) : await this.library.getCustomFood(id);
     return food ? this.personalUnits(food) : null;
   }
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
-    const calorieQuery = options.exactSavedMeals ? null : parseCalorieQuery(query, options.energyUnit);
+    const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
-      const [custom, recipes, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listRecipes(), this.library.listSavedMeals()]);
-      const foods = [
-        ...custom,
-        ...recipes.map((recipe) => this.loggable(`recipe:${recipe.id}`, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count)),
-        ...meals.map((meal) => this.loggable(`meal:${meal.id}`, meal.name, meal.items, null, null)),
-      ];
+      const [custom, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listMealTemplates()]);
+      const foods = [...custom, ...meals.map(meal => this.loggable(meal))];
       const matching = foods
         .filter((food) => {
           const kcal = defaultServingKcal(food);
@@ -91,11 +75,9 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     }
     const tokens = queryTokens(query);
     if (tokens.length === 0) return [];
-    const [custom, recipes, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listRecipes(), this.library.listSavedMeals()]);
-    const matchingMeals = options.exactSavedMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
-    const foods = [...custom,
-      ...recipes.map((recipe) => this.loggable(`recipe:${recipe.id}`, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count)),
-      ...matchingMeals.map((meal) => this.loggable(`meal:${meal.id}`, meal.name, meal.items, null, null))];
+    const [custom, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listMealTemplates()]);
+    const matchingMeals = options.exactMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
+    const foods = [...custom, ...matchingMeals.map(meal => this.loggable(meal))];
     const matching = foods.filter((food) => tokens.some((token) => queryTokens(`${food.name} ${food.brand ?? ''}`).some((word) => word.startsWith(token))))
       .sort((a, b) => matchTier(a.name, query) - matchTier(b.name, query) || normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) || a.id.localeCompare(b.id)).slice(0, limit);
     const prep = preferredPreparation(query, options.preferredPrepState);
@@ -127,35 +109,20 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
   ): Promise<{ food: FoodRecord; aggregate: NutrientAggregate } | null> {
     return this.db.withTransactionAsync(async (tx) => {
       const adapter = new UserLibraryAdapter(tx);
-      let baseFood: FoodRecord | null = null;
-      let ingredients: RecipeIngredient[] | undefined;
-      if (id.startsWith('recipe:')) {
-        const recipe = await adapter.library.getRecipe(id.slice(7));
-        if (recipe) {
-          ingredients = recipe.ingredients;
-          baseFood = adapter.loggable(id, recipe.name, recipe.ingredients, recipe.cooked_weight_g, recipe.version, recipe.servings_count);
-        }
-      } else if (id.startsWith('meal:')) {
-        const meal = await adapter.library.getSavedMeal(id.slice(5));
-        if (meal) {
-          ingredients = meal.items;
-          baseFood = adapter.loggable(id, meal.name, meal.items, null, null);
-        }
-      } else {
-        baseFood = await adapter.library.getCustomFood(id);
-      }
+      const meal = id.startsWith('meal:') ? await adapter.library.getMealTemplate(id.slice(5)) : null;
+      const total = meal ? calculateRecipeTotal(meal.ingredients) : null;
+      const baseFood = meal && total ? adapter.loggable(meal, total) : await adapter.library.getCustomFood(id);
       if (!baseFood) return null;
       const withPersonal = await adapter.personalUnits(baseFood);
       const extras = fallbackUnits.filter((unit) => !withPersonal.units.some((item) => item.label === unit.label));
       const food = extras.length > 0 ? { ...withPersonal, units: [...withPersonal.units, ...extras] } : withPersonal;
-      if (!ingredients) {
+      if (!meal || !total) {
         return { food, aggregate: sumNutrients([calculateNutrition(food, quantity)]) };
       }
-      const total = calculateRecipeTotal(ingredients);
       const factor = resolveQuantityToBasis(food, quantity).factor;
       return {
         food,
-        aggregate: { ...total, nutrients: total.nutrients === null ? null : scaleNutrients(total.nutrients, factor) },
+        aggregate: { ...total, nutrients: food.nutrients === null ? null : scaleNutrients(food.nutrients, factor) },
       };
     });
   }

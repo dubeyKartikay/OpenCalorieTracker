@@ -2,8 +2,9 @@ import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { FoodSourceRegistry } from '../../catalog';
+import type { SearchCandidate } from '../../catalog';
 import { calculateNutrition, generateId } from '../../domain';
-import { exportBundleV1, LibraryRepo } from '../../storage';
+import { exportBundle, LibraryRepo } from '../../storage';
 import { food, resources } from '../../storage/__tests__/fixtures';
 import { AIError, AI_MODEL_OPTIONS, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, clearOAuthJwksCache, DEFAULT_AGENT_NAME_HINT,
   DEFAULT_AI_MODEL, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, looksLikeMultiFoodCapture, loopbackRedirectUri,
@@ -157,13 +158,156 @@ describe('direct OpenAI Responses provider', () => {
   });
 });
 
+describe('tool-driven meal drafts', () => {
+  it.each(['api_key', 'chatgpt_oauth'] as const)('rejects the shake-to-powder substitution and publishes only the reviewed revision using %s', async authMode => {
+    const candidate = (record: ReturnType<typeof food>): SearchCandidate => ({
+      food: record, sourceLabel: 'Fixture catalog', bucket: 'database', packPriority: 0,
+      matchTier: 0, prepStateMatch: true, withinPackRank: 0, matchedAlias: null,
+    });
+    const whiteBread = food({ id: 'white', name: 'White bread', units: [{ label: 'slice', grams: 28, ml: null }] });
+    const sourdough = food({ id: 'sourdough', name: 'Bread, sourdough' });
+    const powder = food({ id: 'whey', name: 'Whey protein powder, unflavoured', serving_g: 30, nutrients: { ...whiteBread.nutrients, kcal: 396 } });
+    const search = vi.fn(async (query: string) => ({
+      yours: [],
+      database: (query === 'white bread' ? [sourdough, whiteBread] : query === 'protein shake' ? [powder] : []).map(candidate),
+    }));
+    const bread = { ...item({ query: 'white bread', display_name: 'White bread', unit: 'slice' }), candidate_ref: 'food_2', food_form: 'other' };
+    const omelette = {
+      ...item({ query: 'omelette', display_name: 'Plain omelette', amount: 120, unit: 'g', portion_certainty: 'estimated', estimate_range: { min_g: 90, max_g: 160 } }),
+      candidate_ref: null, food_form: 'other',
+    };
+    const shake = {
+      ...item({ query: 'protein shake', display_name: 'Prepared protein shake', prep_state: 'prepared', portion_certainty: 'estimated', estimated_fallback_per_100g: null }),
+      candidate_ref: null, food_form: 'prepared_drink', amount: 300, unit: 'ml',
+      estimated_fallback_per_100ml: { kcal: 60, protein_g: 8, carbs_g: 4, fat_g: 1, fiber_g: null },
+      assumption_note: 'Assumes a single prepared shake.',
+    };
+    const shakeBase = { id: 'base', topic: 'ingredient', label: 'What was the shake mixed with?' };
+    const eggCount = { id: 'eggs', topic: 'portion', label: 'How many eggs were in the omelette?' };
+    const shakeChoices = {
+      id: shakeBase.id,
+      options: [{ id: 'water', label: 'Water', effect: { kind: 'none' } }, {
+        id: 'milk', label: 'Milk', effect: {
+          kind: 'replace_item', targetItemIndex: 2, display_name: 'Protein shake with milk',
+          estimated_fallback_per_100ml: { kcal: 80, protein_g: 9, carbs_g: 5, fat_g: 2, fiber_g: null },
+          assumption_note: 'Assumes one scoop of whey.',
+        },
+      }],
+    };
+    const eggChoices = {
+      id: eggCount.id,
+      options: [{ id: 'two', label: '2 eggs', effect: { kind: 'none' } }, {
+        id: 'three', label: '3 eggs', effect: {
+          kind: 'replace_item', targetItemIndex: 1, display_name: '3-egg omelette', amount: 180, unit: 'g',
+          estimated_fallback_per_100g: fallback,
+        },
+      }],
+    };
+    const clarification_needs = [shakeBase, eggCount];
+    const steps = [
+      ['search_foods', { queries: [{ query: 'white bread' }, { query: 'omelette' }, { query: 'protein shake' }] }],
+      ['set_draft', { items: [bread, omelette, { ...shake, amount: 400, unit: 'g', candidate_ref: 'food_3' }], clarification_needs }],
+      ['search_foods', { queries: [{ query: 'ready-to-drink protein shake', prep_state: 'prepared' }] }],
+      ['set_draft', { items: [bread, omelette, { ...shake, amount: 400 }], clarification_needs }],
+      ['set_draft', { items: [bread, omelette, shake], clarification_needs }],
+      ['finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }],
+      ['finalize_draft', { reviewed_revision: 2, clarifying_questions: [{
+        ...shakeChoices, options: [shakeChoices.options[0], { id: 'wrong', label: 'Wrong', effect: { kind: 'replace_item', targetItemIndex: 2, display_name: 'Shake', candidate_ref: 'food_3', amount: 400, unit: 'g' } }],
+      }, eggChoices] }],
+      ['finalize_draft', { reviewed_revision: 2, clarifying_questions: [shakeChoices, eggChoices] }],
+    ] as const;
+    const reasoning = { type: 'reasoning', id: 'rs_test', summary: [], encrypted_content: 'encrypted-reasoning' };
+    const responses = steps.map(([name, args], index) => ({
+      type: 'function_call', name, call_id: `call_${index}`, arguments: JSON.stringify(args),
+      ...(authMode === 'chatgpt_oauth' ? { namespace: 'meal_draft' } : {}),
+    }));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    for (const [index, call] of responses.entries()) {
+      const completion = { response: { status: 'completed', output: authMode === 'chatgpt_oauth' && index === 0
+        ? [{ ...reasoning, encrypted_content: null }, call] : [call] } };
+      const stream = index === 0
+        ? event('response.output_item.done', { item: reasoning }) + event('response.output_item.done', { item: call })
+          + event('response.completed', authMode === 'chatgpt_oauth' ? completion : {})
+        : event('response.completed', completion);
+      fetch.mockResolvedValueOnce(new Response(stream));
+    }
+    const ai = new OpenAIResponsesProvider({ authMode, getAccessToken: () => 'token', fetch });
+    const text = 'White bread 2, omlette, protein shake';
+    const draft = await captureMealDraft({ provider: ai, catalog: { search }, text, imageDataUrl: image, meal: 'Breakfast' });
+
+    const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0]).toMatchObject({ store: false, stream: true, parallel_tool_calls: false });
+    const tools = authMode === 'chatgpt_oauth' ? bodies[0].tools[0].tools : bodies[0].tools;
+    if (authMode === 'chatgpt_oauth') expect(bodies[0].tools[0]).toMatchObject({ type: 'namespace', name: 'meal_draft' });
+    expect(tools.map((tool: { name: string }) => tool.name)).toEqual(['search_foods', 'set_draft', 'finalize_draft']);
+    expect(bodies[1].input.slice(0, 3)).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text }, { type: 'input_image', image_url: image }] },
+      reasoning,
+      responses[0],
+    ]);
+    const output = (turn: number) => JSON.parse(bodies[turn].input.at(-1).output);
+    expect(bodies[2].input.at(-1)).toMatchObject({ type: 'function_call_output', call_id: 'call_1' });
+    expect(output(2).error).toContain('cannot represent a prepared drink');
+    expect(output(4)).toMatchObject({ revision: 1, items: [{}, {}, { quantity: { amount: 400, unit: 'ml' }, nutrients: { kcal: 240 } }] });
+    expect(output(5)).toMatchObject({ revision: 2, items: [{}, {}, { quantity: { amount: 300, unit: 'ml' }, nutrients: { kcal: 180 } }] });
+    expect(output(6).error).toContain('latest revision');
+    expect(output(7).error).toContain('cannot represent a prepared drink');
+    expect(draft.items.map(row => row.food.name)).toEqual(['White bread', 'Plain omelette', 'Prepared protein shake']);
+    expect(draft.items[0]?.quantity).toEqual({ amount: 2, unit: 'slice' });
+    expect(draft.items[1]?.quantity).toEqual({ amount: 120, unit: 'g' });
+    expect(draft.items[2]).toMatchObject({ quantity: { amount: 300, unit: 'ml' }, provenance_kind: 'ai_estimate', nutrients: { kcal: 180, protein_g: 24 } });
+    expect(draft.clarifying_questions.map(question => question.label)).toEqual([shakeBase.label, eggCount.label]);
+    expect(draft.clarifying_questions[0]?.options.map(option => option.label)).toEqual(['Water', 'Milk', 'Not sure']);
+    const clarified = await applyClarifyingAnswer(draft, 'base', 'milk', { search });
+    expect(clarified.items[2]).toMatchObject({ food: { name: 'Protein shake with milk' }, nutrients: { kcal: 240 }, assumption_note: 'Assumes one scoop of whey.' });
+    const withEggCount = await applyClarifyingAnswer(clarified, 'eggs', 'three', { search });
+    expect(withEggCount.items[1]).toMatchObject({ food: { name: '3-egg omelette' }, quantity: { amount: 180, unit: 'g' } });
+    const skippedShake = await applyClarifyingAnswer(withEggCount, 'base', 'not_sure', { search });
+    expect(skippedShake.items[2]).toEqual(draft.items[2]);
+    expect(skippedShake.items[1]?.quantity).toEqual({ amount: 180, unit: 'g' });
+    expect(search).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(steps.length);
+  });
+
+  it('requires choices for flagged uncertainties and accepts a fully specified meal with no questions', async () => {
+    const search = vi.fn(async () => ({ yours: [], database: [] }));
+    const ai = { ...provider(), completeWithTools: vi.fn<NonNullable<AIProvider['completeWithTools']>>() };
+    const call = (id: string, name: string, args: unknown) => [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(args) }];
+    const row = { ...item({ amount: 100, unit: 'g' }), candidate_ref: null, food_form: 'other' };
+    const noQuestions = { reviewed_revision: 1, clarifying_questions: [] };
+    ai.completeWithTools
+      .mockResolvedValueOnce(call('search', 'search_foods', { queries: [{ query: 'roti' }] }))
+      .mockResolvedValueOnce(call('draft', 'set_draft', { items: [row], clarification_needs: [{ id: 'fat', topic: 'cooking_fat', label: 'Was oil used?' }] }))
+      .mockResolvedValueOnce(call('skip', 'finalize_draft', noQuestions))
+      .mockImplementationOnce(async request => {
+        expect(request.history.at(-1)?.output).toContain('Provide answer choices for each clarification_needs ID');
+        return call('final', 'finalize_draft', { reviewed_revision: 1, clarifying_questions: [{
+          id: 'fat',
+          options: [{ id: 'no', label: 'No oil', effect: { kind: 'none' } }, {
+            id: 'yes', label: 'With oil', effect: { kind: 'add_food', query: 'oil', amount: 5, unit: 'g', estimated_fallback_per_100g: { ...fallback, kcal: 900 } },
+          }],
+        }] });
+      })
+      .mockResolvedValueOnce(call('search', 'search_foods', { queries: [{ query: 'roti' }] }))
+      .mockResolvedValueOnce(call('draft', 'set_draft', { items: [row], clarification_needs: [] }))
+      .mockResolvedValueOnce(call('final', 'finalize_draft', noQuestions));
+    const options = { provider: ai, catalog: { search }, meal: 'Lunch' };
+    const ambiguous = await captureMealDraft({ ...options, text: 'Roti' });
+    expect(ambiguous.clarifying_questions[0]?.options.map(option => option.label)).toEqual(['No oil', 'With oil', 'Not sure']);
+    const specified = await captureMealDraft({ ...options, text: '100 g roti with no oil' });
+    expect(specified.clarifying_questions).toEqual([]);
+  });
+});
+
 describe('local-grounded drafts against node:sqlite and both compiled packs', () => {
   it('resolves two rotis and one katori dal in one pass, preserves NULL, and writes nothing', async () => {
     const { user, catalog } = await setup();
-    const before = await exportBundleV1(user, '2026-11-23T00:00:00Z');
+    const before = await exportBundle(user, '2026-11-23T00:00:00Z');
     const writes = await changes(user);
     const ai = provider(extraction([item(), item({ query: 'dal tadka', display_name: 'Dal tadka', amount: 1, unit: 'katori' })], [fatQuestion]));
-    const draft = await captureMealDraft({ provider: ai, catalog, text: '2 rotis and 1 katori dal tadka', meal: 'Lunch' });
+    const stages: string[] = [];
+    const draft = await captureMealDraft({ provider: ai, catalog, text: '2 rotis and 1 katori dal tadka', meal: 'Lunch', onStage: stage => stages.push(stage) });
+    expect(stages).toEqual(['extracting', 'matching', 'calculating']);
     expect(ai.completeJson).toHaveBeenCalledOnce();
     expect(ai.completeJson.mock.calls[0]![0].userText).toBe('2 rotis and 1 katori dal tadka');
     expect(draft.items.map(item => item.food.id)).toEqual(['custom-whole-wheat-roti', 'custom-dal-tadka']);
@@ -176,7 +320,7 @@ describe('local-grounded drafts against node:sqlite and both compiled packs', ()
     expect(draft.totals.unknownCount.fiber_g).toBe(1);
     expect(draft.items.every(item => item.provenance_kind === 'database' && item.candidates.length > 0 && item.sourceLabel.length > 0)).toBe(true);
     expect(await changes(user)).toBe(writes);
-    expect(await exportBundleV1(user, '2026-11-23T00:00:00Z')).toEqual(before);
+    expect(await exportBundle(user, '2026-11-23T00:00:00Z')).toEqual(before);
   });
   it('batches all ambiguous items into exactly one second pass and keeps swap candidates', async () => {
     const { catalog } = await setup();
@@ -211,7 +355,7 @@ describe('local-grounded drafts against node:sqlite and both compiled packs', ()
     const { user, catalog } = await setup();
     const roti = (await catalog.search('roti')).database[0]!.food;
     const dal = (await catalog.search('dal tadka')).database[0]!.food;
-    await new LibraryRepo(user).upsertRecipe({ id: generateId(), name: 'My lunch', version: 1,
+    await new LibraryRepo(user).upsertMealTemplate({ id: generateId(), name: 'My lunch', version: 1,
       ingredients: [{ food: roti, quantity: { amount: 100, unit: 'g' } }, { food: dal, quantity: { amount: 100, unit: 'g' } }],
       cooked_weight_g: 200, servings_count: 1, notes: null });
     const writes = await changes(user);
@@ -569,6 +713,7 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     expect(await exchangeAuthorizationCode(options)).toMatchObject({ access_token: 'test-token', refresh_token: 'refresh-1' });
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe(OPENAI_TOKEN_ENDPOINT);
+    expect(init?.credentials).toBe('omit');
     const body = new URLSearchParams(init!.body as string);
     expect(body.get('code_verifier')).toBe(pair.codeVerifier);
     expect(body.get('redirect_uri')).toBe('http://127.0.0.1:49152/callback');
@@ -581,6 +726,18 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     expect(new URLSearchParams(refreshInit!.body as string).get('grant_type')).toBe('refresh_token');
     expect(await revokeOAuthToken({ clientId: 'oaiapp_test', token: 'refresh-2', fetch })).toBe(true);
     expect(fetch.mock.calls[2]![0]).toBe(OPENAI_REVOKE_ENDPOINT);
+  });
+  it('classifies token transport errors without exposing raw diagnostics', async () => {
+    const pair = await generatePkcePair();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('fetch failed', {
+      cause: new Error('SSLHandshakeException with private connection metadata'),
+    }));
+    const result = exchangeAuthorizationCode({
+      clientId: 'oaiapp_test', port: 49152, code: 'test-code', codeVerifier: pair.codeVerifier,
+      state: pair.state, expectedState: pair.state, fetch,
+    });
+    await expect(result).rejects.toMatchObject({ code: 'network', transport: 'tls' });
+    await expect(result).rejects.not.toThrow('private connection metadata');
   });
   it('retries once with a refreshed OAuth token on 401 and falls back to response.text() when response.body is absent', async () => {
     const ssePayload = 'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output_text":"{\\"ok\\":true}"}}\n\n';

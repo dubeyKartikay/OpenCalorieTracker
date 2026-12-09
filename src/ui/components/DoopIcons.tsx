@@ -19,7 +19,8 @@ export type FoodGlyph =
   | 'dosa'
   | 'rice'
   | 'roti'
-  | 'cookie';
+  | 'cookie'
+  | 'cup';
 
 export type DoopIconName =
   | 'today'
@@ -450,6 +451,7 @@ export function inferFoodGlyph(name: string, kind?: 'meal' | 'food' | 'recipe'):
   if (s.includes('chana') || s.includes('chickpea') || s.includes('beans') || s.includes('almond')) return 'chana';
   if (s.includes('rice') || s.includes('biryani') || s.includes('pulao')) return 'rice';
   if (s.includes('apple') || s.includes('berry') || s.includes('mango') || s.includes('fruit')) return 'fruit';
+  if (s.includes('shake') || s.includes('smoothie') || s.includes('coffee') || s.includes('tea') || s.includes('latte') || s.includes('chai') || s.includes('milk') || s.includes('juice') || s.includes('lassi')) return 'cup';
   if (kind === 'recipe') return 'recipe';
   return 'meal';
 }

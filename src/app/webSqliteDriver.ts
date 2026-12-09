@@ -131,6 +131,21 @@ export async function writeWebDatabase(name: string, bytes: Uint8Array): Promise
   });
 }
 
+export async function deleteWebDatabase(name: string): Promise<void> {
+  await withWebStorageLock(name, async () => {
+    const db = await storage();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('databases', 'readwrite');
+      const store = tx.objectStore('databases');
+      store.delete(name);
+      store.delete(revKey(name));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Could not delete browser storage entry'));
+      tx.onabort = () => reject(tx.error ?? new Error('Browser storage delete was aborted'));
+    });
+  });
+}
+
 /** An ordinary in-memory SQLite database, optionally restored/persisted as an IndexedDB blob. */
 export async function createWebSqliteDriver(options: { name?: string; bytes?: Uint8Array; readOnly?: boolean } = {}): Promise<SqlDatabase> {
   const sqlite3 = await sqlite();
@@ -178,7 +193,10 @@ export async function createWebSqliteDriver(options: { name?: string; bytes?: Ui
         }
         assertValid();
         db.exec(sql);
-        if (!/^\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql)) dirty = true;
+        const isTransactionOrSessionPragma = /^\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql)
+          || (/^\s*PRAGMA\s+(?:foreign_keys|query_only|busy_timeout|journal_mode|synchronous|temp_store|cache_size)\b/i.test(sql)
+            && !/;\s*(?!PRAGMA\s+(?:foreign_keys|query_only|busy_timeout|journal_mode)\b|\s*$)/i.test(sql));
+        if (!isTransactionOrSessionPragma) dirty = true;
         await persist();
       },
       async runAsync(sql, ...params) {

@@ -1,9 +1,18 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
-import { useCallback, useMemo, useState, type PropsWithChildren } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useAction, useAIStatus, useAppRuntime, useHealthStatus, usePacksManager, usePreferences, useTodayDiary } from '../src/app/AppRuntimeContext';
 import { localDate, type AppPreferences } from '../src/app/controller';
+import {
+  classifyRemotePackStatus,
+  filterRemotePacks,
+  formatByteSize,
+  normalizeCatalogUrl,
+  type PackDownloadProgress,
+  type RemotePackCatalog,
+  type RemotePackEntry,
+} from '../src/catalog';
 import type { GoalPeriod, TargetEstimate } from '../src/domain';
 import type { HealthPermissionScope } from '../src/health';
 import { SegmentedSwitch } from '../src/ui/components/capture';
@@ -25,28 +34,204 @@ function NavRow({ label, value, onPress }: { label: string; value?: string; onPr
   return <Pressable accessibilityRole="button" onPress={onPress} style={styles.nav}><Text style={styles.label}>{label}</Text><View style={[ui.row, { marginLeft: 'auto', gap: 5 }]}>
     {!!value && <Text style={styles.note}>{value}</Text>}<DoopIcon name="chevronRight" size={16} color={colors.muted} /></View></Pressable>;
 }
-function FoodDatabases() {
+function hostLabel(url: string): string {
+  try { return new URL(url).host; }
+  catch { return url; }
+}
+function FoodDatabases({ preferences }: { preferences: AppPreferences | undefined }) {
   const { runtime, value: packs, error } = usePacksManager();
   const action = useAction();
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [catalogState, setCatalogState] = useState<{ url: string; data: RemotePackCatalog } | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogFilter, setCatalogFilter] = useState<'recommended' | 'all' | 'regional' | 'restaurants'>('recommended');
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const activeCatalogUrl = preferences?.packCatalogUrl ?? runtime.remotePacks.defaultCatalogUrl;
+  const [sourceDraft, setSourceDraft] = useState<string | null>(null);
+  const [sourceMessage, setSourceMessage] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<PackDownloadProgress | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const catalogAbortRef = useRef<AbortController | null>(null);
+  const catalogFetchIdRef = useRef(0);
+
+  useEffect(() => () => {
+    downloadAbortRef.current?.abort();
+    catalogAbortRef.current?.abort();
+  }, []);
+
   const reorder = async (index: number, direction: number) => {
     const current = packs?.[index]; const next = packs?.[index + direction]; if (!current || !next) return;
     const ordered = [...(packs ?? [])]; [ordered[index], ordered[index + direction]] = [next, current];
     for (const [position, pack] of ordered.entries()) if (pack.mounted) await runtime.controller.setPackPriority(pack.pack_id, (position + 1) * 100);
   };
-  return <Card><SectionRule label="Food databases" uppercase /><Muted>Higher in this list ranks first when search matches are equivalent.</Muted>
+
+  const loadCatalog = useCallback(async (url = activeCatalogUrl) => {
+    catalogAbortRef.current?.abort();
+    const abort = new AbortController();
+    catalogAbortRef.current = abort;
+    const fetchId = ++catalogFetchIdRef.current;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const next = await runtime.remotePacks.fetchCatalog(url, abort.signal);
+      if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
+      setCatalogState({ url, data: next });
+    } catch (err) {
+      if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
+      setCatalogError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (catalogFetchIdRef.current === fetchId) {
+        setCatalogLoading(false);
+        if (catalogAbortRef.current === abort) catalogAbortRef.current = null;
+      }
+    }
+  }, [activeCatalogUrl, runtime.remotePacks]);
+
+  const startDownload = async (entry: RemotePackEntry) => {
+    if (downloadProgress) return;
+    const downloadSourceUrl = catalogState?.url ?? activeCatalogUrl;
+    const abort = new AbortController();
+    downloadAbortRef.current = abort;
+    setDownloadError(null);
+    setDownloadProgress({
+      packId: entry.pack_id,
+      phase: 'downloading',
+      bytesWritten: 0,
+      totalBytes: entry.size_bytes,
+      mirrorIndex: 0,
+      mirrorCount: entry.urls.length,
+    });
+    try {
+      await runtime.remotePacks.downloadAndInstallPack(entry, downloadSourceUrl, {
+        signal: abort.signal,
+        onProgress: progress => setDownloadProgress(progress),
+      });
+      hapticSuccess();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== 'Download cancelled') setDownloadError(msg);
+    } finally {
+      if (downloadAbortRef.current === abort) downloadAbortRef.current = null;
+      setDownloadProgress(null);
+    }
+  };
+
+  const catalog = catalogState?.data ?? null;
+  const visibleRemotePacks = useMemo(
+    () => (catalog ? filterRemotePacks(catalog.packs, { query: catalogQuery, filter: catalogFilter }) : []),
+    [catalog, catalogFilter, catalogQuery],
+  );
+  const busy = action.busy || !!downloadProgress;
+
+  return <Card>
+    <SectionRule label="Installed databases" uppercase />
+    <Muted>Higher in this list ranks first when search matches are equivalent.</Muted>
     {runtime.notices.map(notice => <ErrorMessage key={notice} message={notice} />)}
+    {packs?.length === 0 && <Muted>No food packs installed yet. Download only the packs you need below or import a local file.</Muted>}
     {packs?.map((pack, index) => <View key={pack.pack_id} style={{ gap: 8, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.hairline }}>
-      <View style={[ui.row, { justifyContent: 'space-between' }]}><View style={{ flex: 1 }}><Label>{pack.meta.name}</Label><Muted>v{pack.meta.version} · {pack.foodCount ?? '—'} foods · priority {pack.priority}</Muted></View>
-        <Switch accessibilityLabel={`Enable ${pack.meta.name}`} value={pack.enabled && pack.mounted} disabled={action.busy || !pack.mounted} trackColor={{ false: colors.track, true: colors.accent }} thumbColor={colors.ink}
+      <View style={[ui.row, { justifyContent: 'space-between' }]}><View style={{ flex: 1 }}><Label>{pack.meta.name}</Label><Muted>v{pack.meta.version} · {pack.foodCount != null ? pack.foodCount.toLocaleString('en-US') : '—'} foods · priority {pack.priority}</Muted></View>
+        <Switch accessibilityLabel={`Enable ${pack.meta.name}`} value={pack.enabled && pack.mounted} disabled={busy || !pack.mounted} trackColor={{ false: colors.track, true: colors.accent }} thumbColor={colors.ink}
           onValueChange={enabled => void action.run(() => runtime.controller.setPackEnabled(pack.pack_id, enabled))} />
       </View><View style={ui.wrap}><Badge label={pack.meta.license} /></View><Muted>{pack.meta.attribution_text}{pack.meta.attribution_url ? ` · ${pack.meta.attribution_url}` : ''}</Muted>
-      {!pack.mounted && <Muted>File unavailable. Import the pack again to enable it.</Muted>}
-      <View style={ui.wrap}><Button label="Priority up" quiet disabled={action.busy || index === 0 || !pack.mounted || !packs[index - 1]?.mounted} onPress={() => void action.run(() => reorder(index, -1))} />
-        <Button label="Priority down" quiet disabled={action.busy || index === packs.length - 1 || !pack.mounted || !packs[index + 1]?.mounted} onPress={() => void action.run(() => reorder(index, 1))} /></View>
+      {!pack.mounted && <Muted>File unavailable. Re-download from the catalog below or import the file again.</Muted>}
+      <View style={ui.wrap}>
+        <Button label="Priority up" quiet disabled={busy || index === 0 || !pack.mounted || !packs[index - 1]?.mounted} onPress={() => void action.run(() => reorder(index, -1))} />
+        <Button label="Priority down" quiet disabled={busy || index === packs.length - 1 || !pack.mounted || !packs[index + 1]?.mounted} onPress={() => void action.run(() => reorder(index, 1))} />
+        {confirmRemoveId === pack.pack_id ? <>
+          <Button label="Confirm remove" disabled={busy} onPress={() => void action.run(async () => { await runtime.uninstallPack(pack.pack_id); setConfirmRemoveId(null); })} />
+          <Button label="Cancel" quiet disabled={busy} onPress={() => setConfirmRemoveId(null)} />
+        </> : <Button label="Remove" quiet disabled={busy} onPress={() => setConfirmRemoveId(pack.pack_id)} />}
+      </View>
     </View>)}
     <ErrorMessage message={action.error ?? error} />
-    <Button label="Import .octpack.sqlite file" quiet disabled={action.busy} onPress={() => void action.run(async () => { const picked = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true }); if (!picked.canceled && picked.assets[0]) await runtime.importPackFromFile(picked.assets[0].uri); })} />
-    <Button label="Import sample custom pack" quiet disabled={action.busy} onPress={() => void action.run(() => runtime.importSampleCustomPack())} />
+
+    <View style={{ marginTop: 18, gap: 10 }}>
+      <SectionRule label="Download packs" uppercase meta={<Text style={styles.note}>{hostLabel(activeCatalogUrl)}</Text>} />
+      <Muted>Download only the regions and restaurant databases you need. Verified by SHA-256 before mounting; once installed, everything works offline.</Muted>
+      <View style={ui.wrap}>
+        <Button label={catalogLoading ? 'Checking catalog…' : catalog ? 'Refresh catalog' : 'Browse downloadable packs'} primary={!catalog} quiet={!!catalog} disabled={catalogLoading || !!downloadProgress} onPress={() => void loadCatalog()} />
+        <Button label={sourceOpen ? 'Hide source' : 'Catalog source'} quiet disabled={busy} onPress={() => setSourceOpen(open => !open)} />
+      </View>
+      {sourceOpen && <View style={styles.estimator}>
+        <Muted>Point to any static HTTPS host serving a packs-catalog.v1.json manifest (GitHub Releases, Cloudflare R2, S3, or your own server).</Muted>
+        <Input label="Catalog manifest URL" value={sourceDraft ?? activeCatalogUrl} onChangeText={value => { setSourceDraft(value); setSourceMessage(null); }} autoCapitalize="none" autoCorrect={false} />
+        <View style={ui.wrap}>
+          <Button label="Save source" disabled={busy} onPress={() => void action.run(async () => {
+            const normalized = normalizeCatalogUrl(sourceDraft ?? activeCatalogUrl);
+            await runtime.controller.updatePreferences({ packCatalogUrl: normalized === runtime.remotePacks.defaultCatalogUrl ? null : normalized });
+            catalogAbortRef.current?.abort();
+            catalogFetchIdRef.current += 1;
+            setCatalogLoading(false);
+            setSourceDraft(null);
+            setCatalogState(null);
+            setSourceMessage('Catalog source saved.');
+          })} />
+          <Button label="Reset default" quiet disabled={busy || !preferences?.packCatalogUrl} onPress={() => void action.run(async () => {
+            await runtime.controller.updatePreferences({ packCatalogUrl: null });
+            catalogAbortRef.current?.abort();
+            catalogFetchIdRef.current += 1;
+            setCatalogLoading(false);
+            setSourceDraft(null);
+            setCatalogState(null);
+            setSourceMessage('Reset to default catalog.');
+          })} />
+        </View>
+        {!!sourceMessage && <Muted>{sourceMessage}</Muted>}
+      </View>}
+      <ErrorMessage message={catalogError ?? downloadError} />
+      {catalog && <>
+        <Muted>{catalog.name} · {catalog.packs.length} packs available</Muted>
+        <View style={ui.wrap}>
+          {([['recommended', 'Recommended'], ['all', `All (${catalog.packs.length})`], ['regional', 'Regional'], ['restaurants', 'Restaurants']] as const).map(([key, label]) => (
+            <Pill key={key} label={label} selected={catalogFilter === key} onPress={() => setCatalogFilter(key)} />
+          ))}
+        </View>
+        <Input label="Filter downloadable packs" placeholder="Search India, Italian, restaurants…" value={catalogQuery} onChangeText={setCatalogQuery} autoCapitalize="none" autoCorrect={false} />
+        {visibleRemotePacks.length === 0 && <Muted>No packs match that filter.</Muted>}
+        {visibleRemotePacks.map(entry => {
+          const status = classifyRemotePackStatus(entry, packs ?? []);
+          const active = downloadProgress?.packId === entry.pack_id ? downloadProgress : null;
+          const pct = active && active.totalBytes > 0 ? Math.min(100, Math.round((active.bytesWritten / active.totalBytes) * 100)) : null;
+          return <View key={entry.pack_id} style={{ gap: 6, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.hairline }}>
+            <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }]}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Label>{entry.name}</Label>
+                <Muted>{entry.food_count.toLocaleString('en-US')} foods · {formatByteSize(entry.size_bytes)} · v{entry.version}{entry.region ? ` · ${entry.region}` : ''}</Muted>
+              </View>
+              {status === 'installed' && !active && <Badge label="Installed" />}
+            </View>
+            {!!entry.description && <Muted>{entry.description}</Muted>}
+            {active ? <View style={{ gap: 6 }}>
+              <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${active.phase === 'downloading' ? (pct ?? 8) : 100}%` }]} /></View>
+              <View style={[ui.row, { justifyContent: 'space-between' }]}>
+                <Text style={styles.note}>
+                  {active.phase === 'downloading'
+                    ? `Downloading ${formatByteSize(active.bytesWritten)} / ${formatByteSize(active.totalBytes)}${pct != null ? ` (${pct}%)` : ''}`
+                    : active.phase === 'verifying' ? 'Verifying SHA-256 checksum…' : 'Validating & installing…'}
+                </Text>
+                <Button label="Cancel" quiet onPress={() => downloadAbortRef.current?.abort()} />
+              </View>
+            </View> : status !== 'installed' && <View style={ui.wrap}>
+              <Button
+                label={status === 'update_available' ? `Update (${formatByteSize(entry.size_bytes)})` : status === 'missing_file' ? `Re-download (${formatByteSize(entry.size_bytes)})` : `Download (${formatByteSize(entry.size_bytes)})`}
+                quiet
+                disabled={busy}
+                onPress={() => void startDownload(entry)}
+              />
+            </View>}
+          </View>;
+        })}
+      </>}
+    </View>
+
+    <View style={{ marginTop: 18, gap: 10 }}>
+      <SectionRule label="Local import" uppercase />
+      <Button label="Import .octpack.sqlite file" quiet disabled={busy} onPress={() => void action.run(async () => { const picked = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true }); if (!picked.canceled && picked.assets[0]) await runtime.importPackFromFile(picked.assets[0].uri); })} />
+      <Button label="Import sample custom pack" quiet disabled={busy} onPress={() => void action.run(() => runtime.importSampleCustomPack())} />
+    </View>
   </Card>;
 }
 function DailyTargets({ goal, preferences }: { goal: GoalPeriod | null; preferences: AppPreferences }) {
@@ -168,7 +353,7 @@ function Backup() {
   return <View style={{ marginTop: 28 }}><SectionRule label="Export & import" uppercase />
     <View style={[styles.targetRow, { minHeight: 64 }]}><Text style={styles.label}>Export</Text><View style={ui.row}>
       <Pill label="JSON" disabled={action.busy} onPress={() => void action.run(async () => {
-        const filename = 'open-calorie-tracker-backup-v1.json';
+        const filename = 'open-calorie-tracker-backup-v2.json';
         const exported = await runtime.controller.exportJson();
         updateJson(exported);
         setLastExport({ contents: exported, filename });
@@ -196,8 +381,8 @@ function Backup() {
     {importOpen && <View style={styles.estimator}><Button label="Open JSON backup file" quiet disabled={action.busy} onPress={() => void action.run(async () => { const picked = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true }); if (!picked.canceled && picked.assets[0]) updateJson(await runtime.readTextFile(picked.assets[0].uri)); })} />
       <Input label="Backup JSON · copy or paste" value={json} onChangeText={updateJson} multiline autoCapitalize="none" autoCorrect={false} style={{ minHeight: 120, maxHeight: 240, textAlignVertical: 'top' }} />
       <Button label="Validate & preview restore" disabled={action.busy || !json.trim()} onPress={() => void action.run(async () => { setPreview(runtime.controller.previewRestore(json)); })} />
-      <Text style={styles.note}>Includes diary snapshots, water logs, custom foods, barcode links, saved meals, personal units, learned portions, recipes, batches, goals, weigh-ins and pack metadata. Pack files, offline photo drafts, health sync links and local settings are not included.</Text>
-      {preview && <><Label>{preview.days} days · {preview.entries} entries · {preview.foods} foods · {preview.packs} pack records</Label><Text style={styles.note}>{preview.bundle.recipes.length} recipes · {preview.bundle.recipe_batches.length} batches · {preview.goals} goals · {preview.weighIns} weigh-ins · {preview.waterLogs} water logs</Text>
+      <Text style={styles.note}>Includes diary snapshots, water logs, custom foods, barcode links, saved meals, personal units, learned portions, cooked batches, goals, weigh-ins and pack metadata. Pack files, offline photo drafts, health sync links and local settings are not included.</Text>
+      {preview && <><Label>{preview.days} days · {preview.entries} entries · {preview.foods} foods · {preview.packs} pack records</Label><Text style={styles.note}>{preview.bundle.meals.length} saved meals · {preview.bundle.recipe_batches.length} batches · {preview.goals} goals · {preview.weighIns} weigh-ins · {preview.waterLogs} water logs</Text>
         {preview.droppedDuplicateGoals > 0 && <Text style={styles.note}>{`${preview.droppedDuplicateGoals} duplicate same-day goal ${preview.droppedDuplicateGoals === 1 ? 'entry' : 'entries'} in this legacy backup will be deduplicated.`}</Text>}
         <Text style={styles.note}>Merge keeps existing records on conflicts. Replace clears existing personal data and local settings. Bundled food packs remount automatically; third-party packs need re-importing.</Text>
         <View style={ui.wrap}>{(['merge', 'replace'] as const).map(mode => <Button key={mode} label={`Restore · ${mode === 'merge' ? 'Merge' : 'Replace'}`} disabled={action.busy} onPress={() => void action.run(async () => {
@@ -228,27 +413,37 @@ function Privacy({ preferences }: { preferences: AppPreferences | undefined }) {
   const runtime = useAppRuntime(); const { controller } = runtime; const action = useAction();
   const [deleting, setDeleting] = useState(false);
   const [deleted, setDeleted] = useState(false);
-  return <><OSHealth preferences={preferences} /><Backup /><View style={{ marginTop: 28 }}><SectionRule label="What’s sent where" uppercase />
-    <View style={styles.privacyRow}><Text style={styles.label}>OpenAI</Text><Text style={styles.note}>Meal text or photo, only when you use AI. Never your diary.</Text></View>
-    <View style={styles.privacyRow}><Text style={styles.label}>Food databases</Text><Text style={styles.note}>Open Food Facts lookup only when you scan an unknown barcode.</Text><View style={[ui.row, { justifyContent: 'space-between' }]}><Text style={[styles.note, { flex: 1 }]}>Allow barcode lookup · digits only</Text><Switch accessibilityLabel="Look up unknown barcodes on Open Food Facts" value={preferences?.allowLiveOffLookup ?? false} disabled={!preferences || action.busy} trackColor={{ false: colors.track, true: colors.accent }} thumbColor={colors.ink} onValueChange={allowLiveOffLookup => void action.run(() => controller.updatePreferences({ allowLiveOffLookup }))} /></View></View>
+  const [eraseVersion, setEraseVersion] = useState(0);
+  return <><OSHealth preferences={preferences} /><Backup key={eraseVersion} /><View style={{ marginTop: 28 }}><SectionRule label="What’s sent where" uppercase />
+    <View style={styles.privacyRow}><Text style={styles.label}>OpenAI</Text><Text style={styles.note}>AI analysis sends your meal input and relevant catalog results. Your diary stays on this device.</Text></View>
+    <View style={styles.privacyRow}><Text style={styles.label}>Food databases</Text><Text style={styles.note}>Remote pack catalogs and downloads only connect when you tap Browse or Download in Food databases. Open Food Facts lookup only runs when you scan an unknown barcode.</Text><View style={[ui.row, { justifyContent: 'space-between' }]}><Text style={[styles.note, { flex: 1 }]}>Allow barcode lookup · digits only</Text><Switch accessibilityLabel="Look up unknown barcodes on Open Food Facts" value={preferences?.allowLiveOffLookup ?? false} disabled={!preferences || action.busy} trackColor={{ false: colors.track, true: colors.accent }} thumbColor={colors.ink} onValueChange={allowLiveOffLookup => void action.run(() => controller.updatePreferences({ allowLiveOffLookup }))} /></View></View>
     <View style={styles.privacyRow}><Text style={styles.label}>{Platform.OS === 'ios' ? 'Apple Health' : 'Health Connect'}</Text><Text style={styles.note}>Confirmed nutrition written and weight read only when you enable each permission.</Text></View>
     <View style={styles.privacyRow}><Text style={styles.label}>Voice dictation</Text><Text style={styles.note}>Processed by your device’s operating-system speech service only when you tap the mic.</Text></View>
   </View>
     <View style={{ marginTop: 28 }}><SectionRule label="Local data" uppercase />
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: deleting }} onPress={() => setDeleting(open => !open)} style={styles.nav}><Text style={[styles.label, { color: colors.danger }]}>Delete local data</Text></Pressable>
-      {deleting && <View style={styles.estimator}><Text style={styles.note}>Delete this device’s diary, library, recipes, batches, goals, photos, cached barcode lookups, app-owned exports, and settings? Files you saved outside the app and records already synced to Apple Health / Health Connect are not removed. This cannot be undone.</Text><View style={ui.wrap}>
+      {deleting && <View style={styles.estimator}><Text style={styles.note}>Delete this device’s diary, library, meals, batches, goals, photos, cached barcode lookups, app-owned exports, and settings? Files you saved outside the app and records already synced to Apple Health / Health Connect are not removed. This cannot be undone.</Text><View style={ui.wrap}>
         <Button label="Cancel" quiet disabled={action.busy} onPress={() => setDeleting(false)} />
         <Button label="Delete local data" disabled={action.busy} onPress={() => void action.run(async () => {
           await controller.deleteLocalData({ clearSandboxExports: runtime.clearSandboxExports });
-          setDeleting(false); setDeleted(true);
+          setDeleting(false); setDeleted(true); setEraseVersion(v => v + 1);
         })} />
       </View></View>}
       {deleted && <Text accessibilityLiveRegion="polite" style={styles.note}>Local data deleted.</Text>}
     </View><ErrorMessage message={action.error} /></>;
 }
 export default function Settings() {
+  const params = useLocalSearchParams<{ section?: string }>();
   const today = useTodayDiary(); const preferences = usePreferences(); const ai = useAIStatus();
-  const [view, setView] = useState<'settings' | 'privacy' | 'databases' | 'display'>('settings');
+  const initialView = params.section === 'databases' || params.section === 'privacy' || params.section === 'display' ? params.section : 'settings';
+  const [view, setView] = useState<'settings' | 'privacy' | 'databases' | 'display'>(initialView);
+  const [lastSectionParam, setLastSectionParam] = useState(params.section);
+  if (params.section !== lastSectionParam) {
+    setLastSectionParam(params.section);
+    if (params.section === 'databases' || params.section === 'privacy' || params.section === 'display') {
+      setView(params.section);
+    }
+  }
   const { controller } = useAppRuntime(); const action = useAction();
   useFocusEffect(useCallback(() => {
     if (view === 'settings' || Platform.OS === 'web') return;
@@ -263,9 +458,9 @@ export default function Settings() {
     {view === 'settings' && <>
       {today.value && preferences.value && <><DailyTargets key={`${today.value.goal?.id ?? 'new'}:${preferences.value.energyUnit}:${preferences.value.weightUnit}`} goal={today.value.goal} preferences={preferences.value} /><View style={{ marginTop: 12 }}><Preferences key={preferences.value.mealSections.join('|')} preferences={preferences.value} /></View></>}
       <View><NavRow label="ChatGPT" value={ai.value?.mode === 'chatgpt_oauth' ? 'ChatGPT plan' : ai.value?.mode === 'api_key' ? 'API key' : 'Not connected'} onPress={() => router.push('/chatgpt')} />
-        <NavRow label="Data & privacy" onPress={() => setView('privacy')} /><NavRow label="Food databases" onPress={() => setView('databases')} /><NavRow label="Display" onPress={() => setView('display')} /><NavRow label="Recipes & batches" onPress={() => router.push('/recipes')} /><NavRow label="Run onboarding" onPress={() => router.push('/onboarding')} /></View>
+        <NavRow label="Data & privacy" onPress={() => setView('privacy')} /><NavRow label="Food databases" onPress={() => setView('databases')} /><NavRow label="Display" onPress={() => setView('display')} /><NavRow label="Meals & batches" onPress={() => router.push({ pathname: '/(tabs)/library', params: { filter: 'Meals' } })} /><NavRow label="Run onboarding" onPress={() => router.push('/onboarding')} /></View>
     </>}
-    {view === 'privacy' && <Privacy preferences={preferences.value} />}{view === 'databases' && <FoodDatabases />}
+    {view === 'privacy' && <Privacy preferences={preferences.value} />}{view === 'databases' && <FoodDatabases preferences={preferences.value} />}
     {view === 'display' && <><SectionRule label="Dashboard lead metric" />{([['calories', 'Calories'], ['protein', 'Protein'], ['fiber', 'Fiber'], ['water', 'Water']] as const).map(([leadMetric, label]) => <Pill key={leadMetric} label={label} selected={preferences.value?.leadMetric === leadMetric} disabled={action.busy} onPress={() => void action.run(() => controller.updatePreferences({ leadMetric }))} />)}<ErrorMessage message={action.error} /></>}
   </Page>;
 }
@@ -282,4 +477,6 @@ const styles = StyleSheet.create({
   mealInput: { ...fontFace(), flex: 1, color: colors.ink, fontSize: 14, height: 36, borderBottomWidth: 1, borderColor: colors.accent }, nav: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: colors.hairline },
   dataChipRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' }, dataLabel: { ...fontFace('bold'), width: 38, height: 40, paddingTop: 13, color: colors.muted, opacity: 0.72, fontSize: 10, letterSpacing: 1 }, dataChips: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   privacyRow: { minHeight: 52, gap: 3, paddingVertical: 12, borderBottomWidth: 1, borderColor: colors.hairline },
+  progressTrack: { height: 6, borderRadius: radius.full, backgroundColor: colors.track, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: radius.full, backgroundColor: colors.accent },
 });

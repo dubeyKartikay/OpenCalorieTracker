@@ -3,7 +3,7 @@
 Status: proposed for review.  
 References: [PRD_V1.md](./PRD_V1.md) · [MARKET_RESEARCH.md](./MARKET_RESEARCH.md) · [MARKET_RESEARCH_ADDENDUM.md](./MARKET_RESEARCH_ADDENDUM.md) · Doop canvas (`App` / Icon Rail)
 
-> **Scope revision (23 November 2026).** V1 is mobile-only: iPhone, Android phone, iPad, Android tablet, Android foldable and iPhone Duo. Three items are out of V1: the desktop app and its Tauri v2 spike, optional cross-device sync (including sync hosting and sync E2EE), and the MyFitnessPal / competitor importer. Expo Web remains a developer and QA preview only, never a shipped target. Storage is local-first and single-device (`user.db` plus read-only `.octpack.sqlite` food packs), with versioned JSON backup/restore and CSV export.
+> **Scope revision (23 November 2026).** V1 is mobile-only: iPhone, Android phone, iPad, Android tablet, Android foldable and iPhone Duo. Three items are out of V1: the desktop app and its Tauri v2 spike, optional cross-device sync (including sync hosting and sync E2EE), and the MyFitnessPal / competitor importer. Expo Web remains a developer and QA preview only, never a shipped target. Storage is local-first and single-device (`user-meals.db` plus read-only `.octpack.sqlite` food packs), with versioned JSON backup/restore and CSV export.
 
 ---
 
@@ -16,7 +16,7 @@ flowchart TD
   CAT["FoodCatalog (Parallel Fan-Out · Cross-Pack Ranker)"]
   AI["AI Orchestrator (Extract → Local Search → Optional Disambiguate)"]
   BC["Barcode Pipeline (BarcodeScannerPort + 4-Tier Resolver)"]
-  UDB[("user.db (R/W · Private)")]
+  UDB[("user-meals.db (R/W · Private)")]
   PACKS[("Food Packs (.octpack.sqlite · R/O)")]
   EXT["Opt-In External (OpenAI · Static Pack Mirrors · Live OFF · OS Health)"]
 
@@ -26,7 +26,7 @@ flowchart TD
   DOM --> UDB
   DOM --> CAT
   AI --> CAT
-  AI -.->|"Meal text/photo only"| EXT
+  AI -.->|"Meal input and relevant tool results"| EXT
   BC --> CAT
   CAT --> UDB
   CAT --> PACKS
@@ -35,11 +35,11 @@ flowchart TD
 
 ### Core Invariants
 - **Mobile-only, offline-first, zero required backend.** Manual tracking, search, recipes, and export work with no network or account. V1 targets iPhone, Android phone, iPad, Android tablet, Android foldable and iPhone Duo; no desktop or hosted-web client.
-- **Deterministic math only.** AI never calculates final nutrition or writes to `user.db`; it proposes drafts that require explicit user confirmation.
+- **Deterministic math only.** AI never calculates final nutrition or writes to `user-meals.db`; it proposes drafts that require explicit user confirmation.
 - **Immutable history.** Confirmed entries store nutrition snapshots + source/version; editing recipes, custom foods, or packs never rewrites past logs.
 - **`NULL` ≠ `0`.** Unknown fiber/micronutrients stay `NULL` (shown as partial); unlogged meals/days stay empty (`—`), never `0 kcal`.
 - **Source energy preserved.** Store source `kcal` directly (do not force `4P + 4C + 9F`). Never apply a global mass↔volume density.
-- **Single device, portable data.** `user.db` on the device is the only live copy; versioned JSON backup/restore and CSV export are the movement path. No sync tables, no sync account, no E2EE in V1.
+- **Single device, portable data.** `user-meals.db` on the device is the only live copy; versioned JSON backup/restore and CSV export are the movement path. No sync tables, no sync account, no E2EE in V1.
 
 ---
 
@@ -60,7 +60,7 @@ Start as **one Expo app** with enforced folder boundaries (no multi-package mono
 ```text
 src/
 ├── domain/        # Pure TS (NO react-native/expo imports): math, units, batches, EWMA, import/export
-├── storage/       # user.db DDL, versioned migrations, atomic repos, JSON/CSV round-trip
+├── storage/       # user-meals.db DDL, versioned migrations, atomic repos, JSON/CSV round-trip
 ├── catalog/       # FoodSourceAdapter, FoodSourceRegistry, pack mounting, cross-pack ranker
 ├── ai/            # Provider interface, ChatGPT OAuth / BYO key, SSE client, draft proposals
 ├── barcode/       # BarcodeScannerPort, GTIN normalization, 4-tier resolver, label capture
@@ -71,25 +71,24 @@ tools/
 
 ---
 
-## 3. Data Layer: `user.db` vs. Pluggable Food Packs
+## 3. Data Layer: `user-meals.db` vs. Pluggable Food Packs
 
-Separate writable personal data (`user.db`) from read-only **Food Packs** (`.octpack.sqlite`). Mount each pack with its own read-only `expo-sqlite` handle queried in parallel (`Promise.all`)—avoids SQLite's 10-DB `ATTACH` limit, write-lock contention, and license mixing.
+Separate writable personal data (`user-meals.db`) from read-only **Food Packs** (`.octpack.sqlite`). Mount each pack with its own read-only `expo-sqlite` handle queried in parallel (`Promise.all`)—avoids SQLite's 10-DB `ATTACH` limit, write-lock contention, and license mixing.
 
-### `user.db` (Private · Read/Write)
+### `user-meals.db` (Private · Read/Write)
 | Table | Purpose | Key Rules |
 | --- | --- | --- |
 | `diary_days` | Per-date completeness | `complete \| partial \| none` |
 | `diary_entries` | Drafts + confirmed logs | UUIDv7, idempotency key, frozen nutrient snapshot, `provenance_kind`, `source_pack_id/id/version`, `portion_certainty` (`stated\|estimated`), `[min_g, max_g]`, `draft_state` |
 | `custom_foods` | User foods + barcode overrides | `basis` (`per_100g\|per_100ml\|per_serving`), optional barcode link |
-| `recipes` & `recipe_ingredients` | Reusable templates | Versioned; edits affect new logs/batches only |
+| `meal_templates` | Reusable meals | Versioned ingredients, optional yield, pins and usage for Today and Library |
 | `recipe_batches` | One cooked event | Frozen ingredients, `cooked_weight_g`, `servings_count` |
-| `saved_meals` | Multi-item shortcuts | Powers Today suggestions & Library quick-log |
 | `user_food_units` | Personal units | Food-specific (`1 katori = 150 g`, `1 roti = 40 g`) |
 | `learned_portions` | Frequency & recency | Drives 3-dot learned portion chips |
 | `goal_periods` | Target history | `effective_from_date` (never rewrites past targets) |
 | `weigh_ins` | Weight log | Manual + Health imports (`external_source_id` dedup); EWMA (`α=0.10`) computed in `domain` |
 
-*V1 Storage Scope:* V1 is local-first and single-device. `user.db` on the device is the only live copy; there is no sync outbox, no tombstone/conflict layer, and no sync E2EE decision. Portability is full-fidelity versioned JSON export + tested restore, plus CSV export, both shipped in Alpha. Sync is out of V1 scope (see the 23 November 2026 note at the top).
+*V1 Storage Scope:* V1 is local-first and single-device. `user-meals.db` on the device is the only live copy; there is no sync outbox, no tombstone/conflict layer, and no sync E2EE decision. Portability is full-fidelity versioned JSON export + tested restore, plus CSV export, both shipped in Alpha. Sync is out of V1 scope (see the 23 November 2026 note at the top).
 
 ### `.octpack.sqlite` (Read-Only Common Pack Contract)
 ```sql
@@ -105,7 +104,7 @@ foods_fts     VIRTUAL TABLE USING fts5(name, brand, aliases, content='', tokeniz
 ### Cross-Pack Search & Ranking
 - Use FTS5 `bm25()` **only within a single pack** (IDF varies per corpus).
 - Merge across packs using corpus-independent order:
-  1. **Bucket:** `Yours` (`user.db`) before `Food database` (packs).
+  1. **Bucket:** `Yours` (`user-meals.db`) before `Food database` (packs).
   2. **Match tier:** exact name/alias → prefix → all-token → partial.
   3. **Tie-breakers:** `prep_state` match → user-configured pack priority → within-pack rank.
 
@@ -119,16 +118,14 @@ foods_fts     VIRTUAL TABLE USING fts5(name, brand, aliases, content='', tokeniz
 
 ---
 
-## 4. AI Meal Capture (Local-Grounded, Low-Latency)
+## 4. AI Meal Capture
 
-Start with a **short 1–2 call flow** before adding a multi-turn tool loop (each extra tool round adds network latency and eats user quota):
+1. Typing searches the local catalog. **Log with AI** starts a tool loop with the meal text, photo, or both.
+2. `search_foods` searches the local food catalog and returns candidate references with their serving units, nutrition, and provenance. The model can refine the searches and choose food records.
+3. `set_draft` lets the model add, replace, and remove rows in an in-memory draft. The app validates candidate references and units, then calculates and returns nutrients for the chosen portions. The model can also propose foods explicitly marked as estimates.
+4. `finalize_draft` accepts the latest calculated revision after the model reviews it and supplies choices for each material uncertainty it flagged. The user sees up to two questions above the draft and can choose an answer or keep the current estimate. The user confirms the diary and library writes. The loop permits up to eight model requests and 75 seconds per capture.
 
-1. **Local-first gate:** Typing queries local FTS5 only (0 network calls). AI runs only on explicit user action (photo, voice→AI, or tapping the sparkle row).
-2. **Pass 1 — Extract:** Send meal text/photo (`instructions`, `store: false`, `stream: true`) → extract `{ query, prep_state, qty, unit, portion_certainty, estimate_range }[]` + at most **2 clarifying prompts** (e.g. cooking fat, raw vs cooked).
-3. **Local Batch Resolve:** Run parallel local search across `FoodCatalog` + `user_food_units` (`<10 ms`).
-4. **Optional Pass 2 — Disambiguate:** Only if top local candidates are ambiguous, send compact top-K candidates back to pick `food_ref` (or explicitly flag `ai_estimate` if no match exists).
-5. **Deterministic Draft:** `domain` calculates all numbers from SQLite → Zod-validated inline draft (`user.db`) → user edits/confirms (+ Undo). Clarifying chips recalculate locally in `0 ms`.
-6. **Upgrade rule:** Graduate to a full read-only client-side tool loop (`search_foods`, `get_food_details`, `lookup_barcode`, `get_personal_units`) **only if** capture tests show it beats the 1–2 pass flow on time-to-confirm or correction rate.
+Tool calls and results stay in the client-held request history for the current capture. ChatGPT plan requests group the functions in the `meal_draft` namespace.
 
 ### Sign in with ChatGPT Constraints (Phase 0 Gate)
 - **Protocol:** `POST /v1/responses` with `store: false`, `stream: true`, stateless client-held `input` array, `instructions` (no `role: "system"`, no `previous_response_id`, no `temperature`/`max_output_tokens`). Also support BYO API key.
@@ -150,7 +147,7 @@ Separate **camera decoding** from **catalog resolution**; share one resolver acr
 ### Normalization & 4-Tier Cascade
 Store `(raw_code, symbology, normalized_gtin14)`—do **not** collapse into EAN-13 only (UPC-E expands to GTIN-12 → GTIN-14; EAN-8 pads directly to GTIN-8 → GTIN-14; GS1 embeds GTIN-14).
 
-1. **`user.db`** (`custom_foods` & local barcode overrides) — offline, `<1 ms`.
+1. **`user-meals.db`** (`custom_foods` & local barcode overrides) — offline, `<1 ms`.
 2. **Installed local packs** (regional OFF / custom packs) — offline, `<3 ms`.
 3. **Opt-in live OFF lookup** (`world.openfoodfacts.org/api/v2/product/{code}.json`) — direct to OFF, zero app backend, strictly opt-in & disclosed, cached into an isolated `off_cache.sqlite`.
 4. **Not found → Custom Food:** 1-shot AI vision label extraction (if connected) or fast inline keypad (`per 100 g` / `per serving`), saved locally with barcode link. No forced public upload.

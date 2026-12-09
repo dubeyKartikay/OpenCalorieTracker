@@ -358,6 +358,9 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
 
     let lastNonce = '';
     let callbackClientId = 'oaiapp_registered';
+    let returnClientId = true;
+    let rejectTokenExchange = false;
+    let requestedClientId: string | null = null;
     let tokenScope = `openid profile email ${OPENAI_REQUIRED_PLAN_SCOPE} offline_access`;
     let tokenSubject = 'acct-primary';
     let resolveCallback: ((result: { code: string; state: string; clientId?: string }) => void) | null = null;
@@ -376,6 +379,9 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async url => {
       if (url === OPENAI_JWKS_URI) return Response.json({ keys: [jwk] });
       if (url === OPENAI_TOKEN_ENDPOINT) {
+        if (rejectTokenExchange) {
+          return Response.json({ error: 'invalid_grant', error_description: 'private provider diagnostic' }, { status: 400 });
+        }
         const nowSec = Math.floor(Date.now() / 1000);
         return Response.json({
           access_token: 'oauth-access-1',
@@ -399,17 +405,38 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     const { app, credentials } = await open({ loopbackAuth, aiFetch });
     await connect(app); // Start with an existing API key
     onOpenBrowserUrl = (url: string) => {
-      lastNonce = new URL(url).searchParams.get('nonce') ?? '';
+      const params = new URL(url).searchParams;
+      lastNonce = params.get('nonce') ?? '';
+      requestedClientId = params.get('client_id');
       queueMicrotask(() => {
-        resolveCallback?.({ code: 'auth-code-1', state: currentState, clientId: callbackClientId });
+        resolveCallback?.({ code: 'auth-code-1', state: currentState, ...(returnClientId ? { clientId: callbackClientId } : {}) });
       });
     };
 
     try {
+      returnClientId = false;
+      expect(await app.connectChatGPTOAuth()).toEqual({
+        ok: false,
+        message: 'OpenAI returned from sign-in without issuing a client ID. Registration is incomplete.',
+      });
+      expect(aiFetch).not.toHaveBeenCalledWith(OPENAI_TOKEN_ENDPOINT, expect.anything());
+
+      returnClientId = true;
+      rejectTokenExchange = true;
+      expect(await app.connectChatGPTOAuth()).toEqual({
+        ok: false,
+        message: 'OpenAI rejected the token request (invalid_grant).',
+      });
+      expect(await credentials.getOAuthRegistration?.()).toEqual({ clientId: 'oaiapp_registered' });
+      expect(await credentials.getOAuthSession?.()).toBeNull();
+      rejectTokenExchange = false;
+      returnClientId = false;
+
       // 1. Missing required plan-sharing scope must fail without clearing the existing API key
       tokenScope = 'openid profile email';
       const missingScope = await app.connectChatGPTOAuth();
       expect(missingScope.ok).toBe(false);
+      expect(requestedClientId).toBe('oaiapp_registered');
       expect(await credentials.getApiKey()).toBe('sk-proj-test-secret-9d3f');
       expect(await credentials.getOAuthSession!()).toBeNull();
 
@@ -424,9 +451,13 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       });
 
       // 3. Re-auth returning a different client_id must be rejected without clobbering the active session
+      returnClientId = true;
       callbackClientId = 'oaiapp_impostor';
       const wrongClient = await app.connectChatGPTOAuth();
-      expect(wrongClient.ok).toBe(false);
+      expect(wrongClient).toEqual({
+        ok: false,
+        message: 'OpenAI returned a different client ID than the one used to start sign-in.',
+      });
       expect(await credentials.getOAuthSession!()).toMatchObject({
         clientId: 'oaiapp_registered',
         accountSubject: 'acct-primary',
@@ -477,6 +508,8 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     let currentState = '';
     let resolveCallback: ((result: { code: string; state: string; clientId?: string }) => void) | null = null;
     let releaseTokenExchange!: (response: Response) => void;
+    let returnToForeground!: () => void;
+    const waitForOAuthForeground = vi.fn(() => new Promise<void>(resolve => { returnToForeground = resolve; }));
 
     const loopbackAuth: LoopbackAuthPort = {
       listen: async ({ expectedState }) => {
@@ -496,7 +529,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       throw new Error(`Unexpected fetch URL: ${String(url)}`);
     });
 
-    const { app, credentials } = await open({ loopbackAuth, aiFetch });
+    const { app, credentials } = await open({ loopbackAuth, aiFetch, waitForOAuthForeground });
     onOpenBrowserUrl = (url: string) => {
       lastNonce = new URL(url).searchParams.get('nonce') ?? '';
       queueMicrotask(() => {
@@ -506,6 +539,9 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
 
     try {
       const pendingSignIn = app.connectChatGPTOAuth();
+      await vi.waitFor(() => expect(waitForOAuthForeground).toHaveBeenCalledOnce());
+      expect(aiFetch).not.toHaveBeenCalledWith(OPENAI_TOKEN_ENDPOINT, expect.anything());
+      returnToForeground();
       await vi.waitFor(() => expect(aiFetch).toHaveBeenCalledWith(OPENAI_TOKEN_ENDPOINT, expect.anything()));
 
       // User saves an API key while OAuth exchange is still in flight
@@ -842,22 +878,22 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await connect(app);
     await capture(app);
     await app.confirmActiveDraft('combo-1');
-    const savedOnce = await app.listSavedMeals();
+    const savedOnce = await app.listMealTemplates();
     expect(savedOnce).toHaveLength(1);
     expect(savedOnce[0]).toMatchObject({ use_count: 1 });
-    expect(savedOnce[0]!.items).toHaveLength(2);
+    expect(savedOnce[0]!.ingredients).toHaveLength(2);
 
     // Confirming the same AI meal again updates/increments use_count instead of duplicating
     await capture(app);
     await app.confirmActiveDraft('combo-2');
-    const savedTwice = await app.listSavedMeals();
+    const savedTwice = await app.listMealTemplates();
     expect(savedTwice).toHaveLength(1);
     expect(savedTwice[0]!.use_count).toBe(2);
 
     // Undo restores the previous Saved Meal state (use_count: 1) rather than deleting it
-    await app.toggleSavedMealPinned(savedOnce[0]!.id, true);
+    await app.setMealTemplatePinned(savedOnce[0]!.id, true);
     await app.undo();
-    expect((await app.listSavedMeals())[0]).toMatchObject({ use_count: 1, pinned: true });
+    expect((await app.listMealTemplates())[0]).toMatchObject({ use_count: 1, pinned: true });
   });
 
   it('keeps same-name foods and saved meals with different nutrition or portions separate', async () => {
@@ -891,16 +927,16 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     const proposal = await capture(app);
     const roti = proposal.items[1]!;
     const mealName = `${existingFood.name} + ${roti.food.name}`;
-    const manualMeal = await app.saveSavedMeal({
-      name: mealName, pinned: true, items: [{ food: existingFood, quantity: { amount: 1, unit: 'serving' } },
+    const manualMeal = await app.saveMealTemplate({
+      name: mealName, pinned: true, ingredients: [{ food: existingFood, quantity: { amount: 1, unit: 'serving' } },
         { food: roti.food, quantity: { ...roti.quantity, amount: roti.quantity.amount * 2 } }],
     });
 
     await app.confirmActiveDraft('same-name');
-    const savedMeals = await app.listSavedMeals();
+    const savedMeals = await app.listMealTemplates();
     expect(savedMeals).toHaveLength(2);
     expect(savedMeals[0]).toEqual(manualMeal);
-    const savedEstimate = savedMeals[1]!.items[0]!;
+    const savedEstimate = savedMeals[1]!.ingredients[0]!;
     expect(savedEstimate).toMatchObject({
       food: { name: existingFood.name, basis: 'per_100g', provenance_kind: 'ai_estimate' }, quantity: { amount: 100, unit: 'g' },
     });
@@ -909,15 +945,15 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect((await app.search('rolled oats')).database.length).toBeGreaterThan(0);
 
     await app.undo();
-    expect(await app.listSavedMeals()).toEqual([manualMeal]);
+    expect(await app.listMealTemplates()).toEqual([manualMeal]);
     expect(await app.deps.library.listCustomFoods()).toEqual([existingFood]);
 
     await capture(app);
     await app.confirmActiveDraft('pinned-autosave');
-    const autoSavedMeal = (await app.listSavedMeals()).find(meal => meal.id !== manualMeal.id)!;
-    await app.toggleSavedMealPinned(autoSavedMeal.id, true);
+    const autoSavedMeal = (await app.listMealTemplates()).find(meal => meal.id !== manualMeal.id)!;
+    await app.setMealTemplatePinned(autoSavedMeal.id, true);
     await app.undo();
-    expect((await app.listSavedMeals()).find(meal => meal.id === autoSavedMeal.id)).toMatchObject({
+    expect((await app.listMealTemplates()).find(meal => meal.id === autoSavedMeal.id)).toMatchObject({
       pinned: true, use_count: 0, last_used_at: null,
     });
   });

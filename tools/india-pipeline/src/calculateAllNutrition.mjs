@@ -44,21 +44,32 @@ const OIL_FAT_IDS = new Set([
   'fdc:173410', 'ifct:T014',
 ]);
 
-// Category-aware plausible per-serving kcal bounds
+// Category-aware plausible per-serving kcal bounds (covers both India & global categories)
 const CATEGORY_KCAL_BOUNDS = {
   chutney_pickle: [5, 450],
-  raita_salad: [10, 500],
-  beverage: [8, 650],
+  sauce_condiment: [5, 500],
+  raita_salad: [10, 550],
+  salad: [15, 750],
+  beverage: [8, 700],
   soup_rasam: [15, 650],
+  soup: [20, 850],
   flatbread: [35, 950],
+  bread_baked: [30, 900],
   snack: [25, 1000],
+  appetizer_snack: [20, 950],
   sweet: [30, 1050],
+  dessert_sweet: [25, 1100],
   breakfast: [35, 1050],
   sabzi: [25, 950],
+  side_dish: [20, 900],
   dal: [40, 950],
   curry: [40, 1200],
+  curry_stew: [40, 1250],
   rice: [50, 1200],
-  other: [15, 1100],
+  rice_grain: [40, 1200],
+  pasta_noodle: [50, 1250],
+  main_dish: [40, 1300],
+  other: [15, 1200],
 };
 
 function parseExplicitWaterGrams(raw) {
@@ -105,7 +116,7 @@ export function calculateDishNutrition(dish, ctx, externalDict) {
   let hasExtraDeepFry = false;
 
   for (const raw of rawLines) {
-    const res = resolveIngredientV2(raw, ctx, externalDict);
+    const res = resolveIngredientV2(raw, ctx, externalDict, { cuisine: dish.cuisine });
     if (res.ignored) {
       ignoredCount++;
       if (res.unmeasuredSalt) unmeasuredSalt = true;
@@ -538,6 +549,31 @@ async function main() {
   await writeGzJsonl(cleanPath, passedClean);
   await writeGzJsonl(flaggedPath, flaggedForRepair);
 
+  // Print diagnostic cross-check against ref_pub_kcal if present (diagnostic ONLY — never copied!)
+  const pubDiffs = [];
+  for (const r of passedClean) {
+    const pk = r.ref_pub_kcal;
+    const ck = r.nutrition?.per_serving?.kcal;
+    if (Number.isFinite(pk) && pk >= 30 && pk <= 2500 && Number.isFinite(ck) && ck > 0) {
+      pubDiffs.push(Math.abs(ck - pk) / pk * 100);
+    }
+  }
+  let pubBenchmark = null;
+  if (pubDiffs.length >= 20) {
+    pubDiffs.sort((a, b) => a - b);
+    const med = pubDiffs[Math.floor(pubDiffs.length / 2)];
+    const w15 = pubDiffs.filter(x => x <= 15).length;
+    const w25 = pubDiffs.filter(x => x <= 25).length;
+    const w35 = pubDiffs.filter(x => x <= 35).length;
+    pubBenchmark = {
+      compared_clean_dishes: pubDiffs.length,
+      median_pct_diff_vs_publisher: +med.toFixed(1),
+      within_15pct: `${w15}/${pubDiffs.length} (${(100 * w15 / pubDiffs.length).toFixed(1)}%)`,
+      within_25pct: `${w25}/${pubDiffs.length} (${(100 * w25 / pubDiffs.length).toFixed(1)}%)`,
+      within_35pct: `${w35}/${pubDiffs.length} (${(100 * w35 / pubDiffs.length).toFixed(1)}%)`,
+    };
+  }
+
   const summary = {
     created_at: new Date().toISOString(),
     total_dishes: total,
@@ -552,11 +588,12 @@ async function main() {
     nutrient_coverage_all: Object.fromEntries(NUTRIENTS.map(n => [n, { count: nutNonNull[n], pct: +(100 * nutNonNull[n] / total).toFixed(2) }])),
     nutrient_coverage_clean: Object.fromEntries(NUTRIENTS.map(n => [n, { count: nutNonNullClean[n], pct: +(100 * nutNonNullClean[n] / Math.max(1, passedClean.length)).toFixed(2) }])),
     oracle_benchmark: oracleReport,
+    publisher_diagnostic_crosscheck: pubBenchmark,
     outputs: { allPath, cleanPath, flaggedPath },
   };
   await writeFile(summaryPath, JSON.stringify(summary, null, 2));
 
-  console.log('\n=== FULL 30,161-DISH 11-NUTRIENT CALCULATION SUMMARY ===');
+  console.log(`\n=== FULL ${total}-DISH 11-NUTRIENT CALCULATION SUMMARY ===`);
   console.log(JSON.stringify({
     total_dishes: summary.total_dishes,
     passed_clean: `${summary.passed_clean} (${summary.passed_clean_pct}%)`,
@@ -564,16 +601,22 @@ async function main() {
     active_line_resolution_pct: summary.active_line_resolution_pct,
     flag_breakdown: summary.flag_breakdown,
     nutrient_coverage_clean: Object.fromEntries(NUTRIENTS.map(n => [n, `${summary.nutrient_coverage_clean[n].pct}%`])),
+    publisher_diagnostic_crosscheck: pubBenchmark,
   }, null, 2));
 
-  // Print 10 classic Indian staple dish nutrition spot-checks
-  const staples = new Set(['palak paneer', 'butter chicken', 'masala dosa', 'ragi dosa', 'samosa', 'dal tadka', 'rajma masala', 'jalebi', 'idli', 'poha', 'chole bhature', 'gulab jamun', 'paneer butter masala', 'aloo paratha', 'biryani']);
-  console.log('\n=== CLASSIC INDIAN STAPLE SPOT-CHECKS (per serving) ===');
+  // Print classic staple dish nutrition spot-checks
+  const staples = new Set([
+    'palak paneer', 'butter chicken', 'masala dosa', 'ragi dosa', 'samosa', 'dal tadka', 'rajma masala', 'jalebi', 'idli', 'poha',
+    'spaghetti carbonara', 'pad thai', 'guacamole', 'miso soup', 'coq au vin', 'ratatouille', 'tiramisu', 'bibimbap', 'paella', 'moussaka', 'chicken parmesan', 'beef stroganoff', 'french onion soup', 'kung pao chicken', 'pho', 'ramen',
+  ]);
+  console.log('\n=== CLASSIC DISH SPOT-CHECKS (per serving) ===');
+  let shown = 0;
   for (const r of [...passedClean, ...flaggedForRepair]) {
-    if (staples.has((r.canonical_name || '').toLowerCase())) {
+    if (staples.has((r.canonical_name || '').toLowerCase()) && shown < 25) {
+      shown++;
       const ps = r.nutrition.per_serving;
       console.log(
-        `  ${r.canonical_name.padEnd(22)} | serv=${r.servings} (${r.nutrition.serving_g ?? '?'}g) | ${String(ps.kcal).padStart(5)} kcal | P=${ps.protein_g}g C=${ps.carbs_g}g F=${ps.fat_g}g Fb=${ps.fiber_g}g Sug=${ps.sugar_g}g SatF=${ps.sat_fat_g}g Na=${ps.sodium_mg ?? 'null'} Ca=${ps.calcium_mg} Fe=${ps.iron_mg} K=${ps.potassium_mg} | ${r.nutrition.passed_clean ? 'CLEAN' : r.nutrition.flags.join(',')}`
+        `  [${(r.cuisine || 'IN').slice(0, 8).padEnd(8)}] ${r.canonical_name.padEnd(22)} | serv=${r.servings} (${r.nutrition.serving_g ?? '?'}g) | ${String(ps.kcal).padStart(5)} kcal | P=${ps.protein_g}g C=${ps.carbs_g}g F=${ps.fat_g}g Fb=${ps.fiber_g}g Sug=${ps.sugar_g}g SatF=${ps.sat_fat_g}g Na=${ps.sodium_mg ?? 'null'} | ${r.nutrition.passed_clean ? 'CLEAN' : r.nutrition.flags.join(',')}`
       );
     }
   }

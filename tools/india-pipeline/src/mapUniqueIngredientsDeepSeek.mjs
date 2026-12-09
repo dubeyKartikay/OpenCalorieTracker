@@ -193,7 +193,7 @@ function sanitizeMapping(item, profiles) {
   };
 }
 
-async function collectUnresolved(inputPath, ctx) {
+async function collectUnresolved(inputPath, ctx, seedDict = null) {
   const rl = createInterface({ input: createReadStream(inputPath).pipe(createGunzip()), crlfDelay: Infinity });
   const missing = new Map();
   let dishes = 0;
@@ -202,7 +202,7 @@ async function collectUnresolved(inputPath, ctx) {
     const r = JSON.parse(line);
     dishes++;
     for (const raw of (r.ingredients || [])) {
-      const res = resolveIngredientV2(raw, ctx);
+      const res = resolveIngredientV2(raw, ctx, seedDict, { cuisine: r.cuisine });
       if (res.issue === 'profile_missing' && res.normName) {
         let rec = missing.get(res.normName);
         if (!rec) {
@@ -270,6 +270,7 @@ async function main() {
       input: { type: 'string', default: DEFAULT_INPUT },
       config: { type: 'string', default: DEFAULT_CONFIG },
       outDir: { type: 'string', default: DEFAULT_OUT_DIR },
+      seedDict: { type: 'string', default: '' },
       model: { type: 'string', default: DEFAULT_MODEL },
       minCount: { type: 'string', default: '2' },
       batchSize: { type: 'string', default: '25' },
@@ -289,9 +290,23 @@ async function main() {
   const { config } = await readConfig(values.config);
   const ctx = await loadCompleteProfiles(config);
   const retrieve = buildCandidateRetriever(ctx.profiles);
+
+  // Load optional comma-separated seed dictionaries so we never re-map already mapped ingredients
+  const seedDict = new Map();
+  if (values.seedDict) {
+    for (const p of values.seedDict.split(',').map(s => s.trim()).filter(Boolean)) {
+      const rp = resolve(p);
+      if (!existsSync(rp)) continue;
+      const raw = JSON.parse(await readFile(rp, 'utf8'));
+      const target = raw.dictionary_path ? JSON.parse(await readFile(raw.dictionary_path, 'utf8')) : raw;
+      for (const [k, v] of Object.entries(target.entries || {})) seedDict.set(k, v);
+    }
+    console.log(`Seeded ${seedDict.size} existing dictionary mappings.`);
+  }
+
   console.log(`Loaded ${ctx.profiles.size} profiles. Collecting unresolved names from ${values.input}...`);
 
-  const { dishes, items: allMissing } = await collectUnresolved(resolve(values.input), ctx);
+  const { dishes, items: allMissing } = await collectUnresolved(resolve(values.input), ctx, seedDict);
   const targets = allMissing.filter(it => it.count >= minCount);
   console.log(`Scanned ${dishes} dishes: ${allMissing.length} unique missing names; ${targets.length} with count >= ${minCount} (${targets.reduce((s, x) => s + x.count, 0)} occurrences).`);
 
@@ -399,10 +414,11 @@ async function main() {
       await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
     }
 
-    // Write final dictionary JSON
+    // Write final dictionary JSON (merging seedDict + newly mapped entries)
+    const mergedFinal = new Map([...seedDict, ...mapped]);
     const dictObj = {};
     let validMapped = 0, traceWater = 0, unmapped = 0;
-    for (const [k, v] of mapped) {
+    for (const [k, v] of mergedFinal) {
       dictObj[k] = v;
       if (v.is_trace_or_water) traceWater++;
       else if (v.profile_id) validMapped++;
@@ -413,7 +429,9 @@ async function main() {
         model,
         prompt_hash: PROMPT_HASH,
         min_count: minCount,
-        total_entries: mapped.size,
+        total_entries: mergedFinal.size,
+        newly_mapped: mapped.size,
+        seeded_entries: seedDict.size,
         valid_mapped: validMapped,
         trace_or_water: traceWater,
         unmapped,
@@ -426,17 +444,17 @@ async function main() {
       dictionary_path: dictPath,
       model,
       prompt_hash: PROMPT_HASH,
-      total_entries: mapped.size,
+      total_entries: mergedFinal.size,
       valid_mapped: validMapped,
       trace_or_water: traceWater,
       unmapped,
     }, null, 2));
 
     console.log(`\nSaved dictionary -> ${dictPath}`);
-    console.log({ total_entries: mapped.size, validMapped, traceWater, unmapped });
+    console.log({ total_entries: mergedFinal.size, newly_mapped: mapped.size, validMapped, traceWater, unmapped });
 
-    console.log(`\nEvaluating updated coverage across all 30,161 dishes...`);
-    const cov = await evaluateCoverage(resolve(values.input), ctx, mapped);
+    console.log(`\nEvaluating updated coverage across all ${dishes} dishes...`);
+    const cov = await evaluateCoverage(resolve(values.input), ctx, mergedFinal);
     console.log('UPDATED COVERAGE:', cov);
   } finally {
     mapper.close();

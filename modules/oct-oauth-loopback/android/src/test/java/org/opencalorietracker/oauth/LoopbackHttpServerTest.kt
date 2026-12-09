@@ -72,7 +72,7 @@ class LoopbackHttpServerTest {
     assertTrue(response.contains("Content-Type: text/html; charset=utf-8"))
     assertTrue(response.contains("Connection: close"))
     assertTrue(response.contains("#1a1b26"))
-    assertTrue(response.contains("Sign-in complete — you can return to OpenCalorieTracker."))
+    assertTrue(response.contains("Finishing sign-in in the app…"))
     assertEquals(CallbackResult("abc", "xyz"), callback.get(3, TimeUnit.SECONDS))
     assertClosed(server)
   }
@@ -85,6 +85,28 @@ class LoopbackHttpServerTest {
     assertTrue(request(server, "/callback/other?code=no&state=xyz").startsWith("HTTP/1.1 404 Not Found"))
     assertFalse(callback.isDone)
     assertTrue(request(server, "/callback?code=abc&state=xyz").startsWith("HTTP/1.1 200 OK"))
+    assertEquals(CallbackResult("abc", "xyz"), callback.get(3, TimeUnit.SECONDS))
+  }
+
+  @Test
+  fun ignoresAnEmptyConnectionThenAcceptsCallback() {
+    val server = server()
+    val callback = await(server)
+    Socket("127.0.0.1", server.port).use { }
+    assertTrue(request(server, "/callback?code=abc&state=xyz").startsWith("HTTP/1.1 200 OK"))
+    assertEquals(CallbackResult("abc", "xyz"), callback.get(3, TimeUnit.SECONDS))
+  }
+
+  @Test
+  fun boundsAnIdleConnectionWhileTheSignInIsStillActive() {
+    val server = server()
+    val callback = await(server, 5_000)
+    Socket("127.0.0.1", server.port).use { idle ->
+      idle.soTimeout = 3_000
+      assertEquals(-1, idle.getInputStream().read())
+      assertFalse(callback.isDone)
+      assertTrue(request(server, "/callback?code=abc&state=xyz").startsWith("HTTP/1.1 200 OK"))
+    }
     assertEquals(CallbackResult("abc", "xyz"), callback.get(3, TimeUnit.SECONDS))
   }
 

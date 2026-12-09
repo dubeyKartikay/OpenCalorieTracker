@@ -35,7 +35,7 @@ async function* chunks(input: Exclude<ResponsesSseInput, string>): AsyncGenerato
   }
 }
 /** Pure framing/parser: no fetch, storage, credentials, or platform dependencies. */
-export async function parseResponsesSseStream(input: ResponsesSseInput): Promise<string> {
+export async function readResponsesSseStream(input: ResponsesSseInput): Promise<{ text: string; items: JsonObject[] }> {
   let output = '';
   let completedText: string | undefined;
   let completed = false;
@@ -43,6 +43,8 @@ export async function parseResponsesSseStream(input: ResponsesSseInput): Promise
   let event = '';
   let data: string[] = [];
   let done = false;
+  const streamedItems: JsonObject[] = [];
+  let completedItems: JsonObject[] | undefined;
   function frame() {
     if (data.length === 0) { event = ''; return; }
     const payload = data.join('\n');
@@ -56,13 +58,25 @@ export async function parseResponsesSseStream(input: ResponsesSseInput): Promise
     if (type === 'response.failed' || type === 'error') throw mapProviderError(value);
     if (type === 'response.incomplete') throw new AIError('malformed_output');
     if (type === 'response.output_text.delta' && typeof value.delta === 'string') output += value.delta;
+    if (type === 'response.output_item.done') {
+      const item = object(value.item);
+      if (Object.keys(item).length) streamedItems.push(item);
+    }
     if (type === 'response.completed') {
       const response = object(value.response);
       if (response.status === 'failed' || response.error) throw mapProviderError(response);
       if (response.status === 'incomplete') throw new AIError('malformed_output');
       completed = true;
       const text: string[] = [];
-      if (Array.isArray(response.output)) for (const rawItem of response.output) {
+      if (Array.isArray(response.output) && response.output.length) {
+        const streamedReasoning = new Map(streamedItems.filter(item => item.type === 'reasoning' && typeof item.id === 'string' && item.encrypted_content)
+          .map(item => [item.id, item]));
+        completedItems = response.output.map(rawItem => {
+          const item = object(rawItem);
+          return item.type === 'reasoning' ? streamedReasoning.get(item.id) ?? item : item;
+        });
+      }
+      for (const rawItem of completedItems ?? streamedItems) {
         const item = object(rawItem);
         if (Array.isArray(item.content)) for (const rawContent of item.content) {
           const content = object(rawContent);
@@ -97,10 +111,14 @@ export async function parseResponsesSseStream(input: ResponsesSseInput): Promise
   }
   if (!done) { if (buffer) line(buffer.replace(/\r$/, '')); frame(); }
   if (!completed && !done) {
-    if (output.trim()) throw new AIError('network');
+    if (output.trim() || streamedItems.length) throw new AIError('network');
     throw new AIError('malformed_output');
   }
-  const result = completedText ?? output;
-  if (!result.trim()) throw new AIError('malformed_output');
-  return result;
+  return { text: completedText ?? output, items: completedItems ?? streamedItems };
+}
+
+export async function parseResponsesSseStream(input: ResponsesSseInput): Promise<string> {
+  const { text } = await readResponsesSseStream(input);
+  if (!text.trim()) throw new AIError('malformed_output');
+  return text;
 }

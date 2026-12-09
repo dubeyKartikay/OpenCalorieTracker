@@ -319,7 +319,7 @@ function TodayEntryItem({
           onPress={() => onEdit(rowRef.current)}
         >
           <Text style={styles.entryName}>{entry.food.name}</Text>
-          <Text style={styles.preview}>{formatQuantityLabel(entry.quantity, entry.food)}</Text>
+          <Text style={styles.preview}>{formatQuantityLabel(entry.quantity)}</Text>
         </Pressable>
         <Text style={styles.entryName}>{number(energyValue(entry.nutrients.kcal, unit))}</Text>
         <Pressable

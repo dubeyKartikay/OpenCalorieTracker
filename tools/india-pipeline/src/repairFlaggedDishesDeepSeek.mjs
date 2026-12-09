@@ -17,20 +17,22 @@ const DEFAULT_CONFIG = 'tools/india-pipeline/dist/original100-fallback/inputs.js
 const DEFAULT_DICT = 'tools/india-pipeline/dist/curated/nutrition_v2/ingredient_dictionary_latest.json';
 const DEFAULT_IN_DIR = 'tools/india-pipeline/dist/curated/nutrition_v2';
 
-const SYSTEM_PROMPT = `You are a culinary nutrition QA auditor fixing flagged Indian recipe ingredient lists and serving counts so a deterministic IFCT 2017 / USDA nutrition calculator can compute accurate nutrition.
+const SYSTEM_PROMPT = `You are a culinary nutrition QA auditor fixing flagged global recipe ingredient lists and serving counts so a deterministic USDA SR Legacy / IFCT 2017 nutrition calculator can compute accurate nutrition.
 
 You NEVER invent calories or macros. You ONLY repair:
-1. "fixed_servings": If the publisher's serving count is clearly wrong (e.g. servings=1 for a 1 kg cake/biryani/20 ladoos, or servings=40 for a 2-cup curry), provide the realistic Indian serving count (e.g., 1 ladoo/roti/samosa = 1 piece or 2 pieces per serving; a standard curry/dal serving = 150-220 g; rice/biryani serving = 200-300 g; sweet serving = 40-80 g; chutney serving = 15-30 g). Otherwise keep the existing servings.
-2. "fixed_ingredients": Return a clean, quantified list of SIMPLE, BARE ingredient lines with standard units (g, ml, cup, tbsp, tsp, piece/clove/inch/sprig) and NO parenthetical notes or extra prep adjectives so our parser resolves every single line deterministically!
-   - GOOD: "90 g tamarind pulp", "200 g paneer", "3 tbsp vegetable oil", "100 g sugar", "1 cup whole wheat flour", "2 medium onions"
-   - BAD: "1/2 cup tamarind (imli), tightly packed, seeds removed (90 g)" or "100 g batasa (sugar candy)" — put the standard food name directly ("100 g sugar", "90 g tamarind pulp")!
-   - Fix obvious publisher typos (e.g., "200 cups milk" -> "200 ml milk", "500 kg paneer" -> "500 g paneer", "100 salt" -> "1 tsp salt", "250 paneer" -> "250 g paneer").
+1. "fixed_servings": If the publisher's serving count is missing or clearly wrong (e.g. servings=null, servings=1 for a whole cake/casserole/20 cookies, or servings=40 for a 2-cup soup), provide the realistic serving count for that dish and cuisine (e.g., 1 cookie/muffin/taco/roti/samosa = 1 piece per serving; main/curry/pasta serving = 200-350 g; soup/stew = 250-350 g; cake/pie = 8-12 slices; sauce/chutney/dip = 20-35 g). Otherwise keep the existing servings.
+2. "fixed_ingredients":
+   - IMPORTANT: If "unres" is EMPTY and NO ingredient has an obvious unit/frying-oil typo (only servings is missing or wrong), return "fixed_ingredients": [] to preserve the already-verified ingredients verbatim!
+   - Otherwise, return a clean, quantified list of SIMPLE, BARE ingredient lines with standard units (g, ml, cup, tbsp, tsp, oz, lb, piece/clove/slice/can) and NO parenthetical notes or extra prep adjectives so our parser resolves every single line deterministically!
+   - GOOD: "90 g tamarind pulp", "200 g paneer", "3 tbsp vegetable oil", "100 g sugar", "1 cup all purpose flour", "2 medium onions", "450 g ground beef"
+   - BAD: "1/2 cup tamarind (imli), tightly packed, seeds removed (90 g)" — put the standard food name directly ("90 g tamarind pulp")!
+   - Fix obvious publisher typos (e.g., "200 cups milk" -> "200 ml milk", "500 kg beef" -> "500 g beef", "100 salt" -> "1 tsp salt").
    - For deep-frying recipes where the publisher listed the whole frying pot ("3 cups oil for frying"), replace that line with realistic absorbed oil (~10-12% of solid food weight, e.g. "3 tbsp vegetable oil" for 4 servings).
-   - Fix missing quantities when implied or standard for the recipe scale (e.g. "onion" -> "1 medium onion", "oil for tempering" -> "1 tbsp oil"), and omit non-food/garbage lines.
+   - Fix missing quantities when implied or standard for the recipe scale (e.g. "onion" -> "1 medium onion", "olive oil" -> "2 tbsp olive oil"), and omit non-food/garbage lines.
 3. "drop_dish": Set true ONLY if the recipe is fundamentally garbled, non-food, missing all main caloric ingredients, or an unusable fragment that cannot yield a trustworthy nutrition calculation.
 
 Output STRICT JSON ONLY (no markdown fences, no commentary):
-{"repairs":[{"id":"<exact input id>","drop_dish":false,"fixed_servings":4,"fixed_ingredients":["200 g paneer","2 medium onions","1 tbsp ghee"],"confidence":0.9,"note":"short reason"}]}`;
+{"repairs":[{"id":"<exact input id>","drop_dish":false,"fixed_servings":4,"fixed_ingredients":[],"confidence":0.9,"note":"short reason"}]}`;
 
 const PROMPT_HASH = createHash('sha256').update(SYSTEM_PROMPT).digest('hex').slice(0, 8);
 
@@ -113,7 +115,7 @@ async function createOpenCodeRepairer(model, workDir) {
   return {
     close() { process.off('exit', close); close(); },
     async askBatch(items) {
-      const prompt = `Repair these ${items.length} flagged Indian recipes and return ONLY {"repairs":[...]}.\n\n${JSON.stringify(items)}`;
+      const prompt = `Repair these ${items.length} flagged recipes and return ONLY {"repairs":[...]}.\n\n${JSON.stringify(items)}`;
       const options = { signal: AbortSignal.timeout(180000) };
       const session = await client.session.create(
         { location: { directory: workDir }, agent: 'india-nut-repair', model: modelSelection, permissions: denyAll },
@@ -176,6 +178,7 @@ function compactFlagged(r) {
   return {
     id: r.rep_id,
     name: r.canonical_name,
+    cuisine: r.cuisine || 'Indian',
     cat: r.dish_category,
     method: r.cooking_method,
     serv: r.servings,

@@ -1,0 +1,22 @@
+{
+  "name": "@opencalorietracker/restaurant-scraper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "crawl": "node src/cli.mjs crawl",
+    "catalog": "node src/aggregate.mjs",
+    "report": "node src/cli.mjs report",
+    "swiggy:resolve": "node swiggy-resolve.mjs",
+    "swiggy:score": "node swiggy-score.mjs",
+    "test": "node --test tests/nutrition.test.mjs tests/extract.test.mjs tests/http.test.mjs"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "playwright-core": "^1.65.2",
+    "undici": "^8.14.0"
+  }
+}

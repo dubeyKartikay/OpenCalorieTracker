@@ -1,0 +1,319 @@
+{
+  "brands": [
+    {
+      "id": "saravana-bhavan",
+      "name": "Hotel Saravana Bhavan",
+      "aliases": ["Saravana Bhavan", "Saravanaa Bhavan"],
+      "segment": "South Indian, casual dining",
+      "homeCity": "Chennai",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Connaught-Place-(Cp)/Restaurant/Saravana-Bhavan/store/1212/menu", "city": "New Delhi", "outlet": "Connaught Place" },
+        { "url": "https://magicpin.in/Hyderabad/Medchal-Road/Restaurant/Saravana-Bhavan/store/167ab63/menu", "city": "Hyderabad", "outlet": "Medchal Road" }
+      ]
+    },
+    {
+      "id": "sagar-ratna",
+      "name": "Sagar Ratna",
+      "aliases": ["Sagar Ratna Express"],
+      "segment": "South Indian, casual dining",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "Website has blog-level estimates, not dish-level nutrition.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Paschim-Vihar/Restaurant/Sagar-Ratna/store/1b5b5/menu", "city": "New Delhi", "outlet": "Paschim Vihar" }
+      ]
+    },
+    {
+      "id": "goli-vada-pav",
+      "name": "Goli Vada Pav No. 1",
+      "aliases": ["Goli Vada Pav"],
+      "segment": "Vada pav, QSR",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Bangalore/Indiranagar/Restaurant/Goli-Vada-Pav-No.-1/store/8a509/menu", "city": "Bengaluru", "outlet": "Indiranagar" },
+        { "url": "https://www.swiggy.com/menu/531747", "city": "Bengaluru", "outlet": "Koramangala" }
+      ]
+    },
+    {
+      "id": "jumbo-king",
+      "name": "Jumboking",
+      "aliases": ["Jumbo King", "Jumboking Burgers", "JK Jumboking"],
+      "segment": "Vada pav, burgers, QSR",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found. Magicpin listings carry kcal for some combos.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Anand-Vihar/Restaurant/Jk-Jumboking/store/1676468/delivery", "city": "New Delhi", "outlet": "Anand Vihar" },
+        { "url": "https://magicpin.in/Mumbai/Virar/Restaurant/Jumboking---Indian-Burger/store/62b8a5/menu/", "city": "Mumbai", "outlet": "Virar" }
+      ]
+    },
+    {
+      "id": "tibbs-frankie",
+      "name": "Tibb's Frankie",
+      "aliases": ["Tibbs Frankie"],
+      "segment": "Frankie rolls, QSR",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Mumbai/Parel/Restaurant/Tibbs-Frankie-Serving-Rolls-Since-1969/store/937180/menu", "city": "Mumbai", "outlet": "Parel" },
+        { "url": "https://magicpin.in/Hyderabad/Banjara-Hills/Restaurant/Tibbs-Frankie-Serving-Rolls-Since-1969/store/344198/menu", "city": "Hyderabad", "outlet": "Banjara Hills" },
+        { "url": "https://www.swiggy.com/menu/1135308", "city": "Mumbai", "outlet": "Bandra East" }
+      ]
+    },
+    {
+      "id": "biryani-blues",
+      "name": "Biryani Blues",
+      "aliases": ["Biryani Blues India"],
+      "segment": "Hyderabadi biryani, delivery",
+      "homeCity": "Gurugram",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Bangalore/Church-Street/Restaurant/Biryani-Blues/store/619524/menu", "city": "Bengaluru", "outlet": "Church Street" },
+        { "url": "https://restaurants.biryaniblues.com/biryani-blues-restaurants-indiranagar-bengaluru-169168/Home", "city": "Bengaluru", "outlet": "Indiranagar" }
+      ]
+    },
+    {
+      "id": "cafe-delhi-heights",
+      "name": "Cafe Delhi Heights",
+      "aliases": ["Café Delhi Heights"],
+      "segment": "Multi-cuisine casual dining",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "Menu PDFs do not carry nutrition.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Dlf-Avenue-Saket/Restaurant/Cafe-Delhi-Heights/store/972/menu", "city": "New Delhi", "outlet": "DLF Avenue Saket" }
+      ]
+    },
+    {
+      "id": "social",
+      "name": "SOCIAL",
+      "aliases": ["Social", "Impresario SOCIAL"],
+      "segment": "Café bar, casual dining",
+      "homeCity": "Bengaluru",
+      "firstParty": "none",
+      "notes": "Menu PDFs do not carry nutrition, but magicpin listings carry weight + kcal for many items.",
+      "seeds": [
+        { "url": "https://magicpin.in/Mumbai/Andheri-West/Restaurant/Social-Versova/store/16671c2/delivery", "city": "Mumbai", "outlet": "Versova" },
+        { "url": "https://magicpin.in/Mumbai/Town-Hall/Restaurant/Social/store/16a1c56/menu", "city": "Mumbai", "outlet": "Lower Parel" },
+        { "url": "https://www.swiggy.com/menu/17118", "city": "Bengaluru", "outlet": "Church Street" }
+      ]
+    },
+    {
+      "id": "pirates-of-grill",
+      "name": "Pirates of Grill",
+      "aliases": ["Pirates Of Grill"],
+      "segment": "BBQ buffet, casual dining",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "No first-party dish-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Noida/Dlf-Mall-Of-India/Restaurant/Pirates-Of-Grill/store/273a5/menu", "city": "Noida", "outlet": "DLF Mall of India" }
+      ]
+    },
+    {
+      "id": "hard-rock-cafe",
+      "name": "Hard Rock Cafe",
+      "aliases": ["Hard Rock Cafe India"],
+      "segment": "American, casual dining",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "US menus carry calories; no India-specific guide found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Hyderabad/Hitech-City/Restaurant/Hard-Rock-Cafe/store/609270/menu", "city": "Hyderabad", "outlet": "Hitech City" }
+      ]
+    },
+    {
+      "id": "nandos",
+      "name": "Nando's India",
+      "aliases": ["Nandos", "Nando's"],
+      "segment": "Peri-peri chicken, casual dining",
+      "homeCity": "Bengaluru",
+      "firstParty": "none",
+      "notes": "Global nutrition guides exist; no India-specific guide found.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Connaught-Place-(Cp)/Restaurant/Nandos/store/1243/menu", "city": "New Delhi", "outlet": "Connaught Place" },
+        { "url": "https://magicpin.in/Bangalore/Orion-Mall/Restaurant/Nandos/store/191069/menu", "city": "Bengaluru", "outlet": "Orion Mall" }
+      ]
+    },
+    {
+      "id": "tgi-fridays",
+      "name": "TGI Fridays India",
+      "aliases": ["TGI Fridays", "T.G.I. Friday's", "TGI Friday's"],
+      "segment": "American, casual dining",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "No India-specific nutrition guide found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Kolkata/Forum-Mall/Restaurant/Tgi-Fridays/store/19cc65/menu", "city": "Kolkata", "outlet": "Forum Mall" }
+      ]
+    },
+    {
+      "id": "bikanervala",
+      "name": "Bikanervala",
+      "aliases": ["Bikanerwala"],
+      "segment": "Sweets, snacks, QSR",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "Packaged products carry labels; dine-in menu does not publish nutrition. Zomato listings carry macros for some items.",
+      "seeds": [
+        { "url": "https://www.zomato.com/ncr/bikanervala-sector-20/order", "city": "Faridabad", "outlet": "Sector 20" },
+        { "url": "https://magicpin.in/New-Delhi/Connaught-Place-(Cp)/Restaurant/Bikanervala/store/28b0/menu", "city": "New Delhi", "outlet": "Connaught Place" },
+        { "url": "https://magicpin.in/Hyderabad/Banjara-Hills/Restaurant/Bikanervala/store/85497/menu", "city": "Hyderabad", "outlet": "Banjara Hills" }
+      ]
+    },
+    {
+      "id": "haldirams",
+      "name": "Haldiram's",
+      "aliases": ["Haldirams", "Haldiram's Restaurant"],
+      "segment": "Sweets, snacks, QSR",
+      "homeCity": "Nagpur",
+      "firstParty": "none",
+      "notes": "Packaged products carry labels; dine-in menu does not publish nutrition.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Rajouri-Garden/Restaurant/HaldiramS/store/56609b/menu", "city": "New Delhi", "outlet": "Rajouri Garden" },
+        { "url": "https://magicpin.in/Bangalore/Forum-Mall/Restaurant/Haldirams-Restaurant/store/1558636/menu", "city": "Bengaluru", "outlet": "Forum Mall" }
+      ]
+    },
+    {
+      "id": "baskin-robbins",
+      "name": "Baskin Robbins India",
+      "aliases": ["Baskin-Robbins"],
+      "segment": "Ice cream, dessert",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "Product pages list ingredients, not nutrition.",
+      "seeds": [
+        { "url": "https://magicpin.in/Hyderabad/Lulu-Mall/Restaurant/Baskin-Robbins-Ice-Cream-Desserts/store/1634043/menu", "city": "Hyderabad", "outlet": "Lulu Mall" },
+        { "url": "https://magicpin.in/Chandigarh/New-Chandigarh/Restaurant/Baskin-Robbins-Ice-Cream-Desserts/store/16870b3/menu", "city": "Chandigarh", "outlet": "New Chandigarh" },
+        { "url": "https://www.swiggy.com/menu/810943", "city": "Bengaluru", "outlet": "Residency Road" }
+      ]
+    },
+    {
+      "id": "krispy-kreme",
+      "name": "Krispy Kreme India",
+      "aliases": ["Krispy Kreme"],
+      "segment": "Doughnuts, café",
+      "homeCity": "Bengaluru",
+      "firstParty": "none",
+      "notes": "No India nutrition page found; India operations now under Curefoods.",
+      "seeds": [
+        { "url": "https://magicpin.in/Bangalore/Indiranagar/Restaurant/Krispy-Kreme-Doughnuts-and-Coffee/store/1c7c9/menu", "city": "Bengaluru", "outlet": "Indiranagar" },
+        { "url": "https://magicpin.in/New-Delhi/Connaught-Place-(Cp)/Restaurant/Krispy-Kreme/store/7cac5/menu", "city": "New Delhi", "outlet": "Connaught Place" }
+      ]
+    },
+    {
+      "id": "dunkin",
+      "name": "Dunkin' India",
+      "aliases": ["Dunkin Donuts", "Dunkin' - Donuts & Coffee"],
+      "segment": "Doughnuts, coffee, QSR",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "No India nutrition page found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Bangalore/Nagavara-Junction/Restaurant/Dunkin/store/567cb/menu", "city": "Bengaluru", "outlet": "Nagavara Junction" },
+        { "url": "https://magicpin.in/New-Delhi/Vasant-Kunj/Restaurant/Dunkin-Donuts-and-Coffee/store/1673aaa/menu", "city": "New Delhi", "outlet": "Vasant Kunj" }
+      ]
+    },
+    {
+      "id": "third-wave-coffee",
+      "name": "Third Wave Coffee",
+      "aliases": ["Third Wave Coffee Roasters"],
+      "segment": "Coffee, café",
+      "homeCity": "Bengaluru",
+      "firstParty": "none",
+      "notes": "Blog-level calorie content only; no item-level nutrition.",
+      "seeds": [
+        { "url": "https://magicpin.in/New-Delhi/Rajiv-Chowk/Restaurant/Third-Wave-Coffee/store/c49717/menu", "city": "New Delhi", "outlet": "Rajiv Chowk" },
+        { "url": "https://magicpin.in/Bangalore/Frazer-Town/Restaurant/Third-Wave-Coffee/store/1578434/menu", "city": "Bengaluru", "outlet": "Frazer Town" },
+        { "url": "https://www.swiggy.com/menu/533773", "city": "Bengaluru", "outlet": "Lavelle Road" }
+      ]
+    },
+    {
+      "id": "blue-tokai",
+      "name": "Blue Tokai Coffee Roasters",
+      "aliases": ["Blue Tokai"],
+      "segment": "Coffee, café",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "No item-level nutrition found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Gurgaon/Dlf-Cyber-City/Restaurant/Blue-Tokai-Coffee-Roasters/store/677ca5/menu", "city": "Gurugram", "outlet": "DLF Cyber City" },
+        { "url": "https://magicpin.in/Mumbai/Pali-Hill/Restaurant/Blue-Tokai-Coffee-Roasters/store/16421b5/menu", "city": "Mumbai", "outlet": "Pali Hill" },
+        { "url": "https://www.swiggy.com/menu/1320300", "city": "Gurugram", "outlet": "Sector 47" },
+        { "url": "https://www.swiggy.com/menu/1310437", "city": "New Delhi", "outlet": "Janpath" }
+      ]
+    },
+    {
+      "id": "chaayos",
+      "name": "Chaayos",
+      "aliases": ["Chaayos Chai+Snacks=Relax"],
+      "segment": "Tea, café",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "Packaged tea products have nutrition; café menu does not.",
+      "seeds": [
+        { "url": "https://magicpin.in/Gurgaon/Ambience-Mall/Restaurant/Chaayos-Chai+snacks=relax/store/626b12/menu", "city": "Gurugram", "outlet": "Ambience Mall" },
+        { "url": "https://magicpin.in/Mumbai/Mulund/Restaurant/Chaayos-Chai+snacks=relax/store/a93ac/menu", "city": "Mumbai", "outlet": "Mulund" }
+      ]
+    },
+    {
+      "id": "chai-kings",
+      "name": "Chai Kings",
+      "aliases": ["ChaiKings"],
+      "segment": "Tea, café",
+      "homeCity": "Chennai",
+      "firstParty": "none",
+      "notes": "No nutrition page found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Chennai/Anna-Nagar-East/Restaurant/Chai-Kings/store/895b9/menu", "city": "Chennai", "outlet": "Anna Nagar East" },
+        { "url": "https://magicpin.in/Hyderabad/Ameerpet/Restaurant/Chai-Kings/store/56a903/menu", "city": "Hyderabad", "outlet": "Ameerpet" }
+      ]
+    },
+    {
+      "id": "vaango",
+      "name": "Vaango",
+      "aliases": ["Vaango!"],
+      "segment": "South Indian, QSR",
+      "homeCity": "New Delhi",
+      "firstParty": "none",
+      "notes": "No nutrition page found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Ludhiana/Wave-Mall/Restaurant/Vaango/store/222c4a/menu", "city": "Ludhiana", "outlet": "Wave Mall" },
+        { "url": "https://magicpin.in/Noida/Logix-City-Centre/Restaurant/Vaango/store/31281", "city": "Noida", "outlet": "Logix City Centre" },
+        { "url": "https://www.swiggy.com/menu/567369", "city": "New Delhi", "outlet": "Laxmi Nagar" }
+      ]
+    },
+    {
+      "id": "dosa-plaza",
+      "name": "Dosa Plaza",
+      "aliases": ["Dosa Plaza India"],
+      "segment": "South Indian, QSR",
+      "homeCity": "Navi Mumbai",
+      "firstParty": "none",
+      "notes": "No nutrition page found.",
+      "seeds": [
+        { "url": "https://magicpin.in/Navi-Mumbai/Sector-4/Restaurant/Dosa-Plaza/store/24570/menu", "city": "Navi Mumbai", "outlet": "Sanpada" },
+        { "url": "https://magicpin.in/Navi-Mumbai/Nerul/Restaurant/Dosa-Plaza/store/28495", "city": "Navi Mumbai", "outlet": "Nerul" }
+      ]
+    },
+    {
+      "id": "kailash-parbat",
+      "name": "Kailash Parbat",
+      "aliases": ["Kailash Parbat Group"],
+      "segment": "Sindhi, chaat, casual dining",
+      "homeCity": "Mumbai",
+      "firstParty": "none",
+      "notes": "Calories appear on some international delivery menus, not India.",
+      "seeds": [
+        { "url": "https://magicpin.in/Mumbai/Colaba/Restaurant/Kailash-Parbat/store/237ab/menu", "city": "Mumbai", "outlet": "Colaba" },
+        { "url": "https://magicpin.in/Bangalore/Jayanagar-3rd-Block/Restaurant/Kailash-Parbat/store/2ab101/menu", "city": "Bengaluru", "outlet": "Jayanagar" }
+      ]
+    }
+  ]
+}

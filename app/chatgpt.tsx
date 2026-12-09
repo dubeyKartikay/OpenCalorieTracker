@@ -65,7 +65,7 @@ export default function ChatGPT() {
         }
       })}
       onSaveApiKey={key => void action.run(async () => {
-        if (!status.value?.consentAccepted) throw new Error('Allow meal text and photos to be sent to OpenAI before saving a key.');
+        if (!status.value?.consentAccepted) throw new Error('Allow AI meal analysis before saving a key.');
         await controller.saveApiKey(key); setOAuthNote(null);
       })}
       maskedKey={status.value.maskedKey} models={status.value.models} selectedModel={status.value.model}
@@ -82,7 +82,7 @@ export default function ChatGPT() {
       <Button label="Cancel sign-in" quiet onPress={() => controller.cancelChatGPTOAuth()} />
     )}
     {status.value && status.value.mode !== 'disconnected' && !status.value.consentAccepted &&
-      <Button label="Allow meal text and photos to be sent to OpenAI" disabled={action.busy}
+      <Button label="Allow OpenAI to analyze meals and matching foods" disabled={action.busy}
         onPress={() => void action.run(() => controller.setAIConsent(true))} />}
 
   </Page>;

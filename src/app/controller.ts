@@ -1,16 +1,17 @@
 import { z } from 'zod';
-import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, exportBundleV1Schema, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, resolveQuantityToBasis, scaleNutrients, sumNutrients } from '../domain';
-import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
-import { parseCalorieQuery, UserLibraryAdapter, validatePackDatabase } from '../catalog';
+import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, suggestMealName, sumNutrients } from '../domain';
+import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
+import { parseCalorieQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
 import type { FoodSourceRegistry, SearchOptions } from '../catalog';
-import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundleV1, foodKey, restoreBundleV1 } from '../storage';
-import type { PacksRepo, SavedMeal, SqlDatabase } from '../storage';
+import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundle, foodKey, restoreBundle } from '../storage';
+import type { SqlDatabase } from '../storage';
 import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
 import { BarcodeResolver, parseNutritionLabelText } from '../barcode';
 import type { BarcodeResolution } from '../barcode';
-import { AIError, AI_MODEL_OPTIONS, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, OPENAI_DYNAMIC_CLIENT_ID, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
-import type { AIAuthMode, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
+import { AIError, AI_MODEL_OPTIONS, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
+import type { AIAuthMode, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
+import { DEFAULT_BUNDLED_PACKS, DEPRECATED_STARTER_PACK_ID } from './bundledPacks';
 import { createMemoryCredentialStore, maskSecretKey } from './credentials';
 import type { CredentialStore, OAuthSession } from './credentials';
 
@@ -88,6 +89,7 @@ export interface ControllerDependencies {
   credentials?: CredentialStore;
   aiProviderFactory?: ((token: string, mode: 'chatgpt_oauth' | 'api_key') => AIProvider) | undefined;
   loopbackAuth?: LoopbackAuthPort | null;
+  waitForOAuthForeground?: (signal: AbortSignal) => Promise<void>;
   pkceCrypto?: PkceCryptoProvider | null;
   aiFetch?: typeof globalThis.fetch | undefined;
   water?: WaterRepo;
@@ -95,6 +97,7 @@ export interface ControllerDependencies {
   photoDrafts?: PhotoDraftRepo;
   healthPort?: HealthPlatformPort;
   resolveBundledPack?: ((packId: string) => Promise<{ db: SqlDatabase; filePath: string } | null>) | undefined;
+  onDeletePackFile?: ((filePath: string, replacedByPath?: string) => Promise<void>) | undefined;
 }
 export interface UndoAction {
   label: string;
@@ -117,10 +120,12 @@ const preferencesSchema = z.strictObject({
   leadMetric: z.enum(['calories', 'protein', 'fiber', 'water']).default('calories'),
   healthNutritionWriteEnabled: z.boolean().default(false),
   healthWeightReadEnabled: z.boolean().default(false),
+  packCatalogUrl: z.string().trim().min(1).nullable().default(null),
+  dismissedBundledPackIds: z.array(z.string().trim().min(1)).default([]),
 });
 export type AppPreferences = z.infer<typeof preferencesSchema>;
 export type BatchServingAmount = { mode: 'grams'; grams: number } | { mode: 'fraction'; fraction: number };
-export type TodaySuggestion = { kind: 'saved_meal'; id: string; name: string; savedMeal: SavedMeal }
+export type TodaySuggestion = { kind: 'saved_meal'; id: string; name: string; savedMeal: MealTemplate }
   | { kind: 'food'; id: string; name: string; food: FoodRecord };
 
 /** Starter Mifflin–St Jeor preview shared by Onboarding and Settings.
@@ -163,10 +168,12 @@ export class AppController {
   private readonly photoDrafts: PhotoDraftRepo;
   private readonly healthPort: HealthPlatformPort;
   private readonly healthEngine: HealthSyncEngine;
-  private activeDraft: { proposal: MealDraftProposal; meal: string; date: string } | null = null;
+  private activeDraft: { proposal: MealDraftProposal; meal: string; date: string; sourcePhotoDraftId?: string } | null = null;
   private draftGeneration = 0;
   private credentialGeneration = 0;
+  private manualCredentialGeneration = 0;
   private pendingCredentialMutations = 0;
+  private packOpChains = new Map<string, Promise<unknown>>();
   private aiConsentGeneration = 0;
   private credentialAbortController = new AbortController();
   private aiRequestAbortController = new AbortController();
@@ -185,8 +192,9 @@ export class AppController {
     this.aiRequestAbortController.abort();
     this.aiRequestAbortController = new AbortController();
   }
-  private invalidateCredentials() {
+  private invalidateCredentials(options?: { userInitiated?: boolean }) {
     this.credentialGeneration++;
+    if (options?.userInitiated !== false) this.manualCredentialGeneration++;
     this.modelFetchAttempt++;
     this.credentialAbortController.abort();
     this.credentialAbortController = new AbortController();
@@ -195,6 +203,15 @@ export class AppController {
     this.availableModelsCache = null;
     this.modelsCatalogState = null;
     this.fetchingModels = null;
+  }
+  private withPackLock<T>(packId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.packOpChains.get(packId) ?? Promise.resolve();
+    const next = previous.then(run);
+    const tracked = next.then(() => undefined, () => undefined).finally(() => {
+      if (this.packOpChains.get(packId) === tracked) this.packOpChains.delete(packId);
+    });
+    this.packOpChains.set(packId, tracked);
+    return next;
   }
   private invalidateAIConsent() {
     this.aiConsentGeneration++;
@@ -246,25 +263,29 @@ export class AppController {
   async undo() {
     const action = this.undoAction;
     if (!action) return;
-    this.clearUndoTimer();
+    // Claim the Undo action before awaiting so concurrent calls cannot execute it twice.
+    this.setUndoAction(null);
+    this.refresh();
     try {
       await action.run();
-      if (this.undoAction === action) this.setUndoAction(null);
       this.refresh();
     } catch (error) {
-      if (this.undoAction === action) this.setUndoAction(action);
+      if (this.undoAction === null) {
+        this.setUndoAction(action);
+        this.refresh();
+      }
       throw error;
     }
   }
   async search(query: string, options: SearchOptions = {}) {
-    if (options.energyUnit === undefined && !options.exactSavedMeals && parseCalorieQuery(query) !== null) {
+    if (options.energyUnit === undefined && !options.exactMeals && parseCalorieQuery(query) !== null) {
       const { energyUnit } = await this.getPreferences();
       return this.deps.catalog.search(query, { ...options, energyUnit });
     }
     return this.deps.catalog.search(query, options);
   }
   async preview(food: FoodRecord, quantity: Quantity) {
-    if (!food.source_pack_id && /^(recipe:|meal:)/.test(food.id)) {
+    if (!food.source_pack_id && /^meal:/.test(food.id)) {
       return this.deps.catalog.userLibrary.getNutritionForQuantity(food.id, quantity, food.units);
     }
     return sumNutrients([calculateNutrition(food, quantity)]);
@@ -288,8 +309,13 @@ export class AppController {
     const result = await new DiaryRepo(tx).confirmEntryWithStatus(candidate);
     if (savedMealId && result.changed) {
       const library = new LibraryRepo(tx);
-      const saved = await library.getSavedMeal(savedMealId);
-      if (saved) await library.upsertSavedMeal({ ...saved, use_count: saved.use_count + 1, last_used_at: result.entry.occurred_at });
+      const saved = await library.getMealTemplate(savedMealId);
+      if (saved) await library.upsertMealTemplate({
+        ...saved,
+        use_count: saved.use_count + 1,
+        last_used_at: saved.last_used_at && Date.parse(saved.last_used_at) > Date.parse(result.entry.occurred_at)
+          ? saved.last_used_at : result.entry.occurred_at,
+      });
     }
     return result;
   }
@@ -334,7 +360,7 @@ export class AppController {
     return entry;
   }
   async confirm(input: { food: FoodRecord; quantity: Quantity; meal: string; date?: string; idempotencyKey: string }) {
-    const isComposite = !input.food.source_pack_id && /^(recipe:|meal:)/.test(input.food.id);
+    const isComposite = !input.food.source_pack_id && /^meal:/.test(input.food.id);
     let resolvedFood = input.food;
     let preview: NutrientAggregate | null;
     if (isComposite) {
@@ -389,7 +415,7 @@ export class AppController {
       targets.push({ meal, idempotencyKey: key });
     }
     if (targets.length === 0) throw new Error('Select at least one meal');
-    const isComposite = !input.food.source_pack_id && /^(recipe:|meal:)/.test(input.food.id);
+    const isComposite = !input.food.source_pack_id && /^meal:/.test(input.food.id);
     let resolvedFood = input.food;
     let preview: NutrientAggregate | null;
     if (isComposite) {
@@ -472,6 +498,29 @@ export class AppController {
     if (log) this.setUndoAction({ label: 'Water entry removed', kind: 'water', run: async () => { await this.water.addWaterLog(log); } });
     this.refresh(); return log;
   }
+  async clearWaterLogs(date = localDate()): Promise<WaterLog[]> {
+    isoDateSchema.parse(date);
+    const removed = await this.deps.userDb.withTransactionAsync(async tx => {
+      const repo = new WaterRepo(tx);
+      const logs = await repo.listWaterLogs(date);
+      for (const log of logs) await repo.deleteWaterLog(log.id);
+      return logs;
+    });
+    if (removed.length) {
+      this.setUndoAction({
+        label: removed.length === 1 ? 'Water entry removed' : `Cleared ${removed.length} water entries`,
+        kind: 'water',
+        run: async () => {
+          await this.deps.userDb.withTransactionAsync(async tx => {
+            const repo = new WaterRepo(tx);
+            for (const log of removed) await repo.addWaterLog(log);
+          });
+        },
+      });
+    }
+    this.refresh();
+    return removed;
+  }
   async getDailyWater(date = localDate()): Promise<{ totalMl: number; logs: WaterLog[] }> {
     const logs = await this.water.listWaterLogs(date);
     return { totalMl: logs.reduce((total, log) => total + log.amount_ml, 0), logs };
@@ -523,33 +572,42 @@ export class AppController {
     this.refresh(); return preferences;
   }
   estimateTargetPreview(input: TargetInputs) { return estimateTargetPreview(input); }
-  listSavedMeals() { return this.deps.library.listSavedMeals(); }
-  async saveSavedMeal(input: { id?: string; name: string; items: RecipeIngredient[]; pinned?: boolean }) {
+  listMealTemplates() { return this.deps.library.listMealTemplates(); }
+  getMealTemplate(id: string) { return this.deps.library.getMealTemplate(id); }
+  async saveMealTemplate(input: {
+    id?: string; name: string; ingredients: RecipeIngredient[]; cooked_weight_g?: number | null;
+    servings_count?: number | null; notes?: string | null; pinned?: boolean;
+  }) {
+    const ingredients = input.ingredients.map(({ food, quantity }) => ({ food, quantity }));
+    calculateRecipeTotal(ingredients);
     const meal = await this.deps.userDb.withTransactionAsync(async tx => {
       const library = new LibraryRepo(tx);
-      const old = input.id ? await library.getSavedMeal(input.id) : null;
-      // V1 ingredients persist the frozen food basis and portion; derived draft nutrition is recalculated on reuse.
-      const items = input.items.map(({ food, quantity }) => ({ food, quantity }));
-      return library.upsertSavedMeal({ id: input.id ?? generateId(), name: input.name, items,
-        pinned: input.pinned ?? old?.pinned ?? false, use_count: old?.use_count ?? 0, last_used_at: old?.last_used_at ?? null });
+      const previous = input.id ? await library.getMealTemplate(input.id) : null;
+      if (input.id && !previous) throw new Error('Saved meal not found');
+      return library.upsertMealTemplate({
+        id: input.id ?? generateId(), name: input.name, ingredients, version: (previous?.version ?? 0) + 1,
+        cooked_weight_g: input.cooked_weight_g ?? null, servings_count: input.servings_count ?? null, notes: input.notes?.trim() || null,
+        pinned: input.pinned ?? previous?.pinned ?? false,
+        use_count: previous?.use_count ?? 0, last_used_at: previous?.last_used_at ?? null,
+      });
     });
     this.refresh(); return meal;
   }
-  async toggleSavedMealPinned(id: string, pinned: boolean) {
+  async setMealTemplatePinned(id: string, pinned: boolean) {
     const meal = await this.deps.userDb.withTransactionAsync(async tx => {
-      const library = new LibraryRepo(tx); const old = await library.getSavedMeal(id);
+      const library = new LibraryRepo(tx); const old = await library.getMealTemplate(id);
       if (!old) throw new Error('Saved meal not found');
-      return library.upsertSavedMeal({ ...old, pinned });
+      return library.upsertMealTemplate({ ...old, pinned });
     });
     this.refresh(); return meal;
   }
-  async deleteSavedMeal(id: string) {
-    await this.deps.library.deleteSavedMeal(id);
+  async deleteMealTemplate(id: string) {
+    await this.deps.library.deleteMealTemplate(id);
     this.refresh();
   }
   async toggleFoodPin(food: FoodRecord, pinned: boolean) {
     if (!food.source_pack_id && food.id.startsWith('meal:')) {
-      await this.toggleSavedMealPinned(food.id.slice(5), pinned);
+      await this.setMealTemplatePinned(food.id.slice(5), pinned);
       return;
     }
     const key = foodKey(food);
@@ -570,14 +628,14 @@ export class AppController {
     });
     this.refresh();
   }
-  logSavedMeal(savedMealId: string, meal: string, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
-  logSavedMeal(savedMealId: string, meal: string, date: string | undefined, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
-  async logSavedMeal(savedMealId: string, meal: string, dateOrKey: string | undefined, key?: string) {
+  logMealTemplate(savedMealId: string, meal: string, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
+  logMealTemplate(savedMealId: string, meal: string, date: string | undefined, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
+  async logMealTemplate(savedMealId: string, meal: string, dateOrKey: string | undefined, key?: string) {
     const date = key === undefined ? undefined : dateOrKey;
     const idempotencyKey = key ?? dateOrKey;
     if (idempotencyKey === undefined) throw new Error('An idempotency key is required');
     const entry = await this.deps.userDb.withTransactionAsync(async tx => {
-      const library = new LibraryRepo(tx); const saved = await library.getSavedMeal(savedMealId);
+      const library = new LibraryRepo(tx); const saved = await library.getMealTemplate(savedMealId);
       if (!saved) throw new Error('Saved meal not found');
       const adapter = new UserLibraryAdapter(tx); const id = `meal:${savedMealId}`;
       const quantity = { amount: 1, unit: 'serving' };
@@ -591,7 +649,7 @@ export class AppController {
   async getTodaySuggestions(limit = 3): Promise<TodaySuggestion[]> {
     if (!Number.isInteger(limit) || limit < 0) throw new Error('Suggestion limit must be a nonnegative integer');
     if (limit === 0) return [];
-    const meals = await this.listSavedMeals();
+    const meals = await this.listMealTemplates();
     if (meals.length) return meals.slice(0, limit).map(savedMeal => ({ kind: 'saved_meal', id: savedMeal.id, name: savedMeal.name, savedMeal }));
     const custom = await this.deps.library.listCustomFoods();
     const foods: FoodRecord[] = [];
@@ -617,44 +675,28 @@ export class AppController {
   async deletePersonalUnit(food: FoodRecord, label: string) {
     await this.deps.library.deleteUserFoodUnit(foodKey(food), label); this.refresh();
   }
-  listRecipes() { return this.deps.library.listRecipes(); }
-  getRecipe(id: string) { return this.deps.library.getRecipe(id); }
-  async saveRecipe(input: { id?: string; name: string; ingredients: RecipeIngredient[]; cooked_weight_g: number | null; servings_count: number | null; notes?: string | null }) {
-    const recipe = await this.deps.library.upsertRecipe({ ...input, id: input.id ?? generateId(), version: 1, notes: input.notes ?? null });
-    this.refresh(); return recipe;
-  }
-  async renameRecipe(id: string, name: string) {
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error('Enter a recipe name before saving.');
-    const previous = await this.deps.library.getRecipe(id);
-    if (!previous) throw new Error('Recipe not found');
-    if (previous.name === trimmed) return previous;
-    const updated = await this.deps.library.upsertRecipe({ ...previous, name: trimmed });
-    this.setUndoAction({
-      label: 'Edited Name',
-      kind: 'update',
-      run: async () => {
-        const current = await this.deps.library.getRecipe(id);
-        if (current) await this.deps.library.upsertRecipe({ ...current, name: previous.name });
-      },
-    });
-    this.refresh();
-    return updated;
-  }
-  async renameSavedMeal(id: string, name: string) {
+  async renameMealTemplate(id: string, name: string) {
     const trimmed = name.trim();
     if (!trimmed) throw new Error('Enter a meal name before saving.');
-    const previous = await this.deps.library.getSavedMeal(id);
-    if (!previous) throw new Error('Saved meal not found');
+    const { previous, updated } = await this.deps.userDb.withTransactionAsync(async tx => {
+      const library = new LibraryRepo(tx);
+      const previous = await library.getMealTemplate(id);
+      if (!previous) throw new Error('Saved meal not found');
+      const updated = previous.name === trimmed ? previous
+        : await library.upsertMealTemplate({ ...previous, name: trimmed, version: previous.version + 1 });
+      return { previous, updated };
+    });
     if (previous.name === trimmed) return previous;
-    const updated = await this.deps.library.upsertSavedMeal({ ...previous, name: trimmed });
     this.setUndoAction({
       label: 'Edited Name',
       kind: 'update',
-      run: async () => {
-        const current = await this.deps.library.getSavedMeal(id);
-        if (current) await this.deps.library.upsertSavedMeal({ ...current, name: previous.name });
-      },
+      run: () => this.deps.userDb.withTransactionAsync(async tx => {
+        const library = new LibraryRepo(tx);
+        const current = await library.getMealTemplate(id);
+        if (current?.name === updated.name) {
+          await library.upsertMealTemplate({ ...current, name: previous.name, version: current.version + 1 });
+        }
+      }),
     });
     this.refresh();
     return updated;
@@ -664,8 +706,8 @@ export class AppController {
   getBatch(batchId: string) { return this.deps.library.getRecipeBatch(batchId); }
   async cookBatch(input: { recipeId: string; ingredients?: RecipeIngredient[]; cooked_weight_g: number | null; servings_count: number | null; notes?: string | null }) {
     const batch = await this.deps.userDb.withTransactionAsync(async tx => {
-      const library = new LibraryRepo(tx); const recipe = await library.getRecipe(input.recipeId);
-      if (!recipe) throw new Error('Recipe not found');
+      const library = new LibraryRepo(tx); const recipe = await library.getMealTemplate(input.recipeId);
+      if (!recipe) throw new Error('Saved meal not found');
       return library.upsertRecipeBatch({ id: generateId(), recipe_id: recipe.id, recipe_version: recipe.version,
         created_at: new Date().toISOString(), ingredients: input.ingredients ?? recipe.ingredients,
         cooked_weight_g: input.cooked_weight_g, servings_count: input.servings_count, notes: input.notes === undefined ? recipe.notes : input.notes });
@@ -680,7 +722,8 @@ export class AppController {
       nutrients: total.nutrients, provenance_kind: 'recipe_batch', source_id: input.batch.id, source_version: String(input.batch.recipe_version) });
     const quantity = input.amount.mode === 'grams' ? { amount: input.amount.grams, unit: 'g' } : { amount: input.amount.fraction, unit: 'serving' };
     const entry = this.snapshot({ ...input, food, quantity }, this.previewBatchServing(input.batch, input.amount));
-    return this.added(await this.deps.diary.confirmEntryWithStatus(entry));
+    const confirmed = await this.deps.userDb.withTransactionAsync(tx => this.confirmEntryInTx(tx, entry, input.batch.recipe_id));
+    return this.added(confirmed);
   }
   async deleteEntry(id: string) {
     const snapshot = await this.deps.diary.deleteEntry(id);
@@ -1015,7 +1058,7 @@ export class AppController {
               if (this.credentialGeneration !== refreshGen) return;
               const current = await this.readOAuthSession();
               if (current?.refreshToken && current.refreshToken !== attemptedRefreshToken) return;
-              this.invalidateCredentials();
+              this.invalidateCredentials({ userInitiated: false });
               await this.credentials.clearOAuthToken();
               this.refresh();
             });
@@ -1273,12 +1316,16 @@ export class AppController {
   }
   async connectChatGPTOAuth(): Promise<{ ok: boolean; message: string }> {
     if (!this.deps.loopbackAuth) return { ok: false, message: 'Sign in with ChatGPT requires a native mobile dev build with the 127.0.0.1 loopback listener. You can connect an OpenAI API key right now, or keep tracking manually.' };
+    // Cancel any prior in-flight loopback attempt so its listener socket closes immediately.
+    this.activeOAuthCancel?.();
     const attemptId = ++this.oauthConnectAttempt;
-    const startGen = this.credentialGeneration;
+    const startManualGen = this.manualCredentialGeneration;
     let session: Awaited<ReturnType<LoopbackAuthPort['listen']>> | undefined;
     let cancelledByUser = false;
     let callbackReceived = false;
-    const timeout = new AbortController(); const timer = setTimeout(() => timeout.abort(), 120_000);
+    let failureMessage = 'Could not start ChatGPT sign-in.';
+    const timeout = new AbortController();
+    let timer = setTimeout(() => timeout.abort(), OAUTH_CALLBACK_TIMEOUT_MS);
     const cancelAttempt = () => {
       cancelledByUser = true;
       timeout.abort();
@@ -1319,14 +1366,17 @@ export class AppController {
         extAgentHostId,
         agentNameHint: requestedClientId === OPENAI_DYNAMIC_CLIENT_ID ? DEFAULT_AGENT_NAME_HINT : undefined,
       });
+      failureMessage = 'Could not receive the ChatGPT sign-in response from the browser.';
       let dismissBrowser: (() => void) | undefined;
       let browserOutcome: Promise<never> | null = null;
+      let callbackAccepted = false;
       try {
         const webBrowser = await import('expo-web-browser');
         // Launch in-app Custom Tabs / Safari without awaiting Android's immediate 'opened' result;
-        // fail fast on iOS user cancel/dismiss or launch failure instead of waiting for the 2-minute timeout.
+        // Fail fast on iOS user cancellation while ignoring programmatic dismissal after callback receipt.
         browserOutcome = webBrowser.openBrowserAsync(authUrl).then(
           result => {
+            if (callbackAccepted) return new Promise<never>(() => {});
             if (result?.type === 'cancel' || result?.type === 'dismiss') {
               cancelledByUser = true;
               throw new Error('ChatGPT sign-in was cancelled.');
@@ -1351,20 +1401,44 @@ export class AppController {
         const abort = () => reject(new AIError('timeout'));
         if (timeout.signal.aborted) abort(); else timeout.signal.addEventListener('abort', abort, { once: true });
       });
+      const acceptedCallback = callback.then(res => {
+        callbackAccepted = true;
+        callbackReceived = true;
+        return res;
+      });
       const response = await Promise.race([
-        callback,
+        acceptedCallback,
         timeoutPromise,
         ...(browserOutcome ? [browserOutcome] : []),
       ]).finally(() => { dismissBrowser?.(); });
       callbackReceived = true;
+      if (timeout.signal.aborted) throw new AIError('timeout');
+      clearTimeout(timer);
+      timer = setTimeout(() => timeout.abort(), OAUTH_TOKEN_TIMEOUT_MS);
+      failureMessage = 'The browser returned to the app, but the ChatGPT sign-in code could not be exchanged.';
       const issuedClientId = response.clientId?.trim();
       if (requestedClientId !== OPENAI_DYNAMIC_CLIENT_ID && issuedClientId && issuedClientId !== requestedClientId) {
-        throw new AIError('auth_expired');
+        return { ok: false, message: 'OpenAI returned a different client ID than the one used to start sign-in.' };
       }
       const effectiveClientId = issuedClientId || requestedClientId;
       if (effectiveClientId === OPENAI_DYNAMIC_CLIENT_ID) {
-        throw new AIError('auth_expired');
+        return { ok: false, message: 'OpenAI returned from sign-in without issuing a client ID. Registration is incomplete.' };
       }
+      if (requestedClientId === OPENAI_DYNAMIC_CLIENT_ID) {
+        const retained = await this.withCredentialLock(async () => {
+          if (timeout.signal.aborted || this.oauthConnectAttempt !== attemptId || this.manualCredentialGeneration !== startManualGen) return false;
+          // The issued client ID can be reused even if the one-time code exchange fails.
+          await this.credentials.setOAuthRegistration?.({ clientId: effectiveClientId });
+          return true;
+        });
+        if (!retained) {
+          if (cancelledByUser || timeout.signal.aborted) throw new AIError('timeout');
+          return { ok: false, message: 'AI settings changed during sign-in. Try connecting again if needed.' };
+        }
+      }
+      // The native listener can receive the callback before Chrome has handed the foreground back.
+      await this.deps.waitForOAuthForeground?.(timeout.signal);
+      if (timeout.signal.aborted) throw new AIError('timeout');
       const tokens = await exchangeAuthorizationCode({
         clientId: effectiveClientId,
         port: session.port,
@@ -1381,6 +1455,7 @@ export class AppController {
           message: 'Your ChatGPT plan did not grant direct token access for this app. Check your ChatGPT plan settings or connect an OpenAI API key.',
         };
       }
+      failureMessage = 'OpenAI returned a sign-in token, but the app could not verify it.';
       if (!tokens.id_token) {
         throw new AIError('auth_expired');
       }
@@ -1402,8 +1477,9 @@ export class AppController {
           message: 'Signed in to a different ChatGPT account than the active session. Disconnect first to switch accounts.',
         };
       }
+      failureMessage = 'The device could not save the ChatGPT sign-in session.';
       const committed = await this.withCredentialLock(async () => {
-        if (cancelledByUser || timeout.signal.aborted || this.oauthConnectAttempt !== attemptId || this.credentialGeneration !== startGen) {
+        if (cancelledByUser || timeout.signal.aborted || this.oauthConnectAttempt !== attemptId || this.manualCredentialGeneration !== startManualGen) {
           return false;
         }
         this.pendingCredentialMutations++;
@@ -1435,13 +1511,41 @@ export class AppController {
       return { ok: true, message: 'Connected with ChatGPT.' };
     } catch (error) {
       if (cancelledByUser) return { ok: false, message: 'ChatGPT sign-in was cancelled.' };
-      return { ok: false, message: error instanceof AIError ? error.message : 'ChatGPT sign-in could not finish. Try again or connect an OpenAI API key.' };
+      if (timeout.signal.aborted || (error instanceof AIError && error.code === 'timeout')) {
+        return { ok: false, message: callbackReceived
+          ? 'ChatGPT sign-in returned to the app, but completing the connection timed out.'
+          : 'ChatGPT sign-in timed out while waiting for the browser.' };
+      }
+      if (error instanceof AIError && error.code === 'quota_exhausted') {
+        return { ok: false, message: 'OpenAI is limiting sign-in requests. Try again later.' };
+      }
+      if (error instanceof OAuthTokenError) {
+        if (error.transport) {
+          const messages = {
+            dns: 'The device could not resolve OpenAI’s token server address.',
+            tls: 'The device could not establish a secure connection to OpenAI’s token server.',
+            timeout: 'The request to OpenAI’s token server timed out.',
+            connection: 'The connection to OpenAI’s token server closed before it returned a response.',
+            request: 'The app could not complete the token request. No HTTP response was received.',
+          };
+          return { ok: false, message: messages[error.transport] };
+        }
+        const detail = error.rejection
+          ? `OpenAI rejected the token request (${error.rejection}).`
+          : error.code === 'malformed_output'
+            ? 'OpenAI returned an unreadable or incomplete token response.'
+            : error.status === undefined
+              ? 'The app could not reach the OpenAI token endpoint.'
+              : `OpenAI rejected the token request (HTTP ${error.status}).`;
+        return { ok: false, message: detail };
+      }
+      return { ok: false, message: failureMessage };
     }
     finally {
       clearTimeout(timer);
       if (this.activeOAuthCancel === cancelAttempt) this.activeOAuthCancel = null;
       if (this.activeOAuthCallbackCancel === cancelIfAwaitingCallback) this.activeOAuthCallbackCancel = null;
-      await session?.close();
+      await session?.close().catch(() => {});
     }
   }
   async disconnectAI(): Promise<{ revokedRemote: boolean }> {
@@ -1534,14 +1638,21 @@ export class AppController {
       });
     return { provider, model: preferences.aiModel, knownModels };
   }
-  async captureMealWithAI(input: { text: string; imageDataUrl?: string; meal: string; date?: string; signal?: AbortSignal }): Promise<MealDraftProposal> {
+  async captureMealWithAI(input: { text: string; imageDataUrl?: string; meal: string; date?: string; sourcePhotoDraftId?: string; signal?: AbortSignal; onStage?: (stage: MealCaptureStage) => void }): Promise<MealDraftProposal> {
     const generation = ++this.draftGeneration;
     try {
       const date = isoDateSchema.parse(input.date ?? localDate());
       const connection = await this.connectedProvider(input.signal);
       const proposal = await captureMealDraft({ ...input, ...connection, catalog: this.deps.catalog });
       if (generation !== this.draftGeneration || input.signal?.aborted) throw new AIError('timeout');
-      this.activeDraft = { proposal, meal: input.meal, date }; this.refresh(); return proposal;
+      this.activeDraft = {
+        proposal,
+        meal: input.meal,
+        date,
+        ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
+      };
+      this.refresh();
+      return proposal;
     } catch (error) { throw error instanceof AIError ? error : new AIError(input.signal?.aborted ? 'timeout' : 'malformed_output'); }
   }
   getActiveDraft() { return this.activeDraft; }
@@ -1571,12 +1682,12 @@ export class AppController {
     this.activeDraft = { ...draft, proposal: { ...draft.proposal, items, manual_quantities: manualQuantities, totals: this.draftTotals(items) } };
     this.draftGeneration++; this.refresh();
   }
-  async saveActiveDraftAsMeal(name: string): Promise<SavedMeal> {
+  async saveActiveDraftAsMeal(name: string): Promise<MealTemplate> {
     if (!name.trim()) throw new Error('Enter a meal name');
     const draft = this.activeDraft;
     if (!draft?.proposal.items.length) throw new Error('No active draft items');
-    const items: RecipeIngredient[] = draft.proposal.items.map(({ food, quantity, nutrients }) => ({ food, quantity, nutrients }));
-    return this.saveSavedMeal({ name: name.trim(), items });
+    const ingredients = draft.proposal.items.map(({ food, quantity }) => ({ food, quantity }));
+    return this.saveMealTemplate({ name: name.trim(), ingredients });
   }
   removeDraftItem(itemId: string): void {
     const draft = this.activeDraft; if (!draft || this.confirmingDraft) return;
@@ -1634,7 +1745,11 @@ export class AppController {
         continue;
       }
       const resolved = resolveQuantityToBasis(food, quantity);
-      const estimate = { ...food, serving_g: food.serving_g ?? (resolved.unit === 'g' && resolved.amount > 0 ? resolved.amount : null) };
+      const estimate = {
+        ...food,
+        serving_g: food.serving_g ?? (resolved.unit === 'g' && resolved.amount > 0 ? resolved.amount : null),
+        serving_ml: food.serving_ml ?? (resolved.unit === 'ml' && resolved.amount > 0 ? resolved.amount : null),
+      };
       const definition = customFoodDefinition(estimate);
       let savedFood = customByDefinition.get(definition);
       if (!savedFood) {
@@ -1647,15 +1762,14 @@ export class AppController {
 
     if (items.length < 2) return { createdCustomFoods, savedMeal: null, previousSavedMeal: null };
 
-    const names = items.map(item => item.food.name);
-    const baseName = names.slice(0, 3).join(' + ') + (names.length > 3 ? ` + ${names.length - 3} more` : '');
-    const name = baseName.slice(0, 80).trim();
+    const name = suggestMealName(items);
     const itemSnapshots = JSON.stringify(items);
-    const previousSavedMeal = (await library.listSavedMeals()).find(meal =>
-      meal.name.toLowerCase() === name.toLowerCase() && JSON.stringify(meal.items) === itemSnapshots,
+    const previousSavedMeal = (await library.listMealTemplates()).find(meal =>
+      meal.name.toLowerCase() === name.toLowerCase() && meal.cooked_weight_g === null
+      && (meal.servings_count ?? 1) === 1 && JSON.stringify(meal.ingredients) === itemSnapshots,
     ) ?? null;
-    const savedMeal = await library.upsertSavedMeal({
-      ...(previousSavedMeal ?? { id: generateId(), name, items, pinned: false }),
+    const savedMeal = await library.upsertMealTemplate({
+      ...(previousSavedMeal ?? { id: generateId(), name, ingredients: items, version: 1, cooked_weight_g: null, servings_count: null, notes: null }),
       use_count: (previousSavedMeal?.use_count ?? 0) + 1,
       last_used_at: new Date().toISOString(),
     });
@@ -1666,7 +1780,6 @@ export class AppController {
     if (this.confirmingDraft) return this.confirmingDraft;
     const draft = this.activeDraft; if (!draft) return Promise.resolve([]);
     const confirmation = this.deps.userDb.withTransactionAsync(async tx => {
-      const diary = new DiaryRepo(tx);
       const library = new LibraryRepo(tx);
       const entries: DiaryEntrySnapshot[] = [];
       const newlyConfirmed: DiaryEntrySnapshot[] = [];
@@ -1674,16 +1787,20 @@ export class AppController {
         const aggregate = this.draftTotals([item]);
         const snapshot = this.snapshot({ food: item.food, quantity: item.quantity, meal: draft.meal, date: draft.date,
           idempotencyKey: `${idempotencyPrefix}:${index}` }, aggregate);
-        const result = await diary.confirmEntryWithStatus({ ...snapshot, provenance_kind: item.provenance_kind,
+        const templateId = !item.food.source_pack_id && item.food.id.startsWith('meal:') ? item.food.id.slice(5) : null;
+        const result = await this.confirmEntryInTx(tx, { ...snapshot, provenance_kind: item.provenance_kind,
           portion_certainty: item.portion_certainty,
-          estimate_range: item.estimate_range ? { min_g: item.estimate_range.min_g, max_g: item.estimate_range.max_g } : null });
+          estimate_range: item.estimate_range ? { min_g: item.estimate_range.min_g, max_g: item.estimate_range.max_g } : null }, templateId);
         entries.push(result.entry);
         if (result.changed) newlyConfirmed.push(result.entry);
       }
 
       const libraryChanges = await this.saveConfirmedDraftToLibrary(library, newlyConfirmed);
-      return { entries, newlyConfirmed, ...libraryChanges };
-    }).then(async ({ entries, newlyConfirmed, createdCustomFoods, savedMeal, previousSavedMeal }) => {
+      const deletedPhotoDraft = draft.sourcePhotoDraftId
+        ? await new PhotoDraftRepo(tx).deleteDraft(draft.sourcePhotoDraftId)
+        : null;
+      return { entries, newlyConfirmed, deletedPhotoDraft, ...libraryChanges };
+    }).then(async ({ entries, newlyConfirmed, deletedPhotoDraft, createdCustomFoods, savedMeal, previousSavedMeal }) => {
       if (this.activeDraft === draft) this.activeDraft = null;
       if (newlyConfirmed.length) {
         const savedToLibrary = createdCustomFoods.length > 0 || savedMeal !== null;
@@ -1697,6 +1814,9 @@ export class AppController {
               const diary = new DiaryRepo(tx);
               const library = new LibraryRepo(tx);
               for (const entry of newlyConfirmed) await diary.deleteEntry(entry.id);
+              if (deletedPhotoDraft) {
+                await new PhotoDraftRepo(tx).saveDraft(deletedPhotoDraft);
+              }
               if (createdCustomFoods.length) {
                 const pins = await tx.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins');
                 const pinnedIds: string[] = pins ? JSON.parse(pins.value_json) : [];
@@ -1709,12 +1829,12 @@ export class AppController {
                 }
               }
               if (savedMeal) {
-                const currentMeal = await library.getSavedMeal(savedMeal.id);
+                const currentMeal = await library.getMealTemplate(savedMeal.id);
                 if (currentMeal && currentMeal.use_count === savedMeal.use_count && currentMeal.last_used_at === savedMeal.last_used_at) {
                   if (!previousSavedMeal && JSON.stringify(currentMeal) === JSON.stringify(savedMeal)) {
-                    await library.deleteSavedMeal(savedMeal.id);
+                    await library.deleteMealTemplate(savedMeal.id);
                   } else {
-                    await library.upsertSavedMeal({
+                    await library.upsertMealTemplate({
                       ...currentMeal,
                       use_count: previousSavedMeal?.use_count ?? 0,
                       last_used_at: previousSavedMeal?.last_used_at ?? null,
@@ -1780,37 +1900,97 @@ export class AppController {
       targetGoal: getActiveGoalForDate(goals, statsEnd),
     };
   }
-  async installPack(handle: SqlDatabase, path: string, priority = 100) {
-    let owned = false;
+  async installPack(handle: SqlDatabase, path: string, priority = 100, options?: { preserveExistingSettings?: boolean }) {
+    let meta: Awaited<ReturnType<typeof validatePackDatabase>>;
     try {
-      const meta = await validatePackDatabase(handle);
-      const count = await handle.getFirstAsync<{ count: number }>('SELECT count(*) AS count FROM foods');
-      await this.deps.catalog.unmountPack(meta.pack_id);
-      await this.deps.catalog.mountPack(meta.pack_id, handle, priority); owned = true;
-      await this.deps.packs.registerPack(meta, path, { priority });
-      this.foodCounts.set(meta.pack_id, count?.count ?? 0); this.refresh(); return meta;
-    } catch (error) { if (!owned) await handle.closeAsync(); throw error; }
+      meta = await validatePackDatabase(handle);
+    } catch (error) {
+      await handle.closeAsync().catch(() => {});
+      throw error;
+    }
+    return this.withPackLock(meta.pack_id, async () => {
+      let swapped = false;
+      try {
+        const count = await handle.getFirstAsync<{ count: number }>('SELECT count(*) AS count FROM foods');
+        const existing = (await this.deps.packs.listInstalledPacks()).find(pack => pack.pack_id === meta.pack_id);
+        const hasExistingFile = Boolean(existing?.file_path);
+        const effectivePriority = options?.preserveExistingSettings && existing ? existing.priority : priority;
+        // Restored backup placeholders have an empty file_path and enabled=false; enable them when re-downloaded.
+        const effectiveEnabled = options?.preserveExistingSettings && existing && hasExistingFile ? existing.enabled : true;
+        if (!Number.isFinite(effectivePriority)) throw new Error('Pack priority must be finite');
+        const adapter = new SqlitePackAdapter(handle, meta, effectivePriority);
+        await this.deps.userDb.withTransactionAsync(async (tx) => {
+          const txPacks = new PacksRepo(tx);
+          await txPacks.registerPack(meta, path, { priority: effectivePriority, enabled: effectiveEnabled });
+          const prefs = await readPreferences(tx);
+          if (prefs.dismissedBundledPackIds.includes(meta.pack_id)) {
+            await writePreferences(tx, {
+              dismissedBundledPackIds: prefs.dismissedBundledPackIds.filter(id => id !== meta.pack_id),
+            });
+          }
+        });
+        await this.deps.catalog.commitPreparedPack(meta.pack_id, adapter, meta, effectiveEnabled);
+        swapped = true;
+        if (existing?.file_path && existing.file_path !== path) {
+          await this.deps.onDeletePackFile?.(existing.file_path, path).catch(() => {});
+        }
+        this.foodCounts.set(meta.pack_id, count?.count ?? 0);
+        this.refresh();
+        return meta;
+      } catch (error) {
+        if (!swapped) await handle.closeAsync().catch(() => {});
+        throw error;
+      }
+    });
+  }
+  async uninstallPack(packId: string): Promise<{ removedFilePath: string | null }> {
+    return this.withPackLock(packId, async () => {
+      const existing = (await this.deps.packs.listInstalledPacks()).find(pack => pack.pack_id === packId);
+      await this.deps.catalog.unmountPack(packId);
+      await this.deps.packs.removePack(packId);
+      this.foodCounts.delete(packId);
+      if (DEFAULT_BUNDLED_PACKS.some(def => def.packId === packId)) {
+        const prefs = await readPreferences(this.deps.userDb);
+        if (!prefs.dismissedBundledPackIds.includes(packId)) {
+          await writePreferences(this.deps.userDb, {
+            dismissedBundledPackIds: [...prefs.dismissedBundledPackIds, packId],
+          });
+        }
+      }
+      if (existing?.file_path) {
+        await this.deps.onDeletePackFile?.(existing.file_path).catch(() => {});
+      }
+      this.refresh();
+      return { removedFilePath: existing?.file_path ?? null };
+    });
   }
   async listPacks() {
     return (await this.deps.packs.listInstalledPacks()).map(pack => ({ ...pack,
       mounted: this.deps.catalog.listMountedPacks().some(item => item.packId === pack.pack_id),
       foodCount: this.foodCounts.get(pack.pack_id) ?? null }));
   }
-  async setPackEnabled(id: string, enabled: boolean) { await this.deps.catalog.setPackEnabled(id, enabled); this.refresh(); }
-  async setPackPriority(id: string, priority: number) { await this.deps.catalog.setPackPriority(id, priority); this.refresh(); }
-  async exportJson() { return JSON.stringify(await exportBundleV1(this.deps.userDb), null, 2); }
+  async setPackEnabled(id: string, enabled: boolean) {
+    return this.withPackLock(id, async () => {
+      await this.deps.catalog.setPackEnabled(id, enabled);
+      this.refresh();
+    });
+  }
+  async setPackPriority(id: string, priority: number) {
+    return this.withPackLock(id, async () => {
+      await this.deps.catalog.setPackPriority(id, priority);
+      this.refresh();
+    });
+  }
+  async exportJson() { return JSON.stringify(await exportBundle(this.deps.userDb), null, 2); }
   async exportDiaryCsv(): Promise<string> { return formatDiaryCsv(await this.deps.diary.listDiaryDays()); }
   async exportWeightCsv(): Promise<string> { return formatWeightTrendsCsv(calculateWeightTrend(await this.deps.goals.listWeighIns())); }
   previewRestore(json: string) {
-    const bundle = exportBundleV1Schema.parse(JSON.parse(json));
-    for (const recipe of bundle.recipes) {
+    const bundle = parseExportBundle(JSON.parse(json));
+    for (const recipe of bundle.meals) {
       for (const ingredient of recipe.ingredients) calculateNutrition(ingredient.food, ingredient.quantity);
     }
     for (const batch of bundle.recipe_batches) {
       for (const ingredient of batch.ingredients) calculateNutrition(ingredient.food, ingredient.quantity);
-    }
-    for (const meal of bundle.saved_meals ?? []) {
-      for (const ingredient of meal.items) calculateNutrition(ingredient.food, ingredient.quantity);
     }
     const { goals, dropped } = deduplicateGoalPeriods(bundle.goal_periods);
     return { bundle, days: bundle.diary_days.length, entries: bundle.diary_days.reduce((sum, day) => sum + day.entries.length, 0),
@@ -1819,7 +1999,14 @@ export class AppController {
   }
   async restoreJson(json: string, mode: 'merge' | 'replace'): Promise<{ packErrors: string[] }> {
     const { bundle } = this.previewRestore(json);
-    await restoreBundleV1(this.deps.userDb, bundle, { mode });
+    const previousFilePaths = mode === 'replace'
+      ? (await this.deps.packs.listInstalledPacks()).map(pack => pack.file_path).filter(Boolean)
+      : [];
+    await restoreBundle(this.deps.userDb, bundle, { mode });
+    // Retire legacy starter pack metadata when running with app bundled-pack policy.
+    if (this.deps.resolveBundledPack) {
+      await this.deps.packs.removePack(DEPRECATED_STARTER_PACK_ID);
+    }
     const packErrors: string[] = [];
     if (mode === 'replace') {
       this.activeDraft = null;
@@ -1827,11 +2014,14 @@ export class AppController {
       this.setUndoAction(null);
       await this.deps.catalog.close();
       this.foodCounts.clear();
+      if (this.deps.onDeletePackFile) {
+        await Promise.all(previousFilePaths.map(filePath => this.deps.onDeletePackFile!(filePath).catch(() => {})));
+      }
       this.refresh();
       if (this.deps.resolveBundledPack) {
         const installed = await this.deps.packs.listInstalledPacks();
-        let usdaMounted = false;
-        const tryRemount = async (packId: string, priority: number) => {
+        const mountedIds = new Set<string>();
+        const tryRemount = async (packId: string, priority: number, enabled = true) => {
           let bundledPack: { db: SqlDatabase; filePath: string } | null = null;
           try {
             bundledPack = await this.deps.resolveBundledPack!(packId);
@@ -1842,6 +2032,7 @@ export class AppController {
           if (!bundledPack) return false;
           try {
             await this.installPack(bundledPack.db, bundledPack.filePath, priority);
+            if (!enabled) await this.setPackEnabled(packId, false);
             return true;
           } catch (error) {
             packErrors.push(`${packId}: ${error instanceof Error ? error.message : 'Could not mount bundled pack'}`);
@@ -1849,12 +2040,18 @@ export class AppController {
           }
         };
         for (const pack of installed) {
+          if (pack.pack_id === DEPRECATED_STARTER_PACK_ID) {
+            await this.deps.packs.removePack(pack.pack_id);
+            continue;
+          }
           if (pack.file_path) continue;
-          const mounted = await tryRemount(pack.pack_id, pack.priority);
-          if (mounted && pack.pack_id === 'usda-fdc-starter') usdaMounted = true;
+          const mounted = await tryRemount(pack.pack_id, pack.priority, pack.enabled);
+          if (mounted) mountedIds.add(pack.pack_id);
         }
-        if (!usdaMounted) {
-          await tryRemount('usda-fdc-starter', 100);
+        for (const def of DEFAULT_BUNDLED_PACKS) {
+          if (!mountedIds.has(def.packId)) {
+            await tryRemount(def.packId, def.priority);
+          }
         }
       }
       return { packErrors };
@@ -1869,17 +2066,16 @@ export class AppController {
     this.setUndoAction(null);
     await this.restoreJson(
       JSON.stringify({
-        schema_version: 1,
+        schema_version: 2,
         exported_at: new Date().toISOString(),
         diary_days: [],
         custom_foods: [],
-        recipes: [],
+        meals: [],
         recipe_batches: [],
         goal_periods: [],
         weigh_ins: [],
         packs: [],
         water_logs: [],
-        saved_meals: [],
         user_food_units: [],
         custom_food_barcodes: [],
         learned_portions: [],

@@ -1,5 +1,6 @@
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { usePreferences } from '../../src/app/AppRuntimeContext';
 import { RailIcon } from '../../src/ui/components/RailIcon';
 import { notifyTabBarPress } from '../../src/ui/components/tabAbandon';
 import { hapticSelection } from '../../src/ui/haptics';
@@ -8,7 +9,11 @@ import { colors, fontFace, fontSize } from '../../src/ui/tokens';
 /** Shared IconRailAppNav (exact Doop tab order: Today · History · Progress · Library). */
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
+  const preferences = usePreferences();
   const bottomInset = Math.max(insets.bottom, 6);
+  if (preferences.value && !preferences.value.onboardingCompleted) {
+    return <Redirect href="/onboarding" />;
+  }
 
   return (
     <Tabs

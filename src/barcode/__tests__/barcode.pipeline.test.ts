@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FoodSourceRegistry } from '../../catalog';
 import { BarcodeError, foodRecordSchema, normalizeBarcode } from '../../domain';
 import { buildFixturePack, food, meta, resources } from '../../storage/__tests__/fixtures';
-import { exportBundleV1 } from '../../storage/exportImport';
+import { exportBundle } from '../../storage/exportImport';
 import { LibraryRepo } from '../../storage/repos/libraryRepo';
 import { PacksRepo } from '../../storage/repos/packsRepo';
 import {
@@ -86,7 +86,7 @@ describe('local-first barcode resolution against real SQLite and compiled custom
     const { user, catalog, directory } = await mounted();
     const offCacheDb = scope.open(join(directory, 'off_cache.sqlite'));
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response({}, { ...core, sugars_100g: 0, iron_100g: 0 }));
-    const before = await exportBundleV1(user, '2026-11-23T00:00:00Z');
+    const before = await exportBundle(user, '2026-11-23T00:00:00Z');
     const userChanges = await user.getFirstAsync<{ count: number }>('SELECT total_changes() AS count');
     let allow = false;
     const resolver = new BarcodeResolver({ catalog, offCacheDb, fetchImpl, getAllowLiveOffLookup: () => allow });
@@ -101,7 +101,7 @@ describe('local-first barcode resolution against real SQLite and compiled custom
     expect(await offCacheDb.getFirstAsync('SELECT raw_code,symbology FROM off_products')).toEqual({ raw_code: unknown.rawCode, symbology: unknown.symbology });
     expect(await user.getFirstAsync("SELECT name FROM sqlite_master WHERE name='off_products'")).toBeNull();
     expect(await user.getFirstAsync('SELECT total_changes() AS count')).toEqual(userChanges);
-    expect(await exportBundleV1(user, '2026-11-23T00:00:00Z')).toEqual(before);
+    expect(await exportBundle(user, '2026-11-23T00:00:00Z')).toEqual(before);
     expect(resolver.telemetry.catalogHitsByTier).toMatchObject({ off_live: 1, off_cache: 1 });
   });
   it('rejects a user.db handle as an OFF cache without creating its schema', async () => {

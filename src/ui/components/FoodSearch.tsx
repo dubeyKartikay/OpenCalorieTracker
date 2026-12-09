@@ -40,6 +40,7 @@ export const labelOf = formatQuantityLabel;
 export const withUnits = appendFallbackUnits;
 export function usualQuantity(food: FoodRecord): Quantity {
   const fallback = defaultQuantity(food);
+  if (kindOf(food) === 'meal') return fallback;
   const factor = resolveQuantityToBasis(food, fallback).factor;
   const named = food.units.find(unit => { try { return Math.abs(resolveQuantityToBasis(food, { amount: 1, unit: unit.label }).factor - factor) < 0.0001; } catch { return false; } });
   return named ? { amount: 1, unit: named.label } : fallback;
@@ -326,8 +327,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
         return { ...portion, kcal: result?.nutrients?.kcal };
       }),
     );
-    const parts = kindOf(food) === 'recipe' ? (await controller.getRecipe(food.id.slice(7)))?.ingredients
-      : kindOf(food) === 'meal' ? (await controller.deps.library.getSavedMeal(food.id.slice(5)))?.items : undefined;
+    const parts = kindOf(food) === 'meal' ? (await controller.getMealTemplate(food.id.slice(5)))?.ingredients : undefined;
     return { portions, parts };
   }, [controller, food, revision, validUnits]), foodKey(food));
   const fallbackPortions = useMemo(() => {
@@ -394,7 +394,6 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     [basePortions, food, selected],
   );
   const partNames = data.value?.parts?.map(part => part.food.name).join(' · ') ?? '';
-  const isRecipe = kindOf(food) === 'recipe';
   const energyText = nutrients ? energy(nutrients.kcal, energyUnit) : null;
   const addButtonLabel = formatAddToMealsLabel(orderedSelectedMeals, energyText);
   const addDisabled = !valid || !entriesReady || orderedSelectedMeals.length === 0 || action.busy || preview.loading || addingUnit || !nutrients;
@@ -403,7 +402,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     <LearnedPortionChips
       variant="calm"
       portions={displayedPortions.map(portion => ({
-        label: labelOf(portion, food),
+        label: labelOf(portion),
         energyLabel: energy(portion.kcal, energyUnit),
         selected: !hasTyped && current.amount === portion.amount && current.unit === portion.unit,
       }))}
@@ -507,19 +506,15 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     </Pressable>
     {partNames ? (
       <View style={styles.footerRow}>
-        {isRecipe ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel={`Open recipe ${food.name}`}
-            onPress={() => router.push({ pathname: '/recipes/[id]', params: { id: food.id.slice(7), meal, ...(date ? { date } : {}) } })}
-            style={({ pressed }) => [styles.partsLink, pressed && { opacity: 0.7 }]}
-          >
-            <Text numberOfLines={1} style={styles.partsText}>{partNames}</Text>
-            <DoopIcon name="chevronRight" size={16} color={colors.muted} />
-          </Pressable>
-        ) : (
-          <Text numberOfLines={1} style={[styles.partsText, styles.partsSaved]}>{partNames}</Text>
-        )}
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`Edit meal ${food.name}`}
+          onPress={() => router.push({ pathname: '/meals/[id]', params: { id: food.id.slice(5), meal, ...(date ? { date } : {}) } })}
+          style={({ pressed }) => [styles.partsLink, pressed && { opacity: 0.7 }]}
+        >
+          <Text numberOfLines={1} style={styles.partsText}>{partNames}</Text>
+          <DoopIcon name="chevronRight" size={16} color={colors.muted} />
+        </Pressable>
       </View>
     ) : null}
     <ErrorMessage message={data.error ?? preview.error ?? action.error} />
@@ -601,7 +596,7 @@ export function FoodRow({
       controller.deps.library.listLearnedPortions(key),
       controller.day(targetDate),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
-      kindOf(candidateFood) === 'meal' ? controller.deps.library.getSavedMeal(candidateFood.id.slice(5)) : Promise.resolve(null),
+      kindOf(candidateFood) === 'meal' ? controller.getMealTemplate(candidateFood.id.slice(5)) : Promise.resolve(null),
     ]);
     const pinIds: string[] = pins ? JSON.parse(pins.value_json) : [];
     return {
@@ -778,7 +773,7 @@ export function FoodRow({
                 <Text numberOfLines={1} style={styles.rowName}>{food.name}</Text>
                 <Text numberOfLines={1} style={styles.meta}>
                   {searchResult && !loggedMeals.length ? `${kindOf(food) === 'meal' ? 'Saved meal' : candidate.sourceLabel} · ` : ''}
-                  {labelOf(display, food)}
+                  {labelOf(display)}
                   {loggedMeals.length ? <> · <Text style={styles.loggedMeal}>In {loggedMeals.join(', ')}</Text></> : null}
                 </Text>
               </View>
@@ -944,7 +939,6 @@ const styles = StyleSheet.create({
   addCtaTextDisabled: { color: colors.muted },
   footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 10 },
   partsLink: { flex: 1, minWidth: 0, minHeight: 44, marginVertical: -10, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  partsSaved: { flex: 1, minWidth: 0 },
   partsText: { ...fontFace('medium'), fontSize: 14, color: colors.muted, flexShrink: 1 },
   onAccent: { color: colors.onAccent },
   accent: { color: colors.accent },

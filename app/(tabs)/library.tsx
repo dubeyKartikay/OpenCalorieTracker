@@ -10,7 +10,7 @@ import { diaryEntrySnapshotSchema, foodRecordSchema, type DiaryEntrySnapshot, ty
 import { foodKey } from '../../src/storage';
 import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
-import { FoodRow, GLOBAL_UNITS, NewCustomFood, PIN_KEY, type LibrarySharedContext } from '../../src/ui/components/FoodSearch';
+import { FoodRow, GLOBAL_UNITS, kindOf, NewCustomFood, PIN_KEY, type LibrarySharedContext } from '../../src/ui/components/FoodSearch';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import { SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
@@ -41,7 +41,7 @@ function SectionLabel({ label, onPress }: { label: string; onPress?: (() => void
 }
 
 export default function Library() {
-  const params = useLocalSearchParams<{ meal?: string; q?: string; date?: string }>();
+  const params = useLocalSearchParams<{ meal?: string; q?: string; date?: string; filter?: 'Meals' }>();
   const { controller } = useAppRuntime();
   const revision = controller.getRevision();
   const preferences = usePreferences();
@@ -61,7 +61,12 @@ export default function Library() {
     if (params.q !== undefined) setQuery(params.q);
   }
   const [focused, setFocused] = useState(false);
-  const [filter, setFilter] = useState('All');
+  const [filter, setFilter] = useState<string>(params.filter ?? 'All');
+  const [lastFilterParam, setLastFilterParam] = useState(params.filter);
+  if (lastFilterParam !== params.filter) {
+    setLastFilterParam(params.filter);
+    if (params.filter === 'Meals') setFilter('Meals');
+  }
   const [chooserAnchor, setChooserAnchor] = useState<PopoverAnchor | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [customFoodOpen, setCustomFoodOpen] = useState(false);
@@ -100,6 +105,7 @@ export default function Library() {
     Keyboard.dismiss();
   });
   const { isExpanded } = useLayoutClass();
+  const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
   const search = useCatalogSearch(query);
   const shared = useAsyncResource(useCallback(async () => {
     void revision;
@@ -107,7 +113,7 @@ export default function Library() {
       controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
       controller.day(targetDate),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
-      controller.listSavedMeals(),
+      controller.listMealTemplates(),
       controller.deps.library.listAllLearnedPortions(),
     ]);
     const entriesByFoodKey = new Map<string, DiaryEntrySnapshot[]>();
@@ -140,8 +146,8 @@ export default function Library() {
   }), [energyUnit, meals, shared.value]);
   const resting = useAsyncResource(useCallback(async () => {
     void revision;
-    const [foods, recipes, saved, recent, pinnedRow, pinnedFoodsRow] = await Promise.all([
-      controller.deps.library.listCustomFoods(), controller.listRecipes(), controller.listSavedMeals(),
+    const [foods, saved, recent, pinnedRow, pinnedFoodsRow] = await Promise.all([
+      controller.deps.library.listCustomFoods(), controller.listMealTemplates(),
       controller.deps.userDb.getAllAsync<{ snapshot_json: string }>("SELECT snapshot_json FROM diary_entries WHERE draft_state='confirmed' ORDER BY occurred_at DESC LIMIT 120"),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins'),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryPinnedFoods'),
@@ -156,9 +162,10 @@ export default function Library() {
     };
     for (const item of pinnedFoods) addRequest(item.source_pack_id, item.id, item);
     for (const item of saved) addRequest(null, 'meal:' + item.id);
-    for (const item of recipes) addRequest(null, 'recipe:' + item.id);
     for (const item of foods) addRequest(null, item.id);
-    for (const item of diaryEntries) addRequest(item.food.source_pack_id, item.food.id, item.food);
+    for (const item of diaryEntries) {
+      if (kindOf(item.food) !== 'meal') addRequest(item.food.source_pack_id, item.food.id, item.food);
+    }
     const records = await Promise.all(
       [...requests.values()].map(req =>
         controller.deps.catalog.getById(req.packId, req.id).then(food => food ?? req.fallback ?? null),
@@ -174,13 +181,12 @@ export default function Library() {
       rest: all.filter(candidate => !isPinned(candidate)),
     };
   }, [controller, revision]));
-  const matchesFilter = ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? !food.source_pack_id && food.id.startsWith('meal:')
-    : filter === 'Recipes' ? !food.source_pack_id && food.id.startsWith('recipe:') : !!food.source_pack_id || !/^(recipe:|meal:)/.test(food.id));
+  const matchesFilter = ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? kindOf(food) === 'meal' : kindOf(food) === 'food');
   const yours = search.value?.yours.filter(matchesFilter) ?? [];
   const database = search.value?.database.filter(matchesFilter) ?? [];
   const pinnedItems = (resting.value?.pinned ?? []).filter(matchesFilter);
   const likelyItems = (resting.value?.rest ?? []).filter(matchesFilter);
-  const totalResting = (resting.value?.pinned.length ?? 0) + (resting.value?.rest.length ?? 0);
+  const totalResting = pinnedItems.length + likelyItems.length;
   const typing = query.trim().length > 0;
   const dismissInline = () => {
     setExpanded(null);
@@ -237,9 +243,9 @@ export default function Library() {
       </View>
       <NoticePill message={notice} onDismiss={() => setNotice('')} style={{ marginTop: 8 }} />
       <View style={styles.filtersRow}>
-        <View style={styles.filters}>{['All', 'Meals', 'Foods', 'Recipes'].map(value => {
+        <View style={styles.filters}>{['All', 'Foods', 'Meals'].map(value => {
           const active = filter === value;
-          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) hapticSelection(); setExpanded(null); setChooserAnchor(null); setFilter(value); }} style={styles.filterHit}>
+          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) hapticSelection(); setExpanded(null); setCustomFoodOpen(false); setChooserAnchor(null); setFilter(value); if (params.filter) router.setParams({ filter: undefined }); }} style={styles.filterHit}>
             <View style={[styles.filterTab, active && styles.filterTabActive]}><Text style={[styles.filterText, active && styles.filterTextActive]}>{value}</Text></View>
           </Pressable>;
         })}</View>
@@ -249,8 +255,8 @@ export default function Library() {
           </Pressable>
         </View>
       </View>
-      {filter === 'Recipes' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/recipes', params: { meal, date: targetDate } })} style={styles.recipeLink}><Text style={styles.linkText}>+ New recipe</Text></Pressable>}
-      {looksLikeMultiFoodCapture(query) && <SparklePromptRow summary="Break down with AI" busy={activeDraft.busy} disabled={ai.loading || !ai.value} onPress={() => {
+      {filter === 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/meals/new', params: { meal, date: targetDate } })} style={styles.newMealLink}><Text style={styles.linkText}>+ New meal</Text></Pressable>}
+      {looksLikeMultiFoodCapture(query) && <SparklePromptRow summary={query.trim()} actionLabel="Log with AI" busy={activeDraft.busy} disabled={ai.loading || !ai.value} onPress={() => {
         if (ai.value?.mode === 'disconnected' || !ai.value?.consentAccepted) { router.push('/chatgpt'); return; }
         void activeDraft.capture({ text: query, meal, date: targetDate });
         if (targetDate !== todayIso) router.push({ pathname: '/(tabs)/history', params: { date: targetDate } });
@@ -261,12 +267,20 @@ export default function Library() {
         {!!yours.length && <><SectionLabel label="Your items" onPress={hasInlineOpen ? dismissInline : undefined} />{yours.map(renderRow)}</>}
         {!!database.length && <><SectionLabel label="Food database" onPress={hasInlineOpen ? dismissInline : undefined} />{database.map(renderRow)}</>}
         {(search.loading || search.debouncing) && <Muted>Searching local foods…</Muted>}
-        {!search.loading && !search.debouncing && !yours.length && !database.length && <Muted>No matching foods.</Muted>}
+        {!search.loading && !search.debouncing && !yours.length && !database.length && <View style={{ gap: 8 }}>
+          <Muted>{filter === 'Meals' ? 'No matching meals.' : 'No matching foods.'}</Muted>
+          {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
+            <Text style={styles.linkText}>Download food packs →</Text>
+          </Pressable>}
+        </View>}
       </> : <>
         {!!pinnedItems.length && <><SectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />{pinnedItems.map(renderRow)}</>}
-        {!!likelyItems.length && <><SectionLabel label="Likely now" onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
-        {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>Your saved foods and meals will appear here. Search to find food.</Muted>}
-        <View style={styles.create}><NewCustomFood key={energyUnit} open={customFoodOpen} onOpenChange={open => { if (open) setExpanded(null); setCustomFoodOpen(open); }} onEnsureVisible={ensureVisible} /></View>
+        {!!likelyItems.length && <><SectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Likely now'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
+        {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : hasEnabledPacks ? 'Your saved foods and meals will appear here. Search to find food.' : 'No food databases installed yet. Download only the packs you need in Settings.'}</Muted>}
+        {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
+          <Text style={styles.linkText}>Download food packs →</Text>
+        </Pressable>}
+        {filter !== 'Meals' && <View style={styles.create}><NewCustomFood key={energyUnit} open={customFoodOpen} onOpenChange={open => { if (open) setExpanded(null); setCustomFoodOpen(open); }} onEnsureVisible={ensureVisible} /></View>}
       </>}
       {hasInlineOpen ? (
         <Pressable
@@ -335,7 +349,7 @@ const styles = StyleSheet.create({
   sectionText: { ...fontFace('semibold'), fontSize: 12.5, color: 'rgba(169, 177, 214, 0.58)', letterSpacing: 0.25 },
   emptyNote: { marginTop: 12 },
   create: { marginTop: 20 },
-  recipeLink: { minHeight: 44, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colors.hairline },
+  newMealLink: { minHeight: 44, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colors.hairline },
   linkText: { ...fontFace('semibold'), color: colors.accent, fontSize: 13 },
   toast: { position: 'absolute', left: SCREEN_GUTTER, right: SCREEN_GUTTER, bottom: 8 },
 });

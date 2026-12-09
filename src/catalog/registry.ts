@@ -27,7 +27,20 @@ export class FoodSourceRegistry {
     const adapter = await SqlitePackAdapter.create(db, priority);
     const meta = await adapter.getMeta();
     if (meta.pack_id !== packId) throw new Error('Pack id does not match its metadata');
+    if (this.packs.has(packId)) {
+      await adapter.close();
+      throw new Error(`Pack already mounted: ${packId}`);
+    }
     this.packs.set(packId, { adapter, meta, enabled: true });
+  }
+  /** Atomically swaps in a pre-validated adapter and closes any previous adapter for the same pack_id. */
+  async commitPreparedPack(packId: string, adapter: SqlitePackAdapter, meta: PackMeta, enabled: boolean): Promise<void> {
+    if (meta.pack_id !== packId) throw new Error('Pack id does not match its metadata');
+    const previous = this.packs.get(packId);
+    this.packs.set(packId, { adapter, meta, enabled });
+    if (previous) {
+      await previous.adapter.close().catch(() => {});
+    }
   }
   async unmountPack(packId: string): Promise<void> {
     const pack = this.packs.get(packId);
@@ -79,7 +92,7 @@ export class FoodSourceRegistry {
     });
     const ranked = rankCandidates(merged, query, options.preferredPrepState, {
       ...(options.energyUnit !== undefined ? { energyUnit: options.energyUnit } : {}),
-      allowCalorieMatch: !options.exactSavedMeals,
+      allowCalorieMatch: !options.exactMeals,
     });
     const limit = options.limit ?? 50;
     return { yours: ranked.filter((candidate) => candidate.bucket === 'yours').slice(0, limit), database: ranked.filter((candidate) => candidate.bucket === 'database').slice(0, limit) };

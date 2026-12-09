@@ -14,8 +14,7 @@ const RESERVED_UNIT_NAMES = new Set<string>(CUSTOM_BASE_UNITS);
 
 const round4 = (value: number) => Math.round(value * 10_000) / 10_000;
 
-export function kindOfFood(food: FoodRecord): 'recipe' | 'meal' | 'food' {
-  if (!food.source_pack_id && food.id.startsWith('recipe:')) return 'recipe';
+export function kindOfFood(food: FoodRecord): 'meal' | 'food' {
   if (!food.source_pack_id && food.id.startsWith('meal:')) return 'meal';
   return 'food';
 }
@@ -28,22 +27,18 @@ function formatQuantityAmount(amount: number): string {
   return rounded.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-/** Shared recipe-aware quantity label formatter keeping stored `serving` intact while displaying "whole recipe". */
-export function formatQuantityLabel(q: Quantity, food?: FoodRecord | null): string {
-  if (food && kindOfFood(food) === 'recipe' && q.unit === 'serving') {
-    return `${formatQuantityAmount(q.amount)} ${Math.abs(q.amount - 1) < 0.001 ? 'whole recipe' : 'whole recipes'}`;
-  }
-  if (q.amount === 1 && /^\d/.test(q.unit)) return q.unit;
-  const unit = /^1\s+/.test(q.unit) ? q.unit.replace(/^1\s+/, '') : q.unit;
-  return `${formatQuantityAmount(q.amount)} ${unit}`;
+export function formatQuantityLabel(q: Quantity): string {
+  if (/^\d/.test(q.unit) && q.amount === 1) return q.unit;
+  const unit = q.unit.replace(/^1\s+/, '');
+  return `${formatQuantityAmount(q.amount)} ${unit === 'serving' && q.amount > 1 ? 'servings' : unit}`;
 }
 
-/** Appends fallback units (e.g. global units) AFTER food-specific units without overriding existing labels or density. */
+/** Append fallback units after the food's own units, keeping the food-specific conversions first. */
 export function appendFallbackUnits(food: FoodRecord, fallbackUnits: readonly FoodUnit[]): FoodRecord {
-  const extras = fallbackUnits.filter(unit => !food.units.some(item => item.label === unit.label));
+  const present = new Set(food.units.map(unit => unit.label));
+  const extras = fallbackUnits.filter(unit => !present.has(unit.label));
   return extras.length > 0 ? { ...food, units: [...food.units, ...extras] } : food;
 }
-
 function toFoodUnitMeasurement(
   food: FoodRecord,
   amount: number,

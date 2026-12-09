@@ -52,7 +52,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
-    const calorieQuery = options.exactSavedMeals ? null : parseCalorieQuery(query, options.energyUnit);
+    const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
       const orderSql = calorieQuery.isRange
         ? 'ORDER BY serving_kcal ASC, id ASC LIMIT ?'

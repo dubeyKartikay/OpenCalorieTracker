@@ -3,7 +3,7 @@ import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAction, useAppRuntime, useAsyncResource, usePreferences, useRecipeBatches } from '../../src/app/AppRuntimeContext';
-import type { Recipe } from '../../src/domain';
+import type { MealTemplate } from '../../src/domain';
 import { UndoToast } from '../../src/ui/components/Diary';
 import { DoopIcon } from '../../src/ui/components/DoopIcons';
 import { SegmentedSwitch } from '../../src/ui/components/capture';
@@ -15,17 +15,17 @@ import { hapticLight, hapticSelection, hapticSuccess } from '../../src/ui/haptic
 import { colors, fontFace, fontSize, radius, SCREEN_GUTTER, spacing, tabularNums } from '../../src/ui/tokens';
 
 const MODE_OPTIONS = [
-  { value: 'recipe', label: 'Recipe' },
+  { value: 'meal', label: 'Meal' },
   { value: 'batch', label: 'Cook batch' },
 ];
 
-function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; targetMeal?: string | undefined; targetDate?: string | undefined }) {
+function RecipeDetail({ initial, targetMeal, targetDate }: { initial: MealTemplate; targetMeal?: string | undefined; targetDate?: string | undefined }) {
   const { controller } = useAppRuntime();
   const insets = useSafeAreaInsets();
   const energyUnit = usePreferences().value?.energyUnit ?? 'kcal';
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState<RecipeDraft>(initial);
-  const [mode, setMode] = useState<'recipe' | 'batch'>('recipe');
+  const [mode, setMode] = useState<'meal' | 'batch'>('meal');
   const [batchDraft, setBatchDraft] = useState<RecipeDraft | null>(null);
   const [nameMode, setNameMode] = useState<'normal' | 'armed' | 'edit'>('normal');
   const batches = useRecipeBatches(saved.id);
@@ -50,7 +50,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
     }
     Keyboard.dismiss();
     void action.run(async () => {
-      const recipe = await controller.saveRecipe({ ...draft, id: saved.id, name: draft.name.trim(), notes: saved.notes });
+      const recipe = await controller.saveMealTemplate({ ...draft, id: saved.id, name: draft.name.trim() });
       hapticSuccess();
       setSaved(recipe);
       setDraft(recipe);
@@ -58,7 +58,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
     });
   };
 
-  const switchMode = (next: 'recipe' | 'batch') => {
+  const switchMode = (next: 'meal' | 'batch') => {
     if (next === mode) return;
     hapticSelection();
     setNameMode('normal');
@@ -72,7 +72,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
   };
 
   const onTapHeaderName = () => {
-    if (mode !== 'recipe' || action.busy) return;
+    if (mode !== 'meal' || action.busy) return;
     if (nameMode === 'normal') {
       hapticSelection();
       setNameMode('armed');
@@ -94,10 +94,10 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
     }
     if (mode === 'batch') {
       hapticSelection();
-      setMode('recipe');
+      setMode('meal');
       return;
     }
-    goBackOrReplace('/recipes');
+    goBackOrReplace('/(tabs)/library');
   };
 
   const shareRecipe = () => {
@@ -116,11 +116,12 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
         ingredients: batchDraft.ingredients,
         cooked_weight_g: batchDraft.cooked_weight_g,
         servings_count: batchDraft.servings_count,
+        notes: batchDraft.notes ?? null,
       });
       hapticSuccess();
       setBatchDraft(null);
-      setMode('recipe');
-      router.push({ pathname: '/recipes/batch/[batchId]', params: { batchId: batch.id, ...destinationParams } });
+      setMode('meal');
+      router.push({ pathname: '/meals/batch/[batchId]', params: { batchId: batch.id, ...destinationParams } });
     });
   };
 
@@ -142,7 +143,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
         titleContent={
           nameMode === 'edit' ? (
             <TextInput
-              accessibilityLabel="Recipe name"
+              accessibilityLabel="Meal name"
               autoFocus
               selectTextOnFocus
               value={draft.name}
@@ -150,7 +151,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
               onSubmitEditing={saveRecipeChanges}
               returnKeyType="done"
               submitBehavior="blurAndSubmit"
-              placeholder="Recipe name"
+              placeholder="Meal name"
               placeholderTextColor={colors.muted}
               editable={!action.busy}
               style={styles.headerNameInput}
@@ -159,12 +160,12 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={nameMode === 'armed' ? `Edit ${draft.name}. Tap again to rename.` : draft.name}
-              disabled={mode !== 'recipe' || action.busy}
+              disabled={mode !== 'meal' || action.busy}
               onPress={onTapHeaderName}
               style={({ pressed }) => [
                 styles.headerTitleTap,
                 nameMode === 'armed' && styles.headerTitleArmed,
-                pressed && mode === 'recipe' && styles.pressed,
+                pressed && mode === 'meal' && styles.pressed,
               ]}
             >
               <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitleText}>
@@ -175,7 +176,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
           )
         }
         right={
-          (nameMode === 'edit' || canSaveRecipe) && mode === 'recipe' ? (
+          (nameMode === 'edit' || canSaveRecipe) && mode === 'meal' ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Save recipe"
@@ -190,7 +191,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
           ) : (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Share recipe"
+              accessibilityLabel="Share meal"
               disabled={action.busy}
               onPress={shareRecipe}
               style={({ pressed }) => [styles.iconHit, pressed && styles.pressed]}
@@ -205,10 +206,10 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
         options={MODE_OPTIONS}
         value={mode}
         disabled={action.busy}
-        onChange={value => switchMode(value as 'recipe' | 'batch')}
+        onChange={value => switchMode(value as 'meal' | 'batch')}
       />
 
-      {mode === 'recipe' ? (
+      {mode === 'meal' ? (
         <View style={styles.body}>
           <RecipeEditor
             value={draft}
@@ -250,7 +251,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
                   accessibilityLabel={`Open batch from ${formatWeekdayDate(batch.created_at)}`}
                   onPress={() => {
                     hapticSelection();
-                    router.push({ pathname: '/recipes/batch/[batchId]', params: { batchId: batch.id, ...destinationParams } });
+                    router.push({ pathname: '/meals/batch/[batchId]', params: { batchId: batch.id, ...destinationParams } });
                   }}
                   style={({ pressed }) => [styles.batchRow, pressed && styles.pressed]}
                 >
@@ -281,7 +282,11 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
         <View style={styles.body}>
           {dirty ? (
             <View style={styles.unsavedCard}>
-              <Text style={styles.unsavedText}>Save recipe changes first</Text>
+              <Text style={styles.unsavedText}>Save meal changes first</Text>
+              {!validRecipeDraft(draft) && (
+                <Text style={styles.batchMeta}>Add a meal name and at least one ingredient before cooking a batch.</Text>
+              )}
+              <ErrorMessage message={action.error} />
               <Button
                 label={action.busy ? 'Saving…' : 'Save & cook'}
                 primary
@@ -289,7 +294,7 @@ function RecipeDetail({ initial, targetMeal, targetDate }: { initial: Recipe; ta
                 onPress={() => {
                   if (!canSaveRecipe) return;
                   void action.run(async () => {
-                    const recipe = await controller.saveRecipe({ ...draft, id: saved.id, name: draft.name.trim(), notes: saved.notes });
+                    const recipe = await controller.saveMealTemplate({ ...draft, id: saved.id, name: draft.name.trim() });
                     hapticSuccess();
                     setSaved(recipe);
                     setDraft(recipe);
@@ -334,13 +339,13 @@ export default function RecipeScreen() {
   const targetMeal = (Array.isArray(params.meal) ? params.meal[0] : params.meal)?.trim() || undefined;
   const targetDate = (Array.isArray(params.date) ? params.date[0] : params.date)?.trim() || undefined;
   const { controller } = useAppRuntime();
-  const recipe = useAsyncResource(useCallback(() => controller.getRecipe(id), [controller, id]), id);
+  const recipe = useAsyncResource(useCallback(() => controller.getMealTemplate(id), [controller, id]), id);
   if (recipe.value) return <RecipeDetail key={recipe.value.id} initial={recipe.value} targetMeal={targetMeal} targetDate={targetDate} />;
   return (
     <Page>
-      <BackHeader title="Recipe" onBack={() => goBackOrReplace('/recipes')} />
+      <BackHeader title="Meal" onBack={() => goBackOrReplace('/(tabs)/library')} />
       <ErrorMessage message={recipe.error} />
-      <Muted>{recipe.loading ? 'Loading…' : recipe.error ? 'Could not load recipe.' : 'Recipe not found.'}</Muted>
+      <Muted>{recipe.loading ? 'Loading…' : recipe.error ? 'Could not load meal.' : 'Saved meal not found.'}</Muted>
     </Page>
   );
 }

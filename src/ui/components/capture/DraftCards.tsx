@@ -1,227 +1,240 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  Easing,
+  Extrapolation,
+  interpolate,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import type { MealCaptureStage } from '../../../ai';
+import type { NutrientProfile } from '../../../domain';
 import { hapticLight, hapticSelection, hapticSuccess, hapticWarning } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DoopIcon, mealDaypartGlyph } from '../DoopIcons';
-import { Button, Input, number, ui } from '../primitives';
+import { RevealPanel } from '../doop/Motion';
+import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
+import { RecipeHero } from '../recipes/MealParts';
 
 export interface SparklePromptRowProps {
   summary: string;
+  actionLabel?: string | undefined;
   onPress: () => void;
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
 }
-export function SparklePromptRow({ summary, onPress, busy, disabled }: SparklePromptRowProps) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={summary} accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy }} disabled={disabled || busy} onPress={() => { hapticLight(); onPress(); }} style={({ pressed }) => [styles.sparkleRow, pressed && styles.pressed]}>
-    <DoopIcon name="sparkle" size={17} color={colors.accent} /><Text numberOfLines={1} style={styles.sparkleSummary}>{summary}</Text><Text style={styles.sparkleEnd}>{busy ? '…' : '↵'}</Text>
-  </Pressable>;
-}
-export type DraftPortionCertainty = 'stated' | 'estimated';
-export interface DraftItemCardProps {
-  name: string;
-  sourceLabel: string;
-  isEstimatedSource?: boolean | undefined;
-  portionText: string;
-  portionCertainty: DraftPortionCertainty;
-  estimateRangeGrams?: { min_g: number; max_g: number } | null | undefined;
-  energyText: string;
-  energyUnitLabel?: string | undefined;
-  onRemove?: (() => void) | undefined;
-  currentAmount?: number | undefined;
-  currentUnit?: string | undefined;
-  onChangeAmount?: ((nextAmount: number) => void) | undefined;
+export function SparklePromptRow({ summary, actionLabel = 'Log with AI', onPress, busy, disabled }: SparklePromptRowProps) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${actionLabel}: ${summary}`}
+      accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy }}
+      disabled={disabled || busy}
+      onPress={() => { hapticLight(); onPress(); }}
+      style={({ pressed }) => [styles.sparkleRow, pressed && styles.pressed]}
+    >
+      <DoopIcon name="sparkle" size={16} color={colors.accent} />
+      <Text numberOfLines={1} style={styles.sparkleSummary}>{summary}</Text>
+      <View style={styles.sparklePill}>
+        <Text style={styles.sparklePillText}>{busy ? 'Working…' : actionLabel}</Text>
+      </View>
+    </Pressable>
+  );
 }
 
-function buildRangePresets(range: { min_g: number; max_g: number }): number[] {
-  const min = Math.round(range.min_g);
-  const max = Math.round(range.max_g);
-  if (max <= min) return max > 0 ? [max] : [];
-  const mid = Math.round((min + max) / 2);
-  return [...new Set([min, mid, max])].filter(value => value > 0);
+const CAPTURE_STAGE_ORDER: readonly MealCaptureStage[] = ['extracting', 'matching', 'calculating', 'verifying'];
+const CAPTURE_STAGE_COPY: Record<MealCaptureStage, string> = {
+  extracting: 'Reading your meal…',
+  matching: 'Matching nutrition database…',
+  calculating: 'Calculating portions & macros…',
+  verifying: 'Reviewing foods and portions…',
+};
+
+export interface AICaptureLoadingCardProps {
+  promptText: string;
+  photoUri?: string | null | undefined;
+  stage: MealCaptureStage;
+  onCancel: () => void;
 }
 
-function stepSizeFor(amount: number, unit?: string): number {
-  const normalized = unit?.trim().toLowerCase() ?? '';
-  if (normalized === 'g' || normalized === 'ml') {
-    if (amount >= 250) return 25;
-    if (amount >= 100) return 15;
-    return 10;
-  }
-  return amount < 2 ? 0.5 : 1;
-}
+/** Calm dashed Doop thinking sheet shaped like the hairline-divided draft that replaces it. */
+export function AICaptureLoadingCard({ promptText, photoUri, stage, onCancel }: AICaptureLoadingCardProps) {
+  const reducedMotion = useReducedMotion();
+  const pulse = useSharedValue(0);
+  const sweep = useSharedValue(0);
 
-export function DraftItemCard({
-  name,
-  sourceLabel,
-  isEstimatedSource,
-  portionText,
-  portionCertainty,
-  estimateRangeGrams,
-  energyText,
-  energyUnitLabel = 'kcal',
-  onRemove,
-  currentAmount,
-  currentUnit,
-  onChangeAmount,
-}: DraftItemCardProps) {
-  const [editing, setEditing] = useState(false);
-  const [amountText, setAmountText] = useState('');
-  const estimated = portionCertainty === 'estimated' || Boolean(isEstimatedSource);
-  const numericAmount = currentAmount ?? 0;
-  const presets = currentUnit?.trim().toLowerCase() === 'g' && estimateRangeGrams
-    ? buildRangePresets(estimateRangeGrams)
-    : [];
-  const step = stepSizeFor(numericAmount, currentUnit);
+  useEffect(() => {
+    if (reducedMotion) {
+      pulse.set(0.5);
+      sweep.set(0.5);
+      return;
+    }
+    pulse.set(
+      withRepeat(
+        withSequence(
+          withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
+        ),
+        -1,
+        false,
+      ),
+    );
+    sweep.set(
+      withRepeat(
+        withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.cubic) }),
+        -1,
+        false,
+      ),
+    );
+    return () => {
+      cancelAnimation(pulse);
+      cancelAnimation(sweep);
+    };
+  }, [pulse, reducedMotion, sweep]);
 
-  const toggleEdit = () => {
-    hapticSelection();
-    setAmountText(currentAmount !== undefined ? String(currentAmount) : '');
-    setEditing(value => !value);
-  };
+  const cardGlowStyle = useAnimatedStyle(() => ({
+    borderColor: `rgba(122, 162, 247, ${interpolate(pulse.value, [0, 1], [0.24, 0.56], Extrapolation.CLAMP)})`,
+  }));
 
-  const applyAmount = (next: number) => {
-    if (!onChangeAmount || !Number.isFinite(next) || next <= 0) return;
-    const rounded = Number(next.toPrecision(12));
-    if (!Number.isFinite(rounded) || rounded <= 0) return;
-    setAmountText(String(rounded));
-    onChangeAmount(rounded);
-  };
+  const orbStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: reducedMotion ? 1 : interpolate(pulse.value, [0, 1], [0.92, 1.08], Extrapolation.CLAMP) },
+      { rotate: `${reducedMotion ? 0 : interpolate(pulse.value, [0, 1], [-8, 10], Extrapolation.CLAMP)}deg` },
+    ],
+  }));
+
+  const skelAStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? 0.65 : interpolate(pulse.value, [0, 1], [0.42, 0.92], Extrapolation.CLAMP),
+  }));
+  const skelBStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? 0.65 : interpolate(pulse.value, [0, 0.5, 1], [0.68, 0.92, 0.45], Extrapolation.CLAMP),
+  }));
+  const skelCStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? 0.65 : interpolate(pulse.value, [0, 1], [0.88, 0.42], Extrapolation.CLAMP),
+  }));
+
+  const activeBarStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? 0.9 : interpolate(sweep.value, [0, 0.5, 1], [0.35, 1, 0.35], Extrapolation.CLAMP),
+  }));
+
+  const stageIndex = CAPTURE_STAGE_ORDER.indexOf(stage);
+  const trimmedPrompt = promptText.trim();
 
   return (
-    <View style={[styles.itemCard, editing && styles.itemCardEditing]}>
-      <View style={styles.itemRow}>
-        <View style={styles.itemCopy}>
-          <Text numberOfLines={2} style={styles.name}>{name}</Text>
-          <View style={styles.subRow}>
-            {onChangeAmount ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Adjust portion for ${name}, ${portionText}`}
-                accessibilityState={{ expanded: editing }}
-                onPress={toggleEdit}
-                style={({ pressed }) => [styles.qtyPill, editing && styles.qtyPillOpen, pressed && styles.pressed]}
-              >
-                <Text numberOfLines={1} style={[styles.qtyPillText, editing && styles.qtyPillTextOpen]}>
-                  {portionText}
-                </Text>
-                <View style={editing ? styles.chevronOpen : undefined}>
-                  <DoopIcon name="chevronDown" size={12} color={editing ? colors.accent : colors.muted} />
-                </View>
-              </Pressable>
-            ) : (
-              <View style={styles.qtyPill}>
-                <Text numberOfLines={1} style={styles.qtyPillText}>{portionText}</Text>
-              </View>
-            )}
-          </View>
-          <Text style={styles.estTag}>
-            {isEstimatedSource ? 'AI estimate' : sourceLabel} · {portionCertainty === 'estimated' ? 'Estimated portion' : 'Stated portion'}
-          </Text>
-          {portionCertainty === 'estimated' && estimateRangeGrams && (
-            <Text style={styles.estTag}>{number(estimateRangeGrams.min_g, 1)}–{number(estimateRangeGrams.max_g, 1)} g estimated</Text>
-          )}
+    <Animated.View
+      accessibilityRole="progressbar"
+      accessibilityLabel={`Analyzing meal, ${CAPTURE_STAGE_COPY[stage]}`}
+      style={[styles.loadingCard, cardGlowStyle]}
+    >
+      <View style={styles.loadingHead}>
+        <View style={styles.loadingOrb}>
+          <Animated.View style={orbStyle}>
+            <DoopIcon name="sparkle" size={14} color={colors.accent} />
+          </Animated.View>
         </View>
-        <View style={styles.itemRight}>
-          <Text style={styles.itemEnergy}>
-            {estimated && !/^[≈~]/.test(energyText) ? <Text style={styles.tilde}>~</Text> : null}
-            {energyText}
-            <Text style={styles.energyUnit}> {energyUnitLabel}</Text>
-          </Text>
-          {onRemove && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Remove ${name}`}
-              onPress={() => { hapticWarning(); onRemove(); }}
-              style={styles.removeButton}
-            >
-              <DoopIcon name="close" size={14} color={colors.muted} />
-            </Pressable>
-          )}
+        <View style={styles.loadingHeadCopy}>
+          <Text style={styles.loadingTitle}>Drafting meal</Text>
+          <Text style={styles.loadingStage}>{CAPTURE_STAGE_COPY[stage]}</Text>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cancel AI analysis"
+          hitSlop={6}
+          onPress={() => { hapticWarning(); onCancel(); }}
+          style={({ pressed }) => [styles.cancelChip, pressed && styles.pressed]}
+        >
+          <Text style={styles.cancelChipLabel}>Cancel</Text>
+        </Pressable>
       </View>
 
-      {editing && onChangeAmount && (
-        <View style={styles.portionDrawer}>
-          {presets.length > 1 && (
-            <View style={styles.presetRow}>
-              {presets.map((preset, index) => {
-                const selected = Math.abs(numericAmount - preset) < 0.5;
-                const isMax = index === presets.length - 1;
-                return (
-                  <Pressable
-                    key={preset}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${preset} g${isMax ? ' maximum estimate' : ''}`}
-                    accessibilityState={{ selected }}
-                    onPress={() => { hapticSelection(); applyAmount(preset); }}
-                    style={({ pressed }) => [styles.presetChip, selected && styles.presetChipSelected, pressed && styles.pressed]}
-                  >
-                    <Text style={[styles.presetText, selected && styles.presetTextSelected]}>
-                      {number(preset)} g{isMax ? ' · max' : ''}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+      {(trimmedPrompt || photoUri) && (
+        <View style={styles.promptQuote}>
+          <View style={styles.promptQuoteBar} />
+          {photoUri && (
+            <Image source={{ uri: photoUri }} accessibilityLabel="Attached meal photo" style={styles.loadingThumb} />
           )}
-          <View style={styles.stepperRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Decrease ${name} amount`}
-              onPress={() => { hapticLight(); applyAmount(numericAmount > step ? numericAmount - step : numericAmount / 2); }}
-              style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.stepButtonText}>−</Text>
-            </Pressable>
-            <View style={styles.qtyInputWrap}>
-              <TextInput
-                accessibilityLabel={`Amount${currentUnit ? ` (${currentUnit})` : ''}`}
-                value={amountText}
-                keyboardType="decimal-pad"
-                selectTextOnFocus
-                onChangeText={next => {
-                  setAmountText(next);
-                  const value = Number(next.trim().replace(',', '.'));
-                  if (next.trim() && Number.isFinite(value) && value > 0) onChangeAmount(value);
-                }}
-                style={styles.qtyInput}
-              />
-              {!!currentUnit && <Text style={styles.qtyInputUnit}>{currentUnit}</Text>}
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Increase ${name} amount`}
-              onPress={() => { hapticLight(); applyAmount(numericAmount + step); }}
-              style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.stepButtonText}>+</Text>
-            </Pressable>
-          </View>
+          <Text numberOfLines={2} style={styles.promptQuoteText}>
+            {trimmedPrompt || 'Meal photo'}
+          </Text>
         </View>
       )}
-    </View>
+
+      <View style={styles.phaseStrip} accessible={false}>
+        {CAPTURE_STAGE_ORDER.map((step, index) => {
+          const done = index < stageIndex;
+          const active = index === stageIndex;
+          return (
+            <View key={step} style={styles.phaseTrack}>
+              {done ? (
+                <View style={styles.phaseFillDone} />
+              ) : active ? (
+                <Animated.View style={[styles.phaseFillActive, activeBarStyle]} />
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+
+      <View style={styles.skelList} accessible={false}>
+        {[
+          { width: '64%' as const, subWidth: '38%' as const, anim: skelAStyle },
+          { width: '52%' as const, subWidth: '44%' as const, anim: skelBStyle },
+          { width: '58%' as const, subWidth: '34%' as const, anim: skelCStyle },
+        ].map((row, idx) => (
+          <Animated.View key={idx} style={[styles.skelRow, idx > 0 && styles.skelRowDivided, row.anim]}>
+            <View style={styles.skelGlyph} />
+            <View style={styles.skelCopy}>
+              <View style={[styles.skelBar, { width: row.width }]} />
+              <View style={[styles.skelSubBar, { width: row.subWidth }]} />
+            </View>
+            <View style={styles.skelKcal} />
+          </Animated.View>
+        ))}
+      </View>
+    </Animated.View>
   );
 }
 
 export interface DraftAskOption { id: string; label: string; selected?: boolean | undefined }
-export interface DraftAskChipsProps { questionId: string; label: string; options: DraftAskOption[]; onSelect: (questionId: string, optionId: string) => void }
-export function DraftAskChips({ questionId, label, options, onSelect }: DraftAskChipsProps) {
+export interface DraftAskChipsProps {
+  questionId: string;
+  label: string;
+  options: DraftAskOption[];
+  disabled?: boolean;
+  onSelect: (questionId: string, optionId: string) => void;
+}
+export function DraftAskChips({ questionId, label, options, disabled = false, onSelect }: DraftAskChipsProps) {
   return (
     <View style={styles.askBlock} accessibilityRole="radiogroup" accessibilityLabel={label}>
-      <Text style={styles.askLabel}>{label.replace(/[?:]+$/, '')}</Text>
+      <Text style={styles.askLabel}>{label}</Text>
       <View style={styles.askOptions}>
-        {options.map(option => (
-          <Pressable
-            key={option.id}
-            accessibilityRole="radio"
-            accessibilityLabel={option.label}
-            accessibilityState={{ checked: !!option.selected }}
-            onPress={() => { hapticSelection(); onSelect(questionId, option.id); }}
-            style={({ pressed }) => [styles.chip, option.selected && styles.chipSelected, pressed && styles.pressed]}
-          >
-            <Text style={[styles.chipLabel, option.selected && styles.chipLabelSelected]}>{option.label}</Text>
-          </Pressable>
-        ))}
+        {options.map(option => {
+          const selected = !!option.selected;
+          return (
+            <Pressable
+              key={option.id}
+              hitSlop={{ top: 4, bottom: 4 }}
+              accessibilityRole="radio"
+              accessibilityLabel={option.label}
+              accessibilityState={{ checked: selected, selected, disabled }}
+              disabled={disabled}
+              onPress={() => { hapticSelection(); onSelect(questionId, option.id); }}
+              style={({ pressed }) => [
+                styles.chip,
+                selected && styles.chipSelected,
+                disabled && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>{option.label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
@@ -229,111 +242,154 @@ export function DraftAskChips({ questionId, label, options, onSelect }: DraftAsk
 
 export interface MealDraftPanelProps {
   mealLabel: string;
-  draftEnergyText: string;
-  energyUnitLabel?: string | undefined;
-  isEstimated?: boolean | undefined;
+  title: string;
+  nutrients: NutrientProfile | null;
+  energyUnit: 'kcal' | 'kJ';
+  isEstimated: boolean;
   loggedEnergyText?: string | undefined;
   photoUri?: string | null | undefined;
   itemCount: number;
+  questions?: ReactNode;
+  error?: string | null;
   onConfirmAll: () => void;
   onDismissAll: () => void;
-  confirming?: boolean | undefined;
-  savingMeal?: boolean | undefined;
-  onSaveAsMeal?: ((name: string) => void) | undefined;
-  children?: ReactNode | undefined;
+  blocked: boolean;
+  confirming: boolean;
+  savingMeal: boolean;
+  onSaveAsMeal: (name: string) => Promise<boolean> | void;
+  children: ReactNode;
 }
+
 export function MealDraftPanel({
   mealLabel,
-  draftEnergyText,
-  energyUnitLabel = 'kcal',
-  isEstimated = false,
-  loggedEnergyText = '—',
+  title,
+  nutrients,
+  energyUnit,
+  isEstimated,
+  loggedEnergyText,
   photoUri,
   itemCount,
+  questions,
+  error,
   onConfirmAll,
   onDismissAll,
+  blocked,
   confirming,
   savingMeal,
   onSaveAsMeal,
   children,
 }: MealDraftPanelProps) {
+  const [reviewing, setReviewing] = useState(false);
   const [naming, setNaming] = useState(false);
-  const [mealName, setMealName] = useState('');
-  const [showEstimateNotice, setShowEstimateNotice] = useState(true);
-  const busy = confirming || savingMeal;
+  const [mealName, setMealName] = useState<string | null>(null);
+  const saveName = (mealName ?? title).trim();
+  const busy = blocked || savingMeal || confirming;
+  const canSaveMeal = !busy && saveName.length > 0;
+  const energy = number(energyValue(nutrients?.kcal, energyUnit));
+
+  const save = () => {
+    if (!canSaveMeal) return;
+    void Promise.resolve(onSaveAsMeal(saveName)).then(saved => {
+      if (saved === false) return;
+      hapticSuccess();
+      setNaming(false);
+      setMealName(null);
+    });
+  };
+
   return (
-    <View>
+    <View style={styles.panelRoot}>
       <View style={styles.panelHead}>
-        <View style={styles.node}><DoopIcon name={mealDaypartGlyph(mealLabel)} size={27} color={colors.ink} /></View>
-        <Text numberOfLines={1} style={styles.mealName}>{mealLabel}</Text>
-        <Text style={styles.loggedEnergy}>{loggedEnergyText}</Text>
-        <View style={styles.deltaPill}>
-          <Text accessibilityLabel={`Draft total ${draftEnergyText} ${energyUnitLabel}`} style={styles.deltaText}>+{draftEnergyText}</Text>
+        <View style={styles.node}>
+          <DoopIcon name={mealDaypartGlyph(mealLabel)} size={24} color={colors.accent} />
         </View>
-      </View>
-
-      <View style={styles.card}>
-        <View style={styles.cardTop}>
-          <View style={styles.cardTag}>
-            <DoopIcon name="sparkle" size={13} color={colors.accent} />
-            <Text style={styles.cardTagText}>AI Draft</Text>
-          </View>
-          <View style={styles.cardActions}>
-            {onSaveAsMeal && (
-              <Pressable accessibilityRole="button" accessibilityLabel="Save this set as a meal"
-                accessibilityState={{ expanded: naming }} disabled={busy} onPress={() => setNaming(value => !value)}
-                style={({ pressed }) => [styles.dismissButton, pressed && styles.pressed]}>
-                <DoopIcon name="pin" size={16} color={naming ? colors.accent : colors.muted} />
-              </Pressable>
-            )}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Discard draft"
-              disabled={busy}
-              onPress={() => { hapticWarning(); onDismissAll(); }}
-              style={({ pressed }) => [styles.dismissButton, pressed && styles.pressed]}
-            >
-              <DoopIcon name="close" size={15} color={colors.muted} />
-            </Pressable>
-          </View>
-        </View>
-
-        {isEstimated && showEstimateNotice && (
-          <View style={styles.noticeRow}>
-            <Text style={[styles.estTag, styles.noticeText]}>Estimates can be wrong. They do not constitute medical advice.</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss estimate notice" onPress={() => setShowEstimateNotice(false)} style={styles.dismissButton}>
-              <DoopIcon name="close" size={12} color={colors.muted} />
-            </Pressable>
-          </View>
-        )}
-        {photoUri && (
-          <View style={styles.photoRow}>
-            <Image source={{ uri: photoUri }} accessibilityLabel={`Attached photo for ${mealLabel}`} style={styles.photo} />
-            <Text style={styles.estTag}>{mealLabel} · photo</Text>
-          </View>
-        )}
-
-        {children}
-
-        {naming && onSaveAsMeal && (
-          <View style={styles.saveForm}>
-            <Input label="Saved meal name" value={mealName} onChangeText={setMealName} editable={!busy} placeholder="My usual lunch" />
-            <Button label={savingMeal ? 'Saving…' : 'Save reviewed meal'} quiet disabled={busy || !mealName.trim() || itemCount === 0}
-              onPress={() => onSaveAsMeal(mealName.trim())} />
-          </View>
-        )}
+        <Text accessibilityRole="header" style={styles.mealLabel}>{mealLabel}</Text>
+        {loggedEnergyText && <Text style={styles.headLogged}>{loggedEnergyText} logged</Text>}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Add to ${mealLabel}, ${draftEnergyText} ${energyUnitLabel}`}
-          accessibilityState={{ disabled: !!busy || itemCount === 0, busy: !!confirming }}
-          disabled={busy || itemCount === 0}
-          onPress={() => { hapticSuccess(); onConfirmAll(); }}
-          style={({ pressed }) => [styles.cta, (busy || itemCount === 0) && styles.disabled, pressed && styles.pressed]}
+          accessibilityLabel="Dismiss AI draft"
+          accessibilityState={{ disabled: busy }}
+          disabled={busy}
+          onPress={() => { hapticWarning(); onDismissAll(); }}
+          style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
         >
-          <Text style={styles.ctaLabel}>
-            {confirming ? 'Adding…' : `Add to ${mealLabel} · ${isEstimated ? '~' : ''}${draftEnergyText} ${energyUnitLabel}`}
-          </Text>
+          <DoopIcon name="close" size={16} color={colors.muted} />
         </Pressable>
+      </View>
+
+      <View style={[ui.card, styles.sheet]}>
+        <View style={styles.titleRow}>
+          <View style={styles.headCopy}>
+            <View style={styles.headSub}>
+              <DoopIcon name="sparkle" size={12} color={colors.accent} />
+              <Text style={styles.headTag}>AI draft meal</Text>
+            </View>
+            <Text accessibilityRole="header" style={ui.title}>{title}</Text>
+          </View>
+          {photoUri && <Image source={{ uri: photoUri }} accessibilityLabel="Meal photo" style={styles.photo} />}
+        </View>
+
+        <RecipeHero nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
+        {questions}
+
+        <View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: reviewing }}
+            onPress={() => { hapticSelection(); setReviewing(value => !value); }}
+            style={({ pressed }) => [styles.reviewRow, pressed && styles.pressed]}
+          >
+            <Text style={styles.reviewLabel}>
+              {reviewing ? 'Hide ingredients' : `Review ${itemCount} ${itemCount === 1 ? 'ingredient' : 'ingredients'}`}
+            </Text>
+            <View style={reviewing && styles.expandedChevron}>
+              <DoopIcon name="chevronDown" size={16} color={colors.muted} />
+            </View>
+          </Pressable>
+          <RevealPanel visible={reviewing} direction="down">
+            <View
+              accessibilityElementsHidden={!reviewing}
+              importantForAccessibility={reviewing ? 'auto' : 'no-hide-descendants'}
+            >
+              {children}
+            </View>
+          </RevealPanel>
+        </View>
+
+        <ErrorMessage message={error ?? null} />
+        <View>
+          <Button
+            primary
+            label={confirming ? 'Adding…' : `Add to ${mealLabel} · ${isEstimated ? '~' : ''}${energy} ${energyUnit}`}
+            accessibilityLabel={confirming ? 'Adding meal' : `Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
+            disabled={busy}
+            onPress={() => { hapticSuccess(); onConfirmAll(); }}
+          />
+          <View style={styles.saveAction}>
+            <Button
+              quiet
+              label={naming ? 'Cancel saving' : 'Save as meal'}
+              disabled={busy}
+              onPress={() => { hapticSelection(); setNaming(value => !value); }}
+            />
+          </View>
+          <RevealPanel visible={naming} direction="down">
+            <View style={styles.saveRow} accessibilityElementsHidden={!naming} importantForAccessibility={naming ? 'auto' : 'no-hide-descendants'}>
+              <TextInput
+                accessibilityLabel="Saved meal name"
+                value={mealName ?? title}
+                onChangeText={setMealName}
+                editable={!busy}
+                placeholder="Meal name"
+                placeholderTextColor={colors.muted}
+                returnKeyType="done"
+                onSubmitEditing={save}
+                style={[ui.input, styles.saveInput]}
+              />
+              <Button label={savingMeal ? 'Saving…' : 'Save'} disabled={!canSaveMeal} onPress={save} />
+            </View>
+          </RevealPanel>
+        </View>
       </View>
     </View>
   );
@@ -347,79 +403,96 @@ export interface AIFailedCardProps {
   onDismiss?: (() => void) | undefined;
 }
 export function AIFailedCard({ mealLabel, reasonText, onRetry, onSearchInstead, onDismiss }: AIFailedCardProps) {
-  return <View style={styles.failed}>
-    <View style={styles.failedHead}><DoopIcon name="sparkle" size={17} color={colors.accent} /><Text style={styles.failedLabel}>{mealLabel ? `${mealLabel} · ` : ''}Draft not ready</Text>{onDismiss && <Pressable accessibilityRole="button" accessibilityLabel="Dismiss AI notice" onPress={onDismiss} style={styles.dismissButton}><DoopIcon name="close" size={14} color={colors.muted} /></Pressable>}</View>
-    <Text style={styles.reason}>{reasonText}</Text>
-    <View style={ui.wrap}>{onRetry && <Button label="Retry" quiet onPress={onRetry} />}<Button label="Search instead" quiet onPress={onSearchInstead} /></View>
-  </View>;
+  return (
+    <View style={styles.failed}>
+      <View style={styles.failedHead}>
+        <DoopIcon name="sparkle" size={16} color={colors.accent} />
+        <Text style={styles.failedLabel}>{mealLabel ? `${mealLabel} · ` : ''}Couldn’t estimate</Text>
+        {onDismiss && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss AI notice" onPress={onDismiss} style={styles.iconBtn}>
+            <DoopIcon name="close" size={14} color={colors.muted} />
+          </Pressable>
+        )}
+      </View>
+      <Text style={styles.reason}>{reasonText}</Text>
+      <View style={ui.wrap}>
+        {onRetry && <Button label="Retry" quiet onPress={onRetry} />}
+        <Button label="Search instead" quiet onPress={onSearchInstead} />
+      </View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-  sparkleRow: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(122,162,247,0.38)', backgroundColor: 'rgba(122,162,247,0.09)' },
+  sparkleRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(122,162,247,0.42)', backgroundColor: 'rgba(122,162,247,0.11)' },
   sparkleSummary: { ...fontFace('semibold'), flex: 1, color: colors.ink, fontSize: 13 },
-  sparkleEnd: { ...fontFace('bold'), color: colors.accent, fontSize: 11 },
+  sparklePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.accent },
+  sparklePillText: { ...fontFace('bold'), color: colors.onAccent, fontSize: 11 },
 
-  panelHead: { height: 68, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  node: { width: 40, height: 40, borderRadius: radius.r20, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.well, justifyContent: 'center', alignItems: 'center', marginRight: 4 },
-  mealName: { ...fontFace('semibold'), fontSize: 16, color: colors.ink, flex: 1, minWidth: 0 },
-  loggedEnergy: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], fontSize: 24, color: colors.ink, letterSpacing: -0.48 },
-  deltaPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: 'rgba(122,162,247,0.16)' },
-  deltaText: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], fontSize: 12, color: colors.accent },
+  loadingCard: { backgroundColor: colors.surface, borderWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(122,162,247,0.42)', borderRadius: radius.r16, padding: 14, gap: 12, marginTop: 4, marginBottom: 14 },
+  loadingHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  loadingOrb: { width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(122,162,247,0.12)', borderWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(122,162,247,0.45)', alignItems: 'center', justifyContent: 'center' },
+  loadingHeadCopy: { flex: 1, gap: 1 },
+  loadingTitle: { ...fontFace('bold'), fontSize: 14, color: colors.ink },
+  loadingStage: { ...fontFace('medium'), fontSize: 12, color: colors.accent },
+  cancelChip: { height: 30, paddingHorizontal: 11, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  cancelChipLabel: { ...fontFace('semibold'), fontSize: 12, color: colors.muted },
+  promptQuote: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(26,27,38,0.55)', borderWidth: 1, borderColor: colors.hairline, borderRadius: radius.r12, paddingHorizontal: 11, paddingVertical: 9 },
+  promptQuoteBar: { width: 2, alignSelf: 'stretch', borderRadius: 1, backgroundColor: 'rgba(122,162,247,0.6)' },
+  loadingThumb: { width: 34, height: 34, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+  promptQuoteText: { ...fontFace('medium'), flex: 1, fontSize: 13, lineHeight: 18, color: colors.ink, opacity: 0.9 },
+  phaseStrip: { flexDirection: 'row', gap: 6 },
+  phaseTrack: { flex: 1, height: 3, borderRadius: 999, backgroundColor: colors.track, overflow: 'hidden' },
+  phaseFillDone: { flex: 1, backgroundColor: colors.accent, borderRadius: 999 },
+  phaseFillActive: { flex: 1, backgroundColor: colors.accent, borderRadius: 999 },
+  skelList: { marginTop: 2 },
+  skelRow: { height: 54, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  skelRowDivided: { borderTopWidth: 1, borderTopColor: colors.hairline },
+  skelGlyph: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.hairline, backgroundColor: 'rgba(169,177,214,0.06)' },
+  skelCopy: { flex: 1, gap: 7 },
+  skelBar: { height: 10, borderRadius: 5, backgroundColor: 'rgba(169,177,214,0.14)' },
+  skelSubBar: { height: 8, borderRadius: 4, backgroundColor: 'rgba(169,177,214,0.09)' },
+  skelKcal: { height: 12, width: 36, borderRadius: 5, backgroundColor: 'rgba(169,177,214,0.14)' },
 
-  card: { backgroundColor: colors.surface, borderWidth: 1, borderColor: 'rgba(122,162,247,0.34)', borderRadius: 18, padding: 14, gap: 12, marginTop: 2, marginBottom: 14 },
-  cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  cardTag: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  cardTagText: { ...fontFace('bold'), fontSize: 11, color: colors.accent, letterSpacing: 0.2 },
-  dismissButton: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: -4 },
-  noticeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  noticeText: { flex: 1 },
-  saveForm: { gap: 8 },
+  panelRoot: { marginBottom: 10 },
+  panelHead: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  node: { width: 40, height: 40, borderRadius: radius.r20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: 'rgba(122,162,247,0.52)', backgroundColor: 'rgba(122,162,247,0.08)', justifyContent: 'center', alignItems: 'center' },
+  mealLabel: { ...fontFace('semibold'), fontSize: 16, color: colors.ink, flex: 1 },
+  headLogged: { ...fontFace('medium'), ...tabularNums, fontSize: 12, color: colors.muted },
+  iconBtn: { width: 44, height: 44, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  sheet: { marginTop: 2 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headCopy: { flex: 1, minWidth: 0, gap: 3 },
+  headSub: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  headTag: { ...fontFace('semibold'), fontSize: 12, color: colors.accent },
+  photo: { width: 44, height: 44, borderRadius: 9, borderWidth: 1, borderColor: colors.border },
+  reviewRow: { minHeight: 44, borderTopWidth: 1, borderTopColor: colors.hairline, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  reviewLabel: { ...fontFace('semibold'), color: colors.ink, fontSize: 14, flex: 1 },
+  expandedChevron: { transform: [{ rotate: '180deg' }] },
 
-  photoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  photo: { width: 44, height: 44, borderRadius: 10, borderWidth: 1, borderColor: colors.border },
-
-  itemCard: { backgroundColor: colors.raised, borderWidth: 1, borderColor: colors.hairline, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 11, gap: 10 },
-  itemCardEditing: { borderColor: 'rgba(122,162,247,0.55)' },
-  itemRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  itemCopy: { flex: 1, minWidth: 0, gap: 6 },
-  name: { ...fontFace('semibold'), color: colors.ink, fontSize: 14, lineHeight: 19 },
-  subRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  qtyPill: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 26, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  qtyPillOpen: { borderColor: colors.accent },
-  qtyPillText: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], fontSize: 12, color: colors.ink },
-  qtyPillTextOpen: { color: colors.accent },
-  chevronOpen: { transform: [{ rotate: '180deg' }] },
-  estTag: { ...fontFace('medium'), fontSize: 11, color: colors.muted, opacity: 0.72 },
-  itemRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  itemEnergy: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], color: colors.ink, fontSize: 16, letterSpacing: -0.2 },
-  tilde: { ...fontFace('medium'), color: colors.muted, opacity: 0.65 },
-  energyUnit: { ...fontFace('medium'), fontSize: 11, color: colors.muted, opacity: 0.7 },
-  removeButton: { width: 28, height: 28, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-
-  portionDrawer: { paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.hairline, gap: 8 },
-  presetRow: { flexDirection: 'row', gap: 6 },
-  presetChip: { flex: 1, height: 34, borderRadius: 10, borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
-  presetChipSelected: { borderColor: colors.accent, backgroundColor: 'rgba(122,162,247,0.16)' },
-  presetText: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], fontSize: 12, color: colors.muted },
-  presetTextSelected: { color: colors.accent },
-  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  stepButton: { width: 38, height: 36, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  stepButtonText: { ...fontFace('semibold'), fontSize: 17, color: colors.ink, lineHeight: 20 },
-  qtyInputWrap: { flex: 1, height: 36, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.ground, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 4 },
-  qtyInput: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], flex: 1, color: colors.ink, fontSize: 13, textAlign: 'center', paddingVertical: 0 },
-  qtyInputUnit: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
-
-  askBlock: { gap: 6 },
-  askLabel: { ...fontFace('semibold'), color: colors.muted, fontSize: 11, opacity: 0.8, paddingLeft: 2 },
+  askBlock: { gap: 5 },
+  askLabel: { ...fontFace('medium'), color: colors.muted, fontSize: 11.5, opacity: 0.76 },
   askOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  chip: { minHeight: 34, paddingHorizontal: 13, borderRadius: 999, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.raised, justifyContent: 'center', alignItems: 'center' },
-  chipSelected: { backgroundColor: colors.accent, borderColor: colors.accent },
+  chip: {
+    minHeight: 32,
+    paddingHorizontal: 11,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: 'transparent',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  chipSelected: {
+    backgroundColor: 'rgba(122,162,247,0.14)',
+    borderColor: colors.accent,
+  },
   chipLabel: { ...fontFace('semibold'), fontSize: 12, color: colors.muted },
-  chipLabelSelected: { color: colors.onAccent },
+  chipLabelSelected: { color: colors.accent },
 
-  cta: { height: 48, borderRadius: 14, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  ctaLabel: { ...fontFace('bold'), fontVariant: [...tabularNums.fontVariant], fontSize: 14, color: colors.onAccent, letterSpacing: -0.1 },
+  saveAction: { alignItems: 'center' },
+  saveRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  saveInput: { flex: 1, minWidth: 0 },
 
   failed: { gap: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginVertical: 8 },
   failedHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
