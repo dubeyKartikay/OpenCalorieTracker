@@ -897,6 +897,7 @@ export function FoodRow({
   const expandProgress = useSharedValue(expanded ? 1 : 0);
   const measuredHeight = useSharedValue(0);
   const [bodyMounted, setBodyMounted] = useState(expanded);
+  const [settledOpen, setSettledOpen] = useState(expanded);
   const expandedRef = useRef(expanded);
   const pendingRevealRef = useRef(false);
   const transitionIdRef = useRef(0);
@@ -914,12 +915,23 @@ export function FoodRow({
   } else if (!expanded && bodyMounted && reducedMotion) {
     setBodyMounted(false);
   }
+  if (!expanded && settledOpen) {
+    setSettledOpen(false);
+  } else if (expanded && reducedMotion && !settledOpen) {
+    setSettledOpen(true);
+  }
 
   const notifyExpandedVisible = useCallback((transitionId: number) => {
     if (transitionIdRef.current !== transitionId || !expandedRef.current || !pendingRevealRef.current) return;
     pendingRevealRef.current = false;
     onEnsureVisibleRef.current?.(rowRef.current);
   }, []);
+
+  const finishOpen = useCallback((transitionId: number) => {
+    if (transitionIdRef.current !== transitionId || !expandedRef.current) return;
+    setSettledOpen(true);
+    notifyExpandedVisible(transitionId);
+  }, [notifyExpandedVisible]);
 
   const finishClose = useCallback((transitionId: number) => {
     if (transitionIdRef.current !== transitionId || expandedRef.current) return;
@@ -945,7 +957,7 @@ export function FoodRow({
             1,
             { duration: EXPAND_OPEN_MS, easing: Easing.out(Easing.cubic) },
             finished => {
-              if (finished) scheduleOnRN(notifyExpandedVisible, transitionId);
+              if (finished) scheduleOnRN(finishOpen, transitionId);
             },
           ),
         );
@@ -974,7 +986,7 @@ export function FoodRow({
         },
       ),
     );
-  }, [bodyMounted, chevronProgress, expandProgress, expanded, finishClose, measuredHeight, notifyExpandedVisible, reducedMotion]);
+  }, [bodyMounted, chevronProgress, expandProgress, expanded, finishClose, finishOpen, measuredHeight, notifyExpandedVisible, reducedMotion]);
 
   const handleBodyLayout = useCallback((event: LayoutChangeEvent) => {
     const nextHeight = event.nativeEvent.layout.height;
@@ -993,12 +1005,12 @@ export function FoodRow({
           1,
           { duration: EXPAND_OPEN_MS, easing: Easing.out(Easing.cubic) },
           finished => {
-            if (finished) scheduleOnRN(notifyExpandedVisible, transitionId);
+            if (finished) scheduleOnRN(finishOpen, transitionId);
           },
         ),
       );
     }
-  }, [expandProgress, measuredHeight, notifyExpandedVisible, reducedMotion]);
+  }, [expandProgress, finishOpen, measuredHeight, notifyExpandedVisible, reducedMotion]);
 
   const startDetailHold = useCallback(() => {
     if (disabled || Date.now() < suppressTapUntilRef.current) return;
@@ -1160,7 +1172,10 @@ export function FoodRow({
       expandedBody={
         bodyMounted ? (
           <Animated.View pointerEvents={expanded ? 'auto' : 'none'} style={expandContainerStyle}>
-            <View onLayout={handleBodyLayout}>
+            <View
+              onLayout={handleBodyLayout}
+              style={settledOpen ? undefined : styles.expandMeasureInner}
+            >
               <PortionEditor
                 key={expandSession}
                 food={food}
@@ -1391,6 +1406,7 @@ const styles = StyleSheet.create({
   rowKcal: { marginLeft: 12, marginRight: 6, textAlign: 'right', color: colors.ink, ...fontFace('semibold'), ...tabularNums, fontSize: 17 },
   rowChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
   rowRule: { position: 'absolute', bottom: 0, left: 38, right: 0, height: 1, backgroundColor: colors.hairline },
+  expandMeasureInner: { position: 'absolute', top: 0, left: 0, right: 0 },
   expanded: { position: 'relative', marginLeft: 38, paddingTop: 2, paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.hairline },
   macroBar: { marginTop: 14 },
   macroWordsRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
