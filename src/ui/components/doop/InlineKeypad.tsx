@@ -28,10 +28,11 @@ export interface LibV2UnitRailProps {
   onSelectUnit: (unit: string) => void;
   onAddUnit?: (() => void) | undefined;
   addUnitActive?: boolean | undefined;
+  disabled?: boolean | undefined;
 }
 
 /** Horizontal pill rail for switching the unit a keypad edits. */
-export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, addUnitActive = false }: LibV2UnitRailProps) {
+export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, addUnitActive = false, disabled = false }: LibV2UnitRailProps) {
   return (
     <View style={styles.unitRailRow}>
       <ScrollView
@@ -46,9 +47,10 @@ export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, ad
           return (
             <Pressable
               key={unit}
+              disabled={disabled}
               accessibilityRole="button"
               accessibilityLabel={`Use ${unit}`}
-              accessibilityState={{ selected }}
+              accessibilityState={{ selected, disabled }}
               onPress={() => {
                 hapticSelection();
                 onSelectUnit(unit);
@@ -56,6 +58,7 @@ export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, ad
               style={({ pressed }) => [
                 styles.unitPill,
                 selected && styles.unitPillSelected,
+                disabled && { opacity: 0.45 },
                 pressed && styles.pressed,
               ]}
             >
@@ -68,9 +71,10 @@ export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, ad
       </ScrollView>
       {onAddUnit && (
         <Pressable
+          disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={addUnitActive ? 'Close custom unit form' : 'Add custom unit'}
-          accessibilityState={{ expanded: addUnitActive, selected: addUnitActive }}
+          accessibilityState={{ expanded: addUnitActive, selected: addUnitActive, disabled }}
           onPress={() => {
             hapticSelection();
             onAddUnit();
@@ -78,6 +82,7 @@ export function LibV2UnitRail({ units, selectedUnit, onSelectUnit, onAddUnit, ad
           style={({ pressed }) => [
             styles.addUnit,
             addUnitActive && styles.addUnitActive,
+            disabled && { opacity: 0.45 },
             pressed && styles.pressed,
           ]}
         >
@@ -110,6 +115,7 @@ export interface InlineKeypadProps {
   showReadout?: boolean | undefined;
   /** Drop the card chrome so the keypad can sit inside another card. */
   bare?: boolean | undefined;
+  disabled?: boolean | undefined;
   style?: StyleProp<ViewStyle> | undefined;
 }
 
@@ -169,6 +175,7 @@ export function InlineKeypad({
   digitString = false,
   showReadout,
   bare,
+  disabled = false,
   style,
 }: InlineKeypadProps) {
   const decimalLimit = maxDecimals != null && maxDecimals >= 0 ? maxDecimals : undefined;
@@ -207,18 +214,18 @@ export function InlineKeypad({
           ) : (
             <View style={styles.readoutSpacer} />
           )}
-          {units != null && units.length > 0 && onSelectUnit != null && <LibV2UnitRail units={units} selectedUnit={selectedUnit} onSelectUnit={onSelectUnit} onAddUnit={onAddUnit} />}
+          {units != null && units.length > 0 && onSelectUnit != null && <LibV2UnitRail units={units} selectedUnit={selectedUnit} onSelectUnit={onSelectUnit} onAddUnit={onAddUnit} disabled={disabled} />}
           {onDone != null ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={doneLabel ?? 'Done'}
-              accessibilityState={{ disabled: doneDisabled }}
-              disabled={doneDisabled}
+              accessibilityState={{ disabled: disabled || doneDisabled }}
+              disabled={disabled || doneDisabled}
               onPress={() => {
                 hapticLight();
                 onDone();
               }}
-              style={({ pressed }) => [styles.doneButton, doneDisabled && styles.doneButtonDisabled, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.doneButton, (disabled || doneDisabled) && styles.doneButtonDisabled, pressed && styles.pressed]}
             >
               <Text style={styles.doneLabel}>{doneLabel ?? 'Done'}</Text>
             </Pressable>
@@ -231,20 +238,21 @@ export function InlineKeypad({
           <View key={`row-${rowIndex}`} style={styles.gridRow}>
             {row.map(key => {
               const decimalDisabled = key === DECIMAL && !acceptsDecimal;
+              const keyDisabled = disabled || decimalDisabled;
               const muted = key === BACKSPACE;
               return (
                 <Pressable
                   key={key}
-                  disabled={decimalDisabled}
+                  disabled={keyDisabled}
                   accessibilityRole="button"
-                  accessibilityState={decimalDisabled ? { disabled: true } : undefined}
+                  accessibilityState={keyDisabled ? { disabled: true } : undefined}
                   accessibilityLabel={
                     key === BACKSPACE ? 'Delete last digit' : key === DECIMAL ? 'Decimal point' : key
                   }
                   onPress={() => handleKey(key)}
-                  style={({ pressed }) => [styles.key, decimalDisabled && styles.keyDisabled, pressed && styles.pressed]}
+                  style={({ pressed }) => [styles.key, keyDisabled && styles.keyDisabled, pressed && styles.pressed]}
                 >
-                  {muted ? <DoopIcon name="backspace" size={18} color={colors.muted} /> : <Text style={[styles.keyLabel, decimalDisabled && styles.keyLabelMuted]}>{key}</Text>}
+                  {muted ? <DoopIcon name="backspace" size={18} color={colors.muted} /> : <Text style={[styles.keyLabel, keyDisabled && styles.keyLabelMuted]}>{key}</Text>}
                 </Pressable>
               );
             })}
@@ -271,6 +279,7 @@ export interface NumericEditorProps {
   onConfirm: () => void;
   onCancel: () => void;
   onClear?: (() => void) | undefined;
+  disabled?: boolean | undefined;
   confirmDisabled?: boolean | undefined;
   confirmLabel?: string | undefined;
   cancelLabel?: string | undefined;
@@ -302,6 +311,7 @@ export function NumericEditor({
   onConfirm,
   onCancel,
   onClear,
+  disabled = false,
   confirmDisabled = false,
   confirmLabel = 'Confirm value',
   cancelLabel = 'Cancel',
@@ -339,8 +349,8 @@ export function NumericEditor({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={confirmLabel}
-            accessibilityState={{ disabled: confirmDisabled }}
-            disabled={confirmDisabled}
+            accessibilityState={{ disabled: disabled || confirmDisabled }}
+            disabled={disabled || confirmDisabled}
             onPress={() => {
               hapticLight();
               onConfirm();
@@ -348,20 +358,22 @@ export function NumericEditor({
             style={({ pressed }) => [
               styles.editorBtn,
               styles.editorConfirmBtn,
-              confirmDisabled && styles.doneButtonDisabled,
+              (disabled || confirmDisabled) && styles.doneButtonDisabled,
               pressed && styles.pressed,
             ]}
           >
             <DoopIcon name="check" size={18} color={colors.onAccent} />
           </Pressable>
           <Pressable
+            disabled={disabled}
             accessibilityRole="button"
             accessibilityLabel={cancelLabel}
+            accessibilityState={{ disabled }}
             onPress={() => {
               hapticSelection();
               onCancel();
             }}
-            style={({ pressed }) => [styles.editorBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.editorBtn, disabled && styles.doneButtonDisabled, pressed && styles.pressed]}
           >
             <DoopIcon name="close" size={16} color={colors.muted} />
           </Pressable>
@@ -374,6 +386,7 @@ export function NumericEditor({
           onSelectUnit={onSelectUnit}
           onAddUnit={onAddUnit}
           addUnitActive={showingUnitEditor}
+          disabled={disabled}
         />
       ) : null}
       {showingUnitEditor ? (
@@ -383,6 +396,7 @@ export function NumericEditor({
           <InlineKeypad
             bare
             showReadout={false}
+            disabled={disabled}
             value={value}
             onChange={onChange}
             allowDecimal={allowDecimal}
@@ -396,7 +410,7 @@ export function NumericEditor({
         <View style={styles.editorFooter}>
           {hint ? <Text style={styles.editorHint}>{hint}</Text> : <View style={{ flex: 1 }} />}
           {onClear ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={clearLabel} onPress={onClear} style={styles.editorClearBtn}>
+            <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={clearLabel} accessibilityState={{ disabled }} onPress={onClear} style={[styles.editorClearBtn, disabled && styles.doneButtonDisabled]}>
               <Text style={styles.editorClearText}>{clearLabel}</Text>
             </Pressable>
           ) : null}
