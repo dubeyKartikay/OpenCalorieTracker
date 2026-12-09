@@ -15,7 +15,7 @@ import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
 import { FoodSearchSections, kindOf, useLibrarySharedContext, type FoodAddSubmission } from '../FoodSearch';
-import { reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
+import { isCalorieSearchQuery, isStaleQueryResults, reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
@@ -72,7 +72,9 @@ export function useMealInlineComposer({
     [description, fieldMeal, photo, unit],
   );
   const search = useCatalogSearch(liveQuery);
-  const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
+  const staleQuery = isStaleQueryResults(liveQuery, search.key, search.debouncing);
+  const searchPending = Boolean(liveQuery) && (staleQuery || search.loading);
+  const isCalorieSearch = isCalorieSearchQuery(liveQuery, unit);
   const yoursMatches = useMemo(() => (liveQuery ? (search.value?.yours ?? []) : []), [liveQuery, search.value?.yours]);
   const databaseMatches = useMemo(() => (liveQuery ? (search.value?.database ?? []) : []), [liveQuery, search.value?.database]);
   const visibleFoodKeys = useMemo(() => {
@@ -81,12 +83,12 @@ export function useMealInlineComposer({
     for (const candidate of databaseMatches) keys.add(foodKey(candidate.food));
     return keys;
   }, [databaseMatches, yoursMatches]);
-  if (!searchPending && expandedFoodKey && !visibleFoodKeys.has(expandedFoodKey)) {
+  if (!staleQuery && !search.loading && expandedFoodKey && !visibleFoodKeys.has(expandedFoodKey)) {
     setExpandedFoodKey(null);
   }
   const activeExpandedFoodKey = useMemo(
-    () => reconcileExpandedFoodKey(expandedFoodKey, visibleFoodKeys, searchPending),
-    [expandedFoodKey, searchPending, visibleFoodKeys],
+    () => reconcileExpandedFoodKey(expandedFoodKey, visibleFoodKeys, staleQuery),
+    [expandedFoodKey, staleQuery, visibleFoodKeys],
   );
   const blocked = action.busy || activeDraft.busy;
 
@@ -141,11 +143,11 @@ export function useMealInlineComposer({
   }, [activeDraft, bumpComposerSession, defaultMeal, onNotice, voiceSession]);
 
   const toggleExpandedFood = useCallback((key: string) => {
-    if (blocked || searchPending) return;
+    if (blocked || staleQuery) return;
     voiceSession.cancel();
     Keyboard.dismiss();
     setExpandedFoodKey(old => (old === key ? null : key));
-  }, [blocked, searchPending, voiceSession]);
+  }, [blocked, staleQuery, voiceSession]);
 
   const closeExpandedFood = useCallback((key?: string) => {
     setExpandedFoodKey(old => (key === undefined || old === key ? null : old));
@@ -177,6 +179,7 @@ export function useMealInlineComposer({
     if (!fieldMeal || Platform.OS === 'web') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (capturingHere) activeDraft.cancelCapture();
+      else if (blocked) return true;
       else if (activeExpandedFoodKey) {
         hapticSelection();
         closeExpandedFood();
@@ -186,7 +189,7 @@ export function useMealInlineComposer({
       return true;
     });
     return () => sub.remove();
-  }, [activeDraft, activeExpandedFoodKey, capturingHere, closeExpandedFood, closeField, fieldMeal]));
+  }, [activeDraft, activeExpandedFoodKey, blocked, capturingHere, closeExpandedFood, closeField, fieldMeal]));
 
   const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
     const resolvedInput = captureInput ?? {
@@ -291,7 +294,9 @@ export function useMealInlineComposer({
     setPhoto,
     liveQuery,
     calorieQuery,
+    isCalorieSearch,
     search,
+    staleQuery,
     searchPending,
     yoursMatches,
     databaseMatches,
@@ -832,7 +837,9 @@ export function MealComposerField({
     setPhoto,
     liveQuery,
     calorieQuery,
+    isCalorieSearch,
     search,
+    staleQuery,
     searchPending,
     yoursMatches,
     databaseMatches,
@@ -922,7 +929,7 @@ export function MealComposerField({
         <Button label="Save offline" quiet disabled={blocked} onPress={() => saveOfflinePhoto(meal)} />
       </RevealPanel>
 
-      <ErrorMessage message={search.error ?? sharedError ?? ai.error ?? (fill ? (action.error ?? activeDraft.error) : null)} />
+      <ErrorMessage message={(fill ? (action.error ?? activeDraft.error) : null) ?? search.error ?? ai.error ?? sharedError} />
 
       {!liveQuery ? (
         fill ? (
@@ -941,8 +948,8 @@ export function MealComposerField({
       ) : (
         <>
           <View
-            pointerEvents={searchPending ? 'none' : 'auto'}
-            style={searchPending && hasMatches ? styles.resultsDimmed : undefined}
+            pointerEvents={staleQuery ? 'none' : 'auto'}
+            style={staleQuery && hasMatches ? styles.resultsDimmed : undefined}
           >
             <FoodSearchSections
               yours={yoursMatches}
@@ -951,15 +958,15 @@ export function MealComposerField({
               date={date}
               shared={sharedContext}
               expandedKey={expandedFoodKey}
-              preferDefaultPortion={Boolean(calorieQuery)}
+              preferDefaultPortion={isCalorieSearch}
               resetPortionOnCollapse
               onToggleKey={toggleExpandedFood}
               onCloseKey={closeExpandedFood}
               onSubmitAdd={input => submitFoodAdd(input, composerSession)}
               onBeforeOpenDetail={voiceSession.cancel}
-              onDismissInline={expandedFoodKey && !blocked ? dismissExpanded : undefined}
+              onDismissInline={expandedFoodKey && !blocked && !staleQuery ? dismissExpanded : undefined}
               onEnsureVisible={fill ? ensureResultsVisible : onEnsureVisible}
-              disabled={blocked || searchPending}
+              disabled={blocked || staleQuery}
             />
           </View>
           {searchPending && <Muted style={styles.resultsStatus}>Searching local foods…</Muted>}

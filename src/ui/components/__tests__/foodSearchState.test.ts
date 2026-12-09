@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  isCalorieSearchQuery,
+  isStaleQueryResults,
   parsePinIdList,
   reconcileExpandedFoodKey,
   resolveRowInitialPortion,
@@ -27,13 +29,33 @@ describe('foodSearchState helpers', () => {
     expect(wrongItems.valid).toBe(false);
   });
 
-  it('reconcileExpandedFoodKey clears expanded state during pending searches or when a row leaves results', () => {
+  it('isStaleQueryResults distinguishes previous-query debounce from same-query revision refreshes', () => {
+    // Empty query is never stale.
+    expect(isStaleQueryResults('', 'burg', false)).toBe(false);
+    // Debouncing a new query marks the prior results stale.
+    expect(isStaleQueryResults('burger', 'burg', true)).toBe(true);
+    // Different resolved key is stale even if debouncing just ended.
+    expect(isStaleQueryResults('burger', 'burg', false)).toBe(true);
+    // Same-query refresh (e.g. saving a personal unit bumps revision) is NOT stale.
+    expect(isStaleQueryResults('burger', 'burger', false)).toBe(false);
+  });
+
+  it('isCalorieSearchQuery matches calorie queries independently of photo state', () => {
+    expect(isCalorieSearchQuery('', 'kcal')).toBe(false);
+    expect(isCalorieSearchQuery('burger', 'kcal')).toBe(false);
+    expect(isCalorieSearchQuery('450', 'kcal')).toBe(true);
+    expect(isCalorieSearchQuery('300-400 kcal', 'kcal')).toBe(true);
+    expect(isCalorieSearchQuery('1800 kJ', 'kcal')).toBe(true);
+  });
+
+  it('reconcileExpandedFoodKey clears expanded state for stale queries or dropped rows, but keeps same-query refreshes open', () => {
     const visible = new Set(['pack:veg-burger', 'pack:pizza-burger']);
 
+    // Same-query settled or refreshing (staleQuery = false) keeps the expanded row mounted.
     expect(reconcileExpandedFoodKey('pack:pizza-burger', visible, false)).toBe('pack:pizza-burger');
-    // Stale previous-query rows must not stay expanded while a new search is pending.
+    // Stale previous-query rows must not stay expanded while a new query is pending.
     expect(reconcileExpandedFoodKey('pack:pizza-burger', visible, true)).toBeNull();
-    // When new results omit the previously expanded row, clear the key so Back isn't swallowed.
+    // When refreshed results omit the previously expanded row, clear the key so Back isn't swallowed.
     expect(reconcileExpandedFoodKey('pack:chicken-burger', visible, false)).toBeNull();
     expect(reconcileExpandedFoodKey(null, visible, false)).toBeNull();
   });
@@ -117,18 +139,18 @@ describe('foodSearchState helpers', () => {
       onCommitted: onSecondCommitted,
     });
 
-    expect(secondResult).toBe(false);
+    expect(secondResult).toEqual({ committed: false, error: null });
     expect(secondCommit).not.toHaveBeenCalled();
     expect(onSecondCommitted).not.toHaveBeenCalled();
 
     resolveFirst();
     const firstResult = await firstPromise;
-    expect(firstResult).toBe(true);
+    expect(firstResult).toEqual({ committed: true, error: null });
     expect(firstCommit).toHaveBeenCalledTimes(1);
     expect(onFirstCommitted).toHaveBeenCalledTimes(1);
   });
 
-  it('runSessionGuardedAdd ignores late completions after the composer session changes and skips on error', async () => {
+  it('runSessionGuardedAdd ignores late completions after session changes and surfaces write errors inline', async () => {
     let currentSession = 5;
     let resolveCommit!: () => void;
     const onCommitted = vi.fn();
@@ -144,10 +166,10 @@ describe('foodSearchState helpers', () => {
     // Composer closed/reopened while write was in flight.
     currentSession = 6;
     resolveCommit();
-    expect(await pending).toBe(false);
+    expect(await pending).toEqual({ committed: false, error: null });
     expect(onCommitted).not.toHaveBeenCalled();
 
-    // Failed write must not trigger onCommitted.
+    // Failed write returns error message for inline display and does not trigger onCommitted.
     const failedResult = await runSessionGuardedAdd({
       session: 6,
       getCurrentSession: () => currentSession,
@@ -157,7 +179,7 @@ describe('foodSearchState helpers', () => {
       commit: async () => { throw new Error('disk full'); },
       onCommitted,
     });
-    expect(failedResult).toBe(false);
+    expect(failedResult).toEqual({ committed: false, error: 'disk full' });
     expect(onCommitted).not.toHaveBeenCalled();
   });
 

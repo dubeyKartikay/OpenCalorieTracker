@@ -1,16 +1,17 @@
 import type { ComponentRef } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useActiveDraft, useAIStatus, useAppRuntime, useAsyncResource, useCatalogSearch } from '../../src/app/AppRuntimeContext';
 import { looksLikeMultiFoodCapture } from '../../src/ai';
 import { localDate, mealsForDay, parseRouteDate } from '../../src/app/controller';
-import { diaryEntrySnapshotSchema, foodRecordSchema } from '../../src/domain';
+import { diaryEntrySnapshotSchema, foodRecordSchema, type FoodRecord } from '../../src/domain';
 import { foodKey } from '../../src/storage';
-import { parseCalorieQuery, type SearchCandidate } from '../../src/catalog';
+import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
 import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext } from '../../src/ui/components/FoodSearch';
+import { isCalorieSearchQuery, isStaleQueryResults, parsePinIdList, reconcileExpandedFoodKey } from '../../src/ui/components/foodSearchState';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import { SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
@@ -87,17 +88,44 @@ export default function Library() {
   const search = useCatalogSearch(query);
   const resting = useAsyncResource(useCallback(async () => {
     void revision;
-    const [foods, saved, recent, pinnedRow, pinnedFoodsRow] = await Promise.all([
-      controller.deps.library.listCustomFoods(), controller.listMealTemplates(),
+    const [foodsRes, savedRes, recentRes, pinnedRowRes, pinnedFoodsRowRes] = await Promise.allSettled([
+      controller.deps.library.listCustomFoods(),
+      controller.listMealTemplates(),
       controller.deps.userDb.getAllAsync<{ snapshot_json: string }>("SELECT snapshot_json FROM diary_entries WHERE draft_state='confirmed' ORDER BY occurred_at DESC LIMIT 120"),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins'),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryPinnedFoods'),
     ]);
-    const diaryEntries = recent.map(row => diaryEntrySnapshotSchema.parse(JSON.parse(row.snapshot_json)));
-    const pinnedIds = new Set<string>(pinnedRow ? JSON.parse(pinnedRow.value_json) : []);
-    const pinnedFoods = pinnedFoodsRow ? (JSON.parse(pinnedFoodsRow.value_json) as unknown[]).map(food => foodRecordSchema.parse(food)) : [];
-    const requests = new Map<string, { packId: string | null; id: string; fallback?: typeof pinnedFoods[number] }>();
-    const addRequest = (packId: string | null, id: string, fallback?: typeof pinnedFoods[number]) => {
+    const foods = foodsRes.status === 'fulfilled' ? foodsRes.value : [];
+    const saved = savedRes.status === 'fulfilled' ? savedRes.value : [];
+    const recent = recentRes.status === 'fulfilled' ? recentRes.value : [];
+    const diaryEntries = recent.flatMap(row => {
+      try {
+        const parsed = diaryEntrySnapshotSchema.safeParse(JSON.parse(row.snapshot_json));
+        return parsed.success ? [parsed.data] : [];
+      } catch {
+        return [];
+      }
+    });
+    const parsedPins = pinnedRowRes.status === 'fulfilled'
+      ? parsePinIdList(pinnedRowRes.value?.value_json)
+      : { pinIds: new Set<string>(), valid: false };
+    const pinnedIds = parsedPins.pinIds;
+    const pinnedFoods: FoodRecord[] = [];
+    if (pinnedFoodsRowRes.status === 'fulfilled' && pinnedFoodsRowRes.value?.value_json) {
+      try {
+        const raw = JSON.parse(pinnedFoodsRowRes.value.value_json);
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            const parsed = foodRecordSchema.safeParse(item);
+            if (parsed.success) pinnedFoods.push(parsed.data);
+          }
+        }
+      } catch {
+        // Ignore malformed cached pinned foods without hiding usable Library items.
+      }
+    }
+    const requests = new Map<string, { packId: string | null; id: string; fallback?: FoodRecord }>();
+    const addRequest = (packId: string | null, id: string, fallback?: FoodRecord) => {
       const k = `${packId ?? 'user'}:${id}`;
       if (!requests.has(k)) requests.set(k, { packId, id, ...(fallback ? { fallback } : {}) });
     };
@@ -109,7 +137,7 @@ export default function Library() {
     }
     const records = await Promise.all(
       [...requests.values()].map(req =>
-        controller.deps.catalog.getById(req.packId, req.id).then(food => food ?? req.fallback ?? null),
+        controller.deps.catalog.getById(req.packId, req.id).then(food => food ?? req.fallback ?? null).catch(() => req.fallback ?? null),
       ),
     );
     const unique = new Map<string, SearchCandidate>();
@@ -122,25 +150,44 @@ export default function Library() {
       rest: all.filter(candidate => !isPinned(candidate)),
     };
   }, [controller, revision]));
-  const matchesFilter = ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? kindOf(food) === 'meal' : kindOf(food) === 'food');
-  const yours = search.value?.yours.filter(matchesFilter) ?? [];
-  const database = search.value?.database.filter(matchesFilter) ?? [];
-  const pinnedItems = (resting.value?.pinned ?? []).filter(matchesFilter);
-  const likelyItems = (resting.value?.rest ?? []).filter(matchesFilter);
+  const matchesFilter = useCallback(
+    ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? kindOf(food) === 'meal' : kindOf(food) === 'food'),
+    [filter],
+  );
+  const yours = useMemo(() => (search.value?.yours ?? []).filter(matchesFilter), [matchesFilter, search.value?.yours]);
+  const database = useMemo(() => (search.value?.database ?? []).filter(matchesFilter), [matchesFilter, search.value?.database]);
+  const pinnedItems = useMemo(() => (resting.value?.pinned ?? []).filter(matchesFilter), [matchesFilter, resting.value?.pinned]);
+  const likelyItems = useMemo(() => (resting.value?.rest ?? []).filter(matchesFilter), [matchesFilter, resting.value?.rest]);
   const totalResting = pinnedItems.length + likelyItems.length;
-  const typing = query.trim().length > 0;
-  const isCalorieSearch = Boolean(typing && parseCalorieQuery(query, energyUnit));
+  const trimmedQuery = query.trim();
+  const typing = trimmedQuery.length > 0;
+  const staleQuery = isStaleQueryResults(trimmedQuery, search.key, search.debouncing);
+  const isCalorieSearch = isCalorieSearchQuery(trimmedQuery, energyUnit);
+  const visibleSearchKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of yours) keys.add(foodKey(item.food));
+    for (const item of database) keys.add(foodKey(item.food));
+    return keys;
+  }, [database, yours]);
+  const activeSearchExpanded = useMemo(
+    () => reconcileExpandedFoodKey(expanded, visibleSearchKeys, staleQuery),
+    [expanded, staleQuery, visibleSearchKeys],
+  );
+  if (typing && !staleQuery && !search.loading && expanded && !visibleSearchKeys.has(expanded)) {
+    setExpanded(null);
+  }
   const dismissInline = () => {
     setExpanded(null);
     setCustomFoodOpen(false);
     Keyboard.dismiss();
   };
-  const hasInlineOpen = Boolean(expanded) || customFoodOpen;
+  const hasInlineOpen = Boolean(typing ? activeSearchExpanded : expanded) || customFoodOpen;
   const toggleRowKey = useCallback((key: string) => {
+    if (typing && staleQuery) return;
     Keyboard.dismiss();
     setCustomFoodOpen(false);
     setExpanded(old => (old === key ? null : key));
-  }, []);
+  }, [staleQuery, typing]);
   const closeRowKey = useCallback((key: string) => {
     setExpanded(old => (old === key ? null : old));
   }, []);
@@ -210,21 +257,27 @@ export default function Library() {
       }} />}
       <ErrorMessage message={search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
       {typing ? <>
-        <FoodSearchSections
-          yours={yours}
-          database={database}
-          meal={meal}
-          date={targetDate}
-          shared={sharedContext}
-          expandedKey={expanded}
-          preferDefaultPortion={isCalorieSearch}
-          onToggleKey={toggleRowKey}
-          onCloseKey={closeRowKey}
-          onDismissInline={hasInlineOpen ? dismissInline : undefined}
-          onEnsureVisible={ensureVisible}
-        />
-        {(search.loading || search.debouncing) && <Muted>Searching local foods…</Muted>}
-        {!search.loading && !search.debouncing && !yours.length && !database.length && <View style={{ gap: 8 }}>
+        <View
+          pointerEvents={staleQuery ? 'none' : 'auto'}
+          style={staleQuery && (yours.length > 0 || database.length > 0) ? styles.resultsDimmed : undefined}
+        >
+          <FoodSearchSections
+            yours={yours}
+            database={database}
+            meal={meal}
+            date={targetDate}
+            shared={sharedContext}
+            expandedKey={activeSearchExpanded}
+            preferDefaultPortion={isCalorieSearch}
+            disabled={staleQuery}
+            onToggleKey={toggleRowKey}
+            onCloseKey={closeRowKey}
+            onDismissInline={hasInlineOpen && !staleQuery ? dismissInline : undefined}
+            onEnsureVisible={ensureVisible}
+          />
+        </View>
+        {(staleQuery || search.loading) && <Muted>Searching local foods…</Muted>}
+        {!staleQuery && !search.loading && !yours.length && !database.length && <View style={{ gap: 8 }}>
           <Muted>{filter === 'Meals' ? 'No matching meals.' : 'No matching foods.'}</Muted>
           {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
             <Text style={styles.linkText}>Download food packs →</Text>
@@ -303,6 +356,7 @@ const styles = StyleSheet.create({
   mealOption: { width: '48%', height: 44, borderRadius: radius.r8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   optionText: { ...fontFace('semibold'), fontSize: 11, color: colors.ink },
   emptyNote: { marginTop: 12 },
+  resultsDimmed: { opacity: 0.45 },
   create: { marginTop: 20 },
   newMealLink: { minHeight: 44, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colors.hairline },
   linkText: { ...fontFace('semibold'), color: colors.accent, fontSize: 13 },

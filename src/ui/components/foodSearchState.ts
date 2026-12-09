@@ -1,3 +1,4 @@
+import { parseCalorieQuery, type EnergyUnit } from '../../catalog/calorieQuery';
 import type { Quantity } from '../../domain';
 
 /**
@@ -21,15 +22,38 @@ export function parsePinIdList(rawJson: string | null | undefined): { pinIds: Se
 }
 
 /**
- * Ensures an expanded row key stays active only when search results are settled
- * and still contain that row. Prevents stale keys from consuming Back presses.
+ * True when rendered search results belong to a different query than `liveQuery`
+ * (during input debounce or before the new query key takes over), and false during
+ * same-query revision refreshes (e.g. saving a personal unit or toggling a pin).
+ */
+export function isStaleQueryResults(
+  liveQuery: string,
+  resolvedKey: string | undefined,
+  debouncing: boolean,
+): boolean {
+  const normalized = liveQuery.trim();
+  if (!normalized) return false;
+  return debouncing || resolvedKey !== normalized;
+}
+
+/** True when the catalog search will run in calorie-matching mode for this query. */
+export function isCalorieSearchQuery(liveQuery: string, energyUnit: EnergyUnit): boolean {
+  const normalized = liveQuery.trim();
+  if (!normalized) return false;
+  return parseCalorieQuery(normalized, energyUnit) !== null;
+}
+
+/**
+ * Ensures an expanded row key stays active only when search results belong to the
+ * current query and still contain that row. Keeps the row mounted across same-query
+ * revision refreshes while clearing stale keys when results change.
  */
 export function reconcileExpandedFoodKey(
   expandedKey: string | null,
   visibleKeys: ReadonlySet<string>,
-  searchPending: boolean,
+  staleQuery: boolean,
 ): string | null {
-  if (!expandedKey || searchPending) return null;
+  if (!expandedKey || staleQuery) return null;
   return visibleKeys.has(expandedKey) ? expandedKey : null;
 }
 
@@ -66,10 +90,16 @@ export interface SessionGuardedAddOptions {
   onCommitted: () => void;
 }
 
+export interface SessionGuardedAddResult {
+  committed: boolean;
+  error: string | null;
+}
+
 /**
  * Runs a food-add commit inside the composer's single-flight lock so switching
  * rows or unmounting an individual row editor cannot drop completion or start
- * a competing write. Late completions from closed/reopened sessions are ignored.
+ * a competing write. Late completions from closed/reopened sessions are ignored,
+ * and write errors are returned so the submitting row can show them inline.
  */
 export async function runSessionGuardedAdd({
   session,
@@ -77,17 +107,25 @@ export async function runSessionGuardedAdd({
   runExclusive,
   commit,
   onCommitted,
-}: SessionGuardedAddOptions): Promise<boolean> {
-  if (getCurrentSession() !== session) return false;
+}: SessionGuardedAddOptions): Promise<SessionGuardedAddResult> {
+  if (getCurrentSession() !== session) {
+    return { committed: false, error: null };
+  }
   let committed = false;
+  let error: string | null = null;
   await runExclusive(async () => {
     if (getCurrentSession() !== session) return;
-    await commit();
-    committed = true;
+    try {
+      await commit();
+      committed = true;
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+      throw reason;
+    }
   });
   if (committed && getCurrentSession() === session) {
     onCommitted();
-    return true;
+    return { committed: true, error: null };
   }
-  return false;
+  return { committed: false, error };
 }

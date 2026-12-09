@@ -30,7 +30,7 @@ import {
   type CustomBaseUnit,
 } from './customUnitMath';
 import { LearnedPortionChips, MacroProportionBar, MealDestinationPills, NumericEditor } from './doop';
-import { parsePinIdList, resolveRowInitialPortion } from './foodSearchState';
+import { parsePinIdList, resolveRowInitialPortion, type SessionGuardedAddResult } from './foodSearchState';
 import { SwipeToPinRow } from './gestures';
 import { DoopIcon, inferFoodGlyph } from './DoopIcons';
 import { energy, energyValue, ErrorMessage, number } from './primitives';
@@ -278,11 +278,11 @@ interface PortionEditorProps {
   mealSections?: string[] | undefined;
   onClose?: () => void;
   onAdded?: (meals: string[]) => void;
-  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<boolean>) | undefined;
+  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<SessionGuardedAddResult>) | undefined;
   onDetailHoldStart?: () => void; onDetailHoldEnd?: () => void; onDetailHoldOpen?: () => void;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
 }
-export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], entriesReady = true, disabled = false, energyUnit: providedEnergyUnit, mealSections: providedMealSections, onAdded, onSubmitAdd, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
+export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], disabled = false, energyUnit: providedEnergyUnit, mealSections: providedMealSections, onAdded, onSubmitAdd, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
   const { controller } = useAppRuntime();
   const hasProvidedPrefs = providedEnergyUnit !== undefined && providedMealSections !== undefined;
   const revision = controller.getRevision();
@@ -387,7 +387,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     });
   };
   const submitAdd = () => void action.run(async () => {
-    if (disabled || !entriesReady) return;
+    if (disabled) return;
     if (!valid) throw new Error('Enter an amount greater than zero.');
     if (orderedSelectedMeals.length === 0) throw new Error('Select at least one meal.');
     const payload: FoodAddSubmission = {
@@ -397,8 +397,9 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
       ...(date ? { date } : {}),
     };
     if (onSubmitAdd) {
-      const committed = await onSubmitAdd(payload);
-      if (!committed || !mountedRef.current) return;
+      const result = await onSubmitAdd(payload);
+      if (result.error) throw new Error(result.error);
+      if (!result.committed || !mountedRef.current) return;
       change(current);
       setTypedState(null);
       setAddingUnit(false);
@@ -424,12 +425,13 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   const partNames = data.value?.parts?.map(part => part.food.name).join(' · ') ?? '';
   const energyText = nutrients ? energy(nutrients.kcal, energyUnit) : null;
   const addButtonLabel = formatAddToMealsLabel(orderedSelectedMeals, energyText);
-  const addDisabled = disabled || !valid || !entriesReady || orderedSelectedMeals.length === 0 || action.busy || preview.loading || addingUnit || !nutrients;
+  const editorLocked = disabled || action.busy;
+  const addDisabled = editorLocked || !valid || orderedSelectedMeals.length === 0 || preview.loading || addingUnit || !nutrients;
 
   return <View style={styles.expanded}>
     <LearnedPortionChips
       variant="calm"
-      disabled={disabled || action.busy}
+      disabled={editorLocked}
       portions={displayedPortions.map(portion => ({
         label: labelOf(portion),
         energyLabel: energy(portion.kcal, energyUnit),
@@ -447,6 +449,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     />
     {typed != null && (
       <NumericEditor
+        disabled={editorLocked}
         value={typed}
         placeholder={number(selected.amount, 2)}
         onChange={value => setTypedState({ unit: selected.unit, value })}
@@ -471,14 +474,15 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
         }
         maxDecimals={2}
         allowEmpty
-        confirmDisabled={!hasTyped || !valid || action.busy}
+        confirmDisabled={editorLocked || !hasTyped || !valid}
         confirmLabel="Apply custom portion"
         cancelLabel="Close custom portion"
         onConfirm={() => {
-          if (!valid) return;
+          if (editorLocked || !valid) return;
           selectPortion(current);
         }}
         onCancel={() => {
+          if (editorLocked) return;
           setAddingUnit(false);
           setTypedState(null);
         }}
@@ -486,10 +490,11 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
       />
     )}
     <Pressable
+      disabled={editorLocked}
       delayLongPress={HOLD_OPEN_DELAY_MS}
-      onPressIn={onDetailHoldStart}
+      onPressIn={editorLocked ? undefined : onDetailHoldStart}
       onPressOut={onDetailHoldEnd}
-      onLongPress={onDetailHoldOpen}
+      onLongPress={editorLocked ? undefined : onDetailHoldOpen}
     >
       <MacroProportionBar proteinG={nutrients?.protein_g ?? 0} carbsG={nutrients?.carbs_g ?? 0} fatG={nutrients?.fat_g ?? 0} height={4} gap={2} style={styles.macroBar} />
       <View style={styles.macroWordsRow}>
@@ -536,10 +541,12 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     {partNames ? (
       <View style={styles.footerRow}>
         <Pressable
+          disabled={editorLocked}
           accessibilityRole="link"
           accessibilityLabel={`Edit meal ${food.name}`}
+          accessibilityState={{ disabled: editorLocked }}
           onPress={() => router.push({ pathname: '/meals/[id]', params: { id: food.id.slice(5), meal, ...(date ? { date } : {}) } })}
-          style={({ pressed }) => [styles.partsLink, pressed && { opacity: 0.7 }]}
+          style={({ pressed }) => [styles.partsLink, editorLocked && { opacity: 0.45 }, pressed && !editorLocked && { opacity: 0.7 }]}
         >
           <Text numberOfLines={1} style={styles.partsText}>{partNames}</Text>
           <DoopIcon name="chevronRight" size={16} color={colors.muted} />
@@ -622,7 +629,7 @@ export function useLibrarySharedContext(
     if (!enabled) return null;
     const [globalUnitsRes, dayDataRes, pinnedRowRes, savedMealsRes, learnedRowsRes] = await Promise.allSettled([
       controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
-      hasProvidedEntries ? Promise.resolve(null) : controller.day(targetDate),
+      hasProvidedEntries ? Promise.resolve(null) : controller.deps.diary.getDiaryDay(targetDate),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
       controller.listMealTemplates(),
       controller.deps.library.listAllLearnedPortions(),
@@ -636,7 +643,7 @@ export function useLibrarySharedContext(
 
     const entriesByFoodKey = new Map<string, DiaryEntrySnapshot[]>();
     if (dayDataRes.status === 'fulfilled') {
-      for (const entry of dayDataRes.value?.day?.entries ?? []) {
+      for (const entry of dayDataRes.value?.entries ?? []) {
         const k = foodKey(entry.food);
         const list = entriesByFoodKey.get(k);
         if (list) list.push(entry);
@@ -681,7 +688,6 @@ export function useLibrarySharedContext(
     return {
       globalUnits,
       entriesByFoodKey,
-      entriesReady: hasProvidedEntries || dayDataRes.status === 'fulfilled',
       pinReady: pinValid && savedMealsValid,
       pinIds,
       savedMealPins,
@@ -691,7 +697,7 @@ export function useLibrarySharedContext(
   }, [controller, enabled, hasProvidedEntries, revision, targetDate]), `library-shared:${enabled ? targetDate : 'idle'}:${hasProvidedEntries ? 'provided' : 'fetched'}`);
 
   const sharedContext = useMemo<LibrarySharedContext>(() => ({
-    ready: hasProvidedEntries || Boolean(shared.value?.entriesReady),
+    ready: true,
     pinReady: Boolean(shared.value?.pinReady),
     globalUnits: shared.value?.globalUnits ?? EMPTY_UNITS,
     entriesByFoodKey: providedEntriesMap ?? shared.value?.entriesByFoodKey ?? EMPTY_ENTRIES_MAP,
@@ -700,7 +706,7 @@ export function useLibrarySharedContext(
     learnedByFoodKey: shared.value?.learnedByFoodKey ?? EMPTY_LEARNED_MAP,
     energyUnit,
     meals,
-  }), [energyUnit, hasProvidedEntries, meals, providedEntriesMap, shared.value]);
+  }), [energyUnit, meals, providedEntriesMap, shared.value]);
 
   return { sharedContext, error: shared.error ?? shared.value?.warning ?? null, preferences };
 }
@@ -757,7 +763,7 @@ export function FoodRow({
   onToggle: () => void;
   onClose?: () => void;
   onAdded?: ((meals: string[]) => void) | undefined;
-  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<boolean>) | undefined;
+  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<SessionGuardedAddResult>) | undefined;
   onBeforeOpenDetail?: (() => void) | undefined;
   disabled?: boolean | undefined;
   preferDefaultPortion?: boolean | undefined;
@@ -787,10 +793,13 @@ export function FoodRow({
   const targetDate = date ?? localDate();
   const portionScope = `${meal}:${targetDate}:${preferDefaultPortion ? 'default' : 'usual'}`;
   const [chosenState, setChosenState] = useState<{ scope: string; quantity: Quantity } | null>(null);
+  const [expandSession, setExpandSession] = useState(0);
   const [wasExpanded, setWasExpanded] = useState(expanded);
   if (expanded !== wasExpanded) {
     setWasExpanded(expanded);
-    if (!expanded && resetPortionOnCollapse && chosenState !== null) {
+    if (expanded) {
+      setExpandSession(current => current + 1);
+    } else if (resetPortionOnCollapse && chosenState !== null) {
       setChosenState(null);
     }
   }
@@ -807,7 +816,7 @@ export function FoodRow({
     const [globalUnitsRes, learnedRes, dayDataRes, pinsRes, savedRes] = await Promise.allSettled([
       controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
       controller.deps.library.listLearnedPortions(key),
-      controller.day(targetDate),
+      controller.deps.diary.getDiaryDay(targetDate),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
       kindOf(candidateFood) === 'meal' ? controller.getMealTemplate(candidateFood.id.slice(5)) : Promise.resolve(null),
     ]);
@@ -819,9 +828,8 @@ export function FoodRow({
       learned: learnedRes.status === 'fulfilled' ? learnedRes.value : undefined,
       fallbackGlobalUnits: globalUnitsRes.status === 'fulfilled' ? globalUnitsRes.value : EMPTY_UNITS,
       fallbackEntries: dayDataRes.status === 'fulfilled'
-        ? (dayDataRes.value.day?.entries.filter(entry => foodKey(entry.food) === key) ?? [])
+        ? (dayDataRes.value?.entries.filter(entry => foodKey(entry.food) === key) ?? [])
         : [],
-      fallbackEntriesReady: dayDataRes.status === 'fulfilled',
       fallbackPinReady: parsedPins.valid && savedRes.status === 'fulfilled',
       fallbackPinned: saved?.pinned ?? parsedPins.pinIds.has(key),
     };
@@ -843,7 +851,6 @@ export function FoodRow({
     () => (chosen && validUnits.includes(chosen.unit) ? chosen : null),
     [chosen, validUnits],
   );
-  const entriesReady = shared ? shared.ready : Boolean(rowMeta.value?.fallbackEntriesReady);
   const pinReady = shared ? shared.pinReady : Boolean(rowMeta.value?.fallbackPinReady);
   const sharedEntries = shared ? shared.entriesByFoodKey.get(key) : undefined;
   const fallbackEntries = rowMeta.value?.fallbackEntries;
@@ -892,6 +899,7 @@ export function FoodRow({
   const [bodyMounted, setBodyMounted] = useState(expanded);
   const expandedRef = useRef(expanded);
   const pendingRevealRef = useRef(false);
+  const transitionIdRef = useRef(0);
   const onEnsureVisibleRef = useRef(onEnsureVisible);
 
   useEffect(() => {
@@ -907,13 +915,19 @@ export function FoodRow({
     setBodyMounted(false);
   }
 
-  const notifyExpandedVisible = useCallback(() => {
-    if (!expandedRef.current || !pendingRevealRef.current) return;
+  const notifyExpandedVisible = useCallback((transitionId: number) => {
+    if (transitionIdRef.current !== transitionId || !expandedRef.current || !pendingRevealRef.current) return;
     pendingRevealRef.current = false;
     onEnsureVisibleRef.current?.(rowRef.current);
   }, []);
 
+  const finishClose = useCallback((transitionId: number) => {
+    if (transitionIdRef.current !== transitionId || expandedRef.current) return;
+    setBodyMounted(false);
+  }, []);
+
   useEffect(() => {
+    const transitionId = ++transitionIdRef.current;
     cancelAnimation(chevronProgress);
     cancelAnimation(expandProgress);
     if (expanded) {
@@ -921,7 +935,7 @@ export function FoodRow({
       if (reducedMotion) {
         chevronProgress.set(1);
         expandProgress.set(1);
-        if (measuredHeight.value > 0) notifyExpandedVisible();
+        if (measuredHeight.value > 0) notifyExpandedVisible(transitionId);
         return;
       }
       chevronProgress.set(withTiming(1, { duration: EXPAND_OPEN_MS, easing: Easing.out(Easing.cubic) }));
@@ -931,7 +945,7 @@ export function FoodRow({
             1,
             { duration: EXPAND_OPEN_MS, easing: Easing.out(Easing.cubic) },
             finished => {
-              if (finished) scheduleOnRN(notifyExpandedVisible);
+              if (finished) scheduleOnRN(notifyExpandedVisible, transitionId);
             },
           ),
         );
@@ -956,11 +970,11 @@ export function FoodRow({
         0,
         { duration: closeDuration, easing: Easing.out(Easing.cubic) },
         finished => {
-          if (finished) scheduleOnRN(setBodyMounted, false);
+          if (finished) scheduleOnRN(finishClose, transitionId);
         },
       ),
     );
-  }, [bodyMounted, chevronProgress, expandProgress, expanded, measuredHeight, notifyExpandedVisible, reducedMotion]);
+  }, [bodyMounted, chevronProgress, expandProgress, expanded, finishClose, measuredHeight, notifyExpandedVisible, reducedMotion]);
 
   const handleBodyLayout = useCallback((event: LayoutChangeEvent) => {
     const nextHeight = event.nativeEvent.layout.height;
@@ -968,8 +982,9 @@ export function FoodRow({
     const prevHeight = measuredHeight.value;
     measuredHeight.set(nextHeight);
     if (!expandedRef.current) return;
+    const transitionId = transitionIdRef.current;
     if (reducedMotion) {
-      if (pendingRevealRef.current) notifyExpandedVisible();
+      if (pendingRevealRef.current) notifyExpandedVisible(transitionId);
       return;
     }
     if (prevHeight <= 0 && expandProgress.value < 0.01) {
@@ -978,7 +993,7 @@ export function FoodRow({
           1,
           { duration: EXPAND_OPEN_MS, easing: Easing.out(Easing.cubic) },
           finished => {
-            if (finished) scheduleOnRN(notifyExpandedVisible);
+            if (finished) scheduleOnRN(notifyExpandedVisible, transitionId);
           },
         ),
       );
@@ -1059,7 +1074,7 @@ export function FoodRow({
     const progress = expandProgress.value;
     const height = measuredHeight.value;
     if (progress >= 0.999) {
-      return { opacity: 1 };
+      return { height: 'auto' as const, opacity: 1, overflow: 'visible' as const };
     }
     if (height <= 0) {
       return { height: 0, opacity: 0, overflow: 'hidden' as const };
@@ -1147,6 +1162,7 @@ export function FoodRow({
           <Animated.View pointerEvents={expanded ? 'auto' : 'none'} style={expandContainerStyle}>
             <View onLayout={handleBodyLayout}>
               <PortionEditor
+                key={expandSession}
                 food={food}
                 meal={meal}
                 date={targetDate}
@@ -1155,7 +1171,6 @@ export function FoodRow({
                 onFoodChange={next => setUpdatedFood({ base: candidateFood, food: next })}
                 onPreviewChange={setLivePreview}
                 entries={entries}
-                entriesReady={entriesReady}
                 disabled={disabled}
                 energyUnit={energyUnit}
                 mealSections={mealSections}
@@ -1190,7 +1205,7 @@ export interface FoodSearchSectionsProps {
   onToggleKey: (key: string) => void;
   onCloseKey?: ((key: string) => void) | undefined;
   onAdded?: ((meals: string[]) => void) | undefined;
-  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<boolean>) | undefined;
+  onSubmitAdd?: ((input: FoodAddSubmission) => Promise<SessionGuardedAddResult>) | undefined;
   onBeforeOpenDetail?: (() => void) | undefined;
   onDismissInline?: (() => void) | undefined;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
