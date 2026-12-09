@@ -1,4 +1,5 @@
 import { parseCalorieQuery, type EnergyUnit } from '../../catalog/calorieQuery';
+import type { SearchKind } from '../../catalog/types';
 import type { Quantity } from '../../domain';
 
 /**
@@ -251,25 +252,89 @@ export function computeBucketDisclosureSlice<T>(
   };
 }
 
+export interface PendingPageRequest {
+  scopeKey: string;
+  bucket: SearchBucket;
+  nextYoursLimit: number;
+  nextDatabaseLimit: number;
+  targetFetchLimit: number;
+}
+
+export interface FailedPageRequest {
+  scopeKey: string;
+  bucket: SearchBucket;
+  error: string;
+}
+
+export interface PaginatedSearchState {
+  scopeKey: string;
+  disclosure: SearchDisclosureState;
+  pendingRequest: PendingPageRequest | null;
+  failedRequest: FailedPageRequest | null;
+}
+
+export function makeSearchScopeKey(query: string, kind: SearchKind = 'all'): string {
+  const normalized = query.trim();
+  if (!normalized) return '';
+  return kind === 'all' ? normalized : `${normalized}\0${kind}`;
+}
+
+export function createPaginatedSearchState(
+  query: string,
+  kind: SearchKind = 'all',
+  config?: SearchDisclosureConfig,
+): PaginatedSearchState {
+  const scopeKey = makeSearchScopeKey(query, kind);
+  return {
+    scopeKey,
+    disclosure: createInitialDisclosureState(scopeKey, config),
+    pendingRequest: null,
+    failedRequest: null,
+  };
+}
+
 /**
- * Advances one bucket by its step size and bumps the catalog `fetchLimit` only
- * when the requested window reaches past the currently loaded pool.
+ * Resets disclosure and any pending/failed page request whenever the normalized
+ * query or Library kind filter changes so returning to a previous query starts
+ * fresh at the initial section caps.
+ */
+export function syncPaginatedSearchScope(
+  state: PaginatedSearchState,
+  query: string,
+  kind: SearchKind = 'all',
+  config?: SearchDisclosureConfig,
+): PaginatedSearchState {
+  const nextScopeKey = makeSearchScopeKey(query, kind);
+  if (state.scopeKey === nextScopeKey) return state;
+  return createPaginatedSearchState(query, kind, config);
+}
+
+/**
+ * Advances one bucket by its actual reveal count (clamped to the step size) and
+ * bumps the catalog `fetchLimit` only when the source reports additional rows.
  */
 export function advanceBucketDisclosure(
   state: SearchDisclosureState,
   activeQuery: string,
   bucket: SearchBucket,
   options?: {
+    revealCount?: number | undefined;
+    hasMoreFromSource?: boolean | undefined;
     needsMoreFromSource?: boolean | undefined;
     config?: SearchDisclosureConfig | undefined;
   },
 ): SearchDisclosureState {
   const cfg = normalizeSearchDisclosureConfig(options?.config);
   const current = resolveDisclosureState(state, activeQuery, cfg);
-  const nextBucketLimit = bucket === 'yours'
-    ? current.yoursLimit + cfg.yoursStep
-    : current.databaseLimit + cfg.databaseStep;
-  const shouldFetchMore = Boolean(options?.needsMoreFromSource) || nextBucketLimit > current.fetchLimit;
+  const bucketStep = bucket === 'yours' ? cfg.yoursStep : cfg.databaseStep;
+  const revealDelta = options?.revealCount !== undefined
+    ? Math.max(1, Math.min(bucketStep, Math.floor(options.revealCount)))
+    : bucketStep;
+  const currentLimit = bucket === 'yours' ? current.yoursLimit : current.databaseLimit;
+  const nextBucketLimit = currentLimit + revealDelta;
+  const sourceHasMore = options?.hasMoreFromSource ?? options?.needsMoreFromSource ?? true;
+  const shouldFetchMore = Boolean(options?.needsMoreFromSource)
+    || (Boolean(sourceHasMore) && nextBucketLimit > current.fetchLimit);
   const nextFetchLimit = shouldFetchMore
     ? Math.max(current.fetchLimit + cfg.fetchStep, nextBucketLimit)
     : current.fetchLimit;
@@ -280,4 +345,107 @@ export function advanceBucketDisclosure(
     databaseLimit: bucket === 'database' ? nextBucketLimit : current.databaseLimit,
     fetchLimit: nextFetchLimit,
   };
+}
+
+/**
+ * Pure state transition for tapping a section's `Show more` pill:
+ * - Ignores duplicate taps while a page request is already in flight.
+ * - Commits local-slice reveals immediately without issuing a catalog query.
+ * - Keeps the committed disclosure caps intact when a catalog fetch is needed so
+ *   a failure preserves visible rows and retries the exact same target limit.
+ */
+export function planShowMoreTransition(
+  state: PaginatedSearchState,
+  activeQuery: string,
+  kind: SearchKind,
+  bucket: SearchBucket,
+  options?: {
+    revealCount?: number | undefined;
+    hasMoreFromSource?: boolean | undefined;
+    needsMoreFromSource?: boolean | undefined;
+    config?: SearchDisclosureConfig | undefined;
+  },
+): { state: PaginatedSearchState; fetchTargetLimit: number | null } {
+  const cfg = normalizeSearchDisclosureConfig(options?.config);
+  const current = syncPaginatedSearchScope(state, activeQuery, kind, cfg);
+  if (current.pendingRequest !== null) {
+    return { state: current, fetchTargetLimit: null };
+  }
+  const nextDisclosure = advanceBucketDisclosure(current.disclosure, current.scopeKey, bucket, {
+    ...options,
+    config: cfg,
+  });
+  const requiresFetch = nextDisclosure.fetchLimit > current.disclosure.fetchLimit;
+  if (!requiresFetch) {
+    return {
+      state: {
+        ...current,
+        disclosure: nextDisclosure,
+        pendingRequest: null,
+        failedRequest: current.failedRequest?.bucket === bucket ? null : current.failedRequest,
+      },
+      fetchTargetLimit: null,
+    };
+  }
+  return {
+    state: {
+      ...current,
+      pendingRequest: {
+        scopeKey: current.scopeKey,
+        bucket,
+        nextYoursLimit: nextDisclosure.yoursLimit,
+        nextDatabaseLimit: nextDisclosure.databaseLimit,
+        targetFetchLimit: nextDisclosure.fetchLimit,
+      },
+      failedRequest: null,
+    },
+    fetchTargetLimit: nextDisclosure.fetchLimit,
+  };
+}
+
+export function commitShowMore(
+  state: PaginatedSearchState,
+  scopeKey: string,
+  resolvedLimit: number,
+): PaginatedSearchState {
+  const pending = state.pendingRequest;
+  if (!pending || pending.scopeKey !== scopeKey || resolvedLimit < pending.targetFetchLimit) {
+    return state;
+  }
+  return {
+    scopeKey: state.scopeKey,
+    disclosure: {
+      query: state.scopeKey,
+      yoursLimit: pending.nextYoursLimit,
+      databaseLimit: pending.nextDatabaseLimit,
+      fetchLimit: pending.targetFetchLimit,
+    },
+    pendingRequest: null,
+    failedRequest: null,
+  };
+}
+
+export function failShowMore(
+  state: PaginatedSearchState,
+  scopeKey: string,
+  error: string,
+): PaginatedSearchState {
+  const pending = state.pendingRequest;
+  if (!pending || pending.scopeKey !== scopeKey) {
+    return state;
+  }
+  return {
+    ...state,
+    pendingRequest: null,
+    failedRequest: {
+      scopeKey,
+      bucket: pending.bucket,
+      error,
+    },
+  };
+}
+
+export function clearPendingShowMore(state: PaginatedSearchState): PaginatedSearchState {
+  if (!state.pendingRequest) return state;
+  return { ...state, pendingRequest: null };
 }

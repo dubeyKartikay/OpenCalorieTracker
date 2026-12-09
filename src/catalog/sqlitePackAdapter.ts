@@ -52,50 +52,156 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    if (options.kind === 'meal') return [];
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
       const orderSql = calorieQuery.isRange
-        ? 'ORDER BY serving_kcal ASC, id ASC LIMIT ?'
-        : 'ORDER BY ABS(serving_kcal - ?) ASC, id ASC LIMIT ?';
-      const params = calorieQuery.isRange
-        ? [calorieQuery.minKcal, calorieQuery.maxKcal, limit]
-        : [calorieQuery.minKcal, calorieQuery.maxKcal, calorieQuery.targetKcal, limit];
-      const rows = await this.db.getAllAsync<Record<string, unknown>>(`SELECT * FROM (
-        SELECT foods.*,
-          CASE
-            WHEN basis = 'per_serving' THEN kcal
-            WHEN basis = 'per_100ml' THEN kcal * COALESCE(serving_ml, 100.0) / 100.0
-            ELSE kcal * COALESCE(serving_g, 100.0) / 100.0
-          END AS serving_kcal
-        FROM foods
-      ) WHERE serving_kcal BETWEEN ? AND ? ${orderSql}`, ...params);
-      return Promise.all(rows.map(async (row, index) => {
-        const food = await this.hydrate(row);
-        return {
-          food, bucket: this.bucket, sourceLabel: this.meta.name, packPriority: this.priority,
-          matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
-          matchedAlias: null, prepStateMatch: false, withinPackRank: index,
-        };
-      }));
+        ? 'ORDER BY serving_kcal ASC, id ASC'
+        : 'ORDER BY ABS(serving_kcal - ?) ASC, id ASC';
+      const baseParams = calorieQuery.isRange
+        ? [calorieQuery.minKcal, calorieQuery.maxKcal]
+        : [calorieQuery.minKcal, calorieQuery.maxKcal, calorieQuery.targetKcal];
+      const chunkSize = Math.max(limit, 32);
+      const collected: SearchCandidate[] = [];
+      const seenIds = new Set<string>();
+      let offset = 0;
+
+      while (collected.length < limit) {
+        const rows = await this.db.getAllAsync<Record<string, unknown>>(
+          `SELECT * FROM (
+            SELECT foods.*,
+              CASE
+                WHEN basis = 'per_serving' THEN kcal
+                WHEN basis = 'per_100ml' THEN kcal * (CASE WHEN serving_ml > 0 THEN serving_ml ELSE 100.0 END) / 100.0
+                ELSE kcal * (CASE WHEN serving_g > 0 THEN serving_g ELSE 100.0 END) / 100.0
+              END AS serving_kcal
+            FROM foods
+          ) WHERE serving_kcal BETWEEN ? AND ? ${orderSql} LIMIT ? OFFSET ?`,
+          ...baseParams,
+          chunkSize,
+          offset,
+        );
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const rowId = String(row.id ?? '');
+          if (!rowId || seenIds.has(rowId)) continue;
+          seenIds.add(rowId);
+          try {
+            const food = await this.hydrate(row);
+            collected.push({
+              food,
+              bucket: this.bucket,
+              sourceLabel: this.meta.name,
+              packPriority: this.priority,
+              matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
+              matchedAlias: null,
+              prepStateMatch: false,
+              withinPackRank: collected.length,
+            });
+            if (collected.length >= limit) break;
+          } catch {
+            // Isolate individual malformed rows so valid matches still paginate cleanly.
+          }
+        }
+        if (rows.length < chunkSize) break;
+        offset += rows.length;
+      }
+      return collected;
     }
+
     const fts = sanitizeFtsQuery(query);
     if (!fts) return [];
-    const rows = await this.db.getAllAsync<Record<string, unknown>>(`SELECT foods.*,bm25(foods_fts) AS within_score
-      FROM foods_fts JOIN foods ON foods.id=foods_fts.food_id WHERE foods_fts MATCH ?
-      ORDER BY within_score,foods.id LIMIT ?`, fts, limit);
+
+    // Fetch lightweight FTS5 hits ordered by BM25 score, deduplicate duplicate foods_fts
+    // rows per food_id (keeping the best BM25 score), and score all matches within this pack
+    // by the final within-pack comparator BEFORE truncating to `limit` for prefix stability.
+    const rawMatchedRows = await this.db.getAllAsync<{
+      id: string;
+      name: string;
+      prep_state: string | null;
+      within_score: number;
+    }>(
+      `SELECT foods.id, foods.name, foods.prep_state, bm25(foods_fts) AS within_score
+        FROM foods_fts JOIN foods ON foods.id=foods_fts.food_id
+        WHERE foods_fts MATCH ?
+        ORDER BY within_score, foods.id`,
+      fts,
+    );
+    if (rawMatchedRows.length === 0) return [];
+    const seenFoodIds = new Set<string>();
+    const matchedRows: typeof rawMatchedRows = [];
+    for (const row of rawMatchedRows) {
+      if (seenFoodIds.has(row.id)) continue;
+      seenFoodIds.add(row.id);
+      matchedRows.push(row);
+    }
+
+    const aliasRows = await this.db.getAllAsync<{ food_id: string; alias: string }>(
+      `SELECT fa.food_id, fa.alias
+        FROM food_aliases fa
+        WHERE fa.food_id IN (SELECT DISTINCT food_id FROM foods_fts WHERE foods_fts MATCH ?)
+        ORDER BY fa.food_id, fa.id`,
+      fts,
+    );
+    const aliasesByFoodId = new Map<string, string[]>();
+    for (const row of aliasRows) {
+      const list = aliasesByFoodId.get(row.food_id);
+      if (list) list.push(row.alias);
+      else aliasesByFoodId.set(row.food_id, [row.alias]);
+    }
+
     const prep = preferredPreparation(query, options.preferredPrepState);
-    return Promise.all(rows.map(async (row, index) => {
-      const food = await this.hydrate(row);
-      const aliases = await this.db.getAllAsync<{ alias: string }>('SELECT alias FROM food_aliases WHERE food_id=? ORDER BY id', food.id);
-      const bestAlias = aliases.map(({ alias }) => ({ alias, tier: matchTier(alias, query) })).sort((a, b) => a.tier - b.tier)[0];
-      const nameTier = matchTier(food.name, query);
+    const scored = matchedRows.map((row, bm25Rank) => {
+      const nameTier = matchTier(String(row.name ?? ''), query);
+      const aliases = aliasesByFoodId.get(row.id) ?? [];
+      let bestAlias: { alias: string; tier: SearchCandidate['matchTier'] } | undefined;
+      for (const alias of aliases) {
+        const tier = matchTier(alias, query);
+        if (!bestAlias || tier < bestAlias.tier) {
+          bestAlias = { alias, tier };
+        }
+      }
+      const tier = Math.min(nameTier, bestAlias?.tier ?? 3) as SearchCandidate['matchTier'];
+      const matchedAlias = bestAlias && bestAlias.tier <= nameTier ? bestAlias.alias : null;
+      const prepStateMatch = prep !== undefined && row.prep_state === prep;
       return {
-        food, bucket: this.bucket, sourceLabel: this.meta.name, packPriority: this.priority,
-        matchTier: Math.min(nameTier, bestAlias?.tier ?? 3) as SearchCandidate['matchTier'],
-        matchedAlias: bestAlias && bestAlias.tier <= nameTier ? bestAlias.alias : null,
-        prepStateMatch: prep !== undefined && food.prep_state === prep, withinPackRank: index,
+        id: row.id,
+        bm25Rank,
+        tier,
+        matchedAlias,
+        prepStateMatch,
       };
-    }));
+    });
+
+    scored.sort((a, b) =>
+      a.tier - b.tier ||
+      Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
+      a.bm25Rank - b.bm25Rank ||
+      a.id.localeCompare(b.id),
+    );
+
+    const collected: SearchCandidate[] = [];
+    for (const item of scored) {
+      if (collected.length >= limit) break;
+      const fullRow = await this.db.getFirstAsync<Record<string, unknown>>('SELECT * FROM foods WHERE id=?', item.id);
+      if (!fullRow) continue;
+      try {
+        const food = await this.hydrate(fullRow);
+        collected.push({
+          food,
+          bucket: this.bucket,
+          sourceLabel: this.meta.name,
+          packPriority: this.priority,
+          matchTier: item.tier,
+          matchedAlias: item.matchedAlias,
+          prepStateMatch: item.prepStateMatch,
+          withinPackRank: item.bm25Rank,
+        });
+      } catch {
+        // Isolate individual malformed rows so valid matches still paginate cleanly.
+      }
+    }
+    return collected;
   }
   async lookupBarcode(code: NormalizedBarcode): Promise<FoodRecord | null> {
     const rows = await this.db.getAllAsync<{ food_id: string; raw_code: string; symbology: string; gtin14: string | null }>(

@@ -1,6 +1,13 @@
 import type { FoodRecord, NormalizedBarcode, PackMeta, PrepState } from '../domain';
 
-export interface SearchOptions { limit?: number; preferredPrepState?: PrepState; exactMeals?: boolean; energyUnit?: 'kcal' | 'kJ' }
+export type SearchKind = 'all' | 'food' | 'meal';
+export interface SearchOptions {
+  limit?: number;
+  preferredPrepState?: PrepState;
+  exactMeals?: boolean;
+  energyUnit?: 'kcal' | 'kJ';
+  kind?: SearchKind;
+}
 export interface SearchCandidate {
   food: FoodRecord;
   bucket: 'yours' | 'database';
@@ -16,6 +23,7 @@ export interface CatalogSearchResult {
   database: SearchCandidate[];
   hasMoreYours: boolean;
   hasMoreDatabase: boolean;
+  failedPackIds?: string[];
 }
 export interface FoodSourceAdapter {
   readonly sourceId: string;

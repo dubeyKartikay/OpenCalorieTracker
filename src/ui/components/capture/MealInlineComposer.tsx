@@ -73,7 +73,7 @@ export function useMealInlineComposer({
   );
   const search = usePaginatedFoodSearch(liveQuery);
   const resetSearch = search.reset;
-  const staleQuery = isStaleQueryResults(liveQuery, search.key, search.debouncing);
+  const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
   const searchPending = Boolean(liveQuery) && (staleQuery || (search.loading && !search.loadingMore));
   const isCalorieSearch = isCalorieSearchQuery(liveQuery, unit);
   const yoursMatches = useMemo(() => (liveQuery ? search.yours : []), [liveQuery, search.yours]);
@@ -955,7 +955,7 @@ export function MealComposerField({
             style={staleQuery && hasMatches ? styles.resultsDimmed : undefined}
           >
             <FoodSearchSections
-              query={liveQuery}
+              query={search.scopeKey}
               yours={yoursMatches}
               database={databaseMatches}
               hasMoreYours={search.hasMoreYours}
@@ -964,6 +964,8 @@ export function MealComposerField({
               disclosureConfig={search.config}
               onShowMore={search.showMore}
               loadingBucket={search.loadingBucket}
+              failedRequest={search.failedRequest}
+              failedPackIds={search.failedPackIds}
               meal={meal}
               date={date}
               shared={sharedContext}

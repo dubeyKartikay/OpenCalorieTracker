@@ -46,9 +46,15 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const kind = options.kind ?? 'all';
+    const includeFoods = kind !== 'meal';
+    const includeMeals = kind !== 'food';
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
-      const [custom, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listMealTemplates()]);
+      const [custom, meals] = await Promise.all([
+        includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
+        includeMeals ? this.library.listMealTemplates() : Promise.resolve([]),
+      ]);
       const foods = [...custom, ...meals.map(meal => this.loggable(meal))];
       const matching = foods
         .filter((food) => {
@@ -75,12 +81,22 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     }
     const tokens = queryTokens(query);
     if (tokens.length === 0) return [];
-    const [custom, meals] = await Promise.all([this.library.listCustomFoods(), this.library.listMealTemplates()]);
+    const [custom, meals] = await Promise.all([
+      includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
+      includeMeals ? this.library.listMealTemplates() : Promise.resolve([]),
+    ]);
     const matchingMeals = options.exactMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
     const foods = [...custom, ...matchingMeals.map(meal => this.loggable(meal))];
-    const matching = foods.filter((food) => tokens.some((token) => queryTokens(`${food.name} ${food.brand ?? ''}`).some((word) => word.startsWith(token))))
-      .sort((a, b) => matchTier(a.name, query) - matchTier(b.name, query) || normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) || a.id.localeCompare(b.id)).slice(0, limit);
     const prep = preferredPreparation(query, options.preferredPrepState);
+    const matching = foods
+      .filter((food) => tokens.some((token) => queryTokens(`${food.name} ${food.brand ?? ''}`).some((word) => word.startsWith(token))))
+      .sort((a, b) =>
+        matchTier(a.name, query) - matchTier(b.name, query) ||
+        Number(prep !== undefined && b.prep_state === prep) - Number(prep !== undefined && a.prep_state === prep) ||
+        normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) ||
+        a.id.localeCompare(b.id),
+      )
+      .slice(0, limit);
     const unitsByKey = await this.library.listUserFoodUnitsForKeys(matching.map((food) => foodKey(food)));
     return matching.map((food, index) => ({
       food: this.mergePersonalUnits(food, unitsByKey.get(foodKey(food)) ?? []),

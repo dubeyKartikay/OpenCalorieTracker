@@ -85,7 +85,8 @@ export default function Library() {
   });
   const { isExpanded } = useLayoutClass();
   const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
-  const search = usePaginatedFoodSearch(query);
+  const searchKind = filter === 'Meals' ? 'meal' : filter === 'Foods' ? 'food' : 'all';
+  const search = usePaginatedFoodSearch(query, { kind: searchKind });
   const resting = useAsyncResource(useCallback(async () => {
     void revision;
     const [foodsRes, savedRes, recentRes, pinnedRowRes, pinnedFoodsRowRes] = await Promise.allSettled([
@@ -154,19 +155,16 @@ export default function Library() {
     ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? kindOf(food) === 'meal' : kindOf(food) === 'food'),
     [filter],
   );
-  const yours = useMemo(() => search.yours.filter(matchesFilter), [matchesFilter, search.yours]);
-  const database = useMemo(
-    () => (filter === 'Meals' ? [] : search.database.filter(matchesFilter)),
-    [filter, matchesFilter, search.database],
-  );
+  const yours = search.yours;
+  const database = search.database;
   const hasMoreYours = search.hasMoreYours;
-  const hasMoreDatabase = filter === 'Meals' ? false : search.hasMoreDatabase;
+  const hasMoreDatabase = search.hasMoreDatabase;
   const pinnedItems = useMemo(() => (resting.value?.pinned ?? []).filter(matchesFilter), [matchesFilter, resting.value?.pinned]);
   const likelyItems = useMemo(() => (resting.value?.rest ?? []).filter(matchesFilter), [matchesFilter, resting.value?.rest]);
   const totalResting = pinnedItems.length + likelyItems.length;
   const trimmedQuery = query.trim();
   const typing = trimmedQuery.length > 0;
-  const staleQuery = isStaleQueryResults(trimmedQuery, search.key, search.debouncing);
+  const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
   const initialSearchLoading = staleQuery || (search.loading && !search.loadingMore);
   const isCalorieSearch = isCalorieSearchQuery(trimmedQuery, energyUnit);
   const visibleSearchKeys = useMemo(() => {
@@ -244,7 +242,7 @@ export default function Library() {
       <View style={styles.filtersRow}>
         <View style={styles.filters}>{['All', 'Foods', 'Meals'].map(value => {
           const active = filter === value;
-          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) { hapticSelection(); search.reset(); } setExpanded(null); setCustomFoodOpen(false); setChooserAnchor(null); setFilter(value); if (params.filter) router.setParams({ filter: undefined }); }} style={styles.filterHit}>
+          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) hapticSelection(); setExpanded(null); setCustomFoodOpen(false); setChooserAnchor(null); setFilter(value); if (params.filter) router.setParams({ filter: undefined }); }} style={styles.filterHit}>
             <View style={[styles.filterTab, active && styles.filterTabActive]}><Text style={[styles.filterText, active && styles.filterTextActive]}>{value}</Text></View>
           </Pressable>;
         })}</View>
@@ -268,7 +266,7 @@ export default function Library() {
           style={staleQuery && (yours.length > 0 || database.length > 0) ? styles.resultsDimmed : undefined}
         >
           <FoodSearchSections
-            query={trimmedQuery}
+            query={search.scopeKey}
             yours={yours}
             database={database}
             hasMoreYours={hasMoreYours}
@@ -277,6 +275,8 @@ export default function Library() {
             disclosureConfig={search.config}
             onShowMore={search.showMore}
             loadingBucket={search.loadingBucket}
+            failedRequest={search.failedRequest}
+            failedPackIds={search.failedPackIds}
             meal={meal}
             date={targetDate}
             shared={sharedContext}
