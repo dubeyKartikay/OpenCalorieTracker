@@ -1,15 +1,16 @@
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { PropsWithChildren } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { DoopIcon } from '../src/ui/components/DoopIcons';
-import { useAction, useAppRuntime } from '../src/app/AppRuntimeContext';
+import { cachePreferences, useAction, useAppRuntime, useLaunchBrand, useReleaseLaunchBrandHandoff } from '../src/app/AppRuntimeContext';
 import type { GoalPeriod, TargetEstimate } from '../src/domain';
 import { SegmentedSwitch } from '../src/ui/components/capture';
+import { getLaunchBrandHeight } from '../src/ui/components/launchBrandState';
 import { BackHeader, Button, energy, energyValue, ErrorMessage, Heading, Label, Muted, number, Page, toCanonicalKcal, ui } from '../src/ui/components/primitives';
 import { NumericField } from '../src/ui/components/recipes/RecipeEditor';
-import { colors, fontFace, spacing } from '../src/ui/tokens';
+import { colors, fontFace, SCREEN_GUTTER, spacing } from '../src/ui/tokens';
 
 function Card({ children }: PropsWithChildren) { return <View style={{ gap: 12, paddingVertical: 12 }}>{children}</View>; }
 
@@ -28,7 +29,11 @@ type Macros = Pick<GoalPeriod, 'protein_g' | 'carbs_g' | 'fat_g' | 'fiber_g'>;
 export default function Onboarding() {
   const { controller } = useAppRuntime();
   const action = useAction();
+  const isFocused = useIsFocused();
+  const { height } = useWindowDimensions();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  useLaunchBrand(isFocused && step === 1);
+  useReleaseLaunchBrandHandoff(true);
   const [under18, setUnder18] = useState(false);
   const [mode, setMode] = useState<GoalPeriod['mode'] | null>(null);
   const [energyUnit, setEnergyUnit] = useState<'kcal' | 'kJ'>('kcal');
@@ -53,9 +58,10 @@ export default function Onboarding() {
   const chooseMode = (next: GoalPeriod['mode']) => { setMode(next); setManualKcal(null); };
   const finishOnboarding = (destination: '/(tabs)' | 'databases') => void action.run(async () => {
     if (mode === null || !canFinish) return;
-    await controller.completeOnboarding({ ageConfirmed18Plus: true, energyUnit, weightUnit,
+    const saved = await controller.completeOnboarding({ ageConfirmed18Plus: true, energyUnit, weightUnit,
       goal: { mode, target_kcal: mode === 'observe' ? null : targetKcal,
         ...(mode === 'observe' ? { protein_g: null, carbs_g: null, fat_g: null, fiber_g: null } : macros) } });
+    cachePreferences(controller, saved);
     if (destination === 'databases') {
       router.replace({ pathname: '/settings', params: { section: 'databases' } });
     } else {
@@ -68,16 +74,21 @@ export default function Onboarding() {
     <View style={{ flex: 1 }}><SegmentedSwitch options={[{ value: 'kcal', label: 'kcal' }, { value: 'kJ', label: 'kJ' }]} value={energyUnit} onChange={value => setEnergyUnit(value as 'kcal' | 'kJ')} /></View>
   </View></View>;
   if (step === 1) return <SafeAreaView style={styles.ageScreen}>
-    <Text style={styles.brand}>OPENCALORIETRACKER</Text>
-    <View style={styles.hero}>
-      <DoopIcon name="ringMark" size={44} color={colors.border} strokeWidth={1.5} />
-      <Text accessibilityRole="header" style={styles.headline}>{'Track what you eat.\nNo account needed.'}</Text>
-    </View>
-    <View style={styles.ageActions}>
-      <Pressable accessibilityRole="button" onPress={() => { setUnder18(false); setStep(2); }} style={styles.agePrimary}><Text style={styles.agePrimaryText}>I&apos;m 18 or older</Text></Pressable>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: under18 }} onPress={() => setUnder18(value => !value)} style={styles.under}><Text style={styles.underText}>I&apos;m under 18</Text></Pressable>
-      {under18 && <Text accessibilityLiveRegion="polite" style={styles.ageNote}>This app is for adults. Nothing was saved.</Text>}
-    </View>
+    <View style={{ height: getLaunchBrandHeight(height) }} />
+    <ScrollView
+      style={styles.ageScroll}
+      contentContainerStyle={styles.ageScrollContent}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.hero}>
+        <Text accessibilityRole="header" style={styles.headline}>{'Track what you eat.\nNo account needed.'}</Text>
+      </View>
+      <View style={styles.ageActions}>
+        <Pressable accessibilityRole="button" onPress={() => { setUnder18(false); setStep(2); }} style={styles.agePrimary}><Text style={styles.agePrimaryText}>I&apos;m 18 or older</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: under18 }} onPress={() => setUnder18(value => !value)} style={styles.under}><Text style={styles.underText}>I&apos;m under 18</Text></Pressable>
+        {under18 && <Text accessibilityLiveRegion="polite" style={styles.ageNote}>This app is for adults. Nothing was saved.</Text>}
+      </View>
+    </ScrollView>
   </SafeAreaView>;
   return <Page><BackHeader title={step === 2 ? 'Your goal' : step === 3 ? 'Your setup' : 'Ready'} onBack={() => setStep(current => (current - 1) as 1 | 2 | 3)} />    {step === 2 && <><Heading>What would you like to do?</Heading><View style={styles.tiles}>
       {modes.map(item => <Pressable key={item.mode} accessibilityRole="button" accessibilityLabel={`${item.label} — ${item.detail}`} accessibilityState={{ selected: mode === item.mode }}
@@ -144,14 +155,15 @@ const styles = StyleSheet.create({
   activity: { flexDirection: 'row', padding: 2, height: 44, borderWidth: 1, borderColor: colors.hairline, borderRadius: 12, gap: 2 },
   activityPill: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 8, borderWidth: 1, borderColor: 'transparent' },
   activityText: { ...fontFace('semibold'), fontSize: 11, color: colors.muted },
-  ageScreen: { flex: 1, backgroundColor: colors.ground, paddingHorizontal: 20 },
-  brand: { ...fontFace('semibold'), color: colors.muted, opacity: 0.7, fontSize: 11, letterSpacing: 1.4, marginTop: 10 },
-  hero: { flex: 1, justifyContent: 'center', gap: 28, paddingBottom: 16 },
+  ageScreen: { flex: 1, backgroundColor: colors.ground },
+  ageScroll: { flex: 1 },
+  ageScrollContent: { flexGrow: 1, paddingHorizontal: SCREEN_GUTTER },
+  hero: { flex: 1, justifyContent: 'center', paddingVertical: spacing.s16 },
   headline: { ...fontFace('bold'), color: colors.ink, fontSize: 32, lineHeight: 37, letterSpacing: -1.1 },
-  ageActions: { paddingBottom: 28, gap: 6 },
-  agePrimary: { height: 52, borderRadius: 14, backgroundColor: colors.accent, justifyContent: 'center', alignItems: 'center' },
-  agePrimaryText: { ...fontFace('bold'), fontSize: 14, color: colors.onAccent },
-  under: { height: 44, justifyContent: 'center', alignItems: 'center' },
-  underText: { ...fontFace('semibold'), fontSize: 13, color: colors.muted },
+  ageActions: { paddingTop: spacing.s12, paddingBottom: 28, gap: 6 },
+  agePrimary: { minHeight: 52, paddingVertical: 14, paddingHorizontal: spacing.s16, borderRadius: 14, backgroundColor: colors.accent, justifyContent: 'center', alignItems: 'center' },
+  agePrimaryText: { ...fontFace('bold'), fontSize: 14, color: colors.onAccent, textAlign: 'center' },
+  under: { minHeight: 44, paddingVertical: 10, paddingHorizontal: spacing.s16, justifyContent: 'center', alignItems: 'center' },
+  underText: { ...fontFace('semibold'), fontSize: 13, color: colors.muted, textAlign: 'center' },
   ageNote: { ...fontFace(), fontSize: 11, lineHeight: 16, color: colors.muted, textAlign: 'center' },
 });

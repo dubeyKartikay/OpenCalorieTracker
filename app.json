@@ -5,6 +5,7 @@
     "version": "0.1.0",
     "scheme": "opencalorietracker",
     "orientation": "default",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#1a1b26",
     "ios": {
@@ -12,7 +13,11 @@
       "supportsTablet": true
     },
     "android": {
-      "package": "org.opencalorietracker.app"
+      "package": "org.opencalorietracker.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#1a1b26"
+      }
     },
     "plugins": [
       [
@@ -53,7 +58,8 @@
       "expo-font"
     ],
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./assets/icon.png"
     }
   }
 }

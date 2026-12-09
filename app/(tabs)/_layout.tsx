@@ -1,6 +1,7 @@
 import { Redirect, Tabs } from 'expo-router';
+import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { usePreferences } from '../../src/app/AppRuntimeContext';
+import { useLaunchBrand, usePreferences, useReleaseLaunchBrandHandoff } from '../../src/app/AppRuntimeContext';
 import { RailIcon } from '../../src/ui/components/RailIcon';
 import { notifyTabBarPress } from '../../src/ui/components/tabAbandon';
 import { hapticSelection } from '../../src/ui/haptics';
@@ -11,7 +12,14 @@ export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const preferences = usePreferences();
   const bottomInset = Math.max(insets.bottom, 6);
-  if (preferences.value && !preferences.value.onboardingCompleted) {
+  const needsOnboarding = preferences.value ? !preferences.value.onboardingCompleted : false;
+  useLaunchBrand(needsOnboarding);
+  useReleaseLaunchBrandHandoff(Boolean(preferences.value) && !needsOnboarding);
+
+  if (!preferences.value) {
+    return <View style={{ flex: 1, backgroundColor: colors.ground }} />;
+  }
+  if (needsOnboarding) {
     return <Redirect href="/onboarding" />;
   }
 
