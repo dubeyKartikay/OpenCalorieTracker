@@ -5,7 +5,7 @@ import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useRedu
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
-import { useAction, useActiveDraft, useAIStatus, useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
+import { useAction, useActiveDraft, useAIStatus, useAppRuntime, usePreferences } from '../../../app/AppRuntimeContext';
 import { defaultQuantity, MEALS } from '../../../app/controller';
 import { calculateNutrition, type DiaryEntrySnapshot, type FoodRecord } from '../../../domain';
 import { parseCalorieQuery, type SearchCandidate } from '../../../catalog';
@@ -14,7 +14,7 @@ import { paginateList } from '../../format';
 import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
-import { FoodSearchSections, kindOf, useLibrarySharedContext, type FoodAddSubmission } from '../FoodSearch';
+import { FoodSearchSections, kindOf, useLibrarySharedContext, usePaginatedFoodSearch, type FoodAddSubmission } from '../FoodSearch';
 import { isCalorieSearchQuery, isStaleQueryResults, reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
@@ -71,19 +71,20 @@ export function useMealInlineComposer({
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
     [description, fieldMeal, photo, unit],
   );
-  const search = useCatalogSearch(liveQuery);
-  const staleQuery = isStaleQueryResults(liveQuery, search.key, search.debouncing);
-  const searchPending = Boolean(liveQuery) && (staleQuery || search.loading);
+  const search = usePaginatedFoodSearch(liveQuery);
+  const resetSearch = search.reset;
+  const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
+  const searchPending = Boolean(liveQuery) && (staleQuery || (search.loading && !search.loadingMore));
   const isCalorieSearch = isCalorieSearchQuery(liveQuery, unit);
-  const yoursMatches = useMemo(() => (liveQuery ? (search.value?.yours ?? []) : []), [liveQuery, search.value?.yours]);
-  const databaseMatches = useMemo(() => (liveQuery ? (search.value?.database ?? []) : []), [liveQuery, search.value?.database]);
+  const yoursMatches = useMemo(() => (liveQuery ? search.yours : []), [liveQuery, search.yours]);
+  const databaseMatches = useMemo(() => (liveQuery ? search.database : []), [liveQuery, search.database]);
   const visibleFoodKeys = useMemo(() => {
     const keys = new Set<string>();
-    for (const candidate of yoursMatches) keys.add(foodKey(candidate.food));
-    for (const candidate of databaseMatches) keys.add(foodKey(candidate.food));
+    for (const candidate of yoursMatches.slice(0, search.disclosure.yoursLimit)) keys.add(foodKey(candidate.food));
+    for (const candidate of databaseMatches.slice(0, search.disclosure.databaseLimit)) keys.add(foodKey(candidate.food));
     return keys;
-  }, [databaseMatches, yoursMatches]);
-  if (!staleQuery && !search.loading && expandedFoodKey && !visibleFoodKeys.has(expandedFoodKey)) {
+  }, [databaseMatches, search.disclosure.databaseLimit, search.disclosure.yoursLimit, yoursMatches]);
+  if (!searchPending && expandedFoodKey && !visibleFoodKeys.has(expandedFoodKey)) {
     setExpandedFoodKey(null);
   }
   const activeExpandedFoodKey = useMemo(
@@ -125,9 +126,10 @@ export function useMealInlineComposer({
     setDescription('');
     setExpandedFoodKey(null);
     setPhoto(null);
+    resetSearch();
     onNotice?.('');
     Keyboard.dismiss();
-  }, [bumpComposerSession, onNotice, voiceSession]);
+  }, [bumpComposerSession, onNotice, resetSearch, voiceSession]);
 
   const openField = useCallback((meal = defaultMeal) => {
     bumpComposerSession();
@@ -138,9 +140,10 @@ export function useMealInlineComposer({
     setDescription('');
     setExpandedFoodKey(null);
     setPhoto(null);
+    resetSearch();
     onNotice?.('');
     activeDraft.clearError();
-  }, [activeDraft, bumpComposerSession, defaultMeal, onNotice, voiceSession]);
+  }, [activeDraft, bumpComposerSession, defaultMeal, onNotice, resetSearch, voiceSession]);
 
   const toggleExpandedFood = useCallback((key: string) => {
     if (blocked || staleQuery) return;
@@ -952,8 +955,17 @@ export function MealComposerField({
             style={staleQuery && hasMatches ? styles.resultsDimmed : undefined}
           >
             <FoodSearchSections
+              query={search.scopeKey}
               yours={yoursMatches}
               database={databaseMatches}
+              hasMoreYours={search.hasMoreYours}
+              hasMoreDatabase={search.hasMoreDatabase}
+              disclosure={search.disclosure}
+              disclosureConfig={search.config}
+              onShowMore={search.showMore}
+              loadingBucket={search.loadingBucket}
+              failedRequest={search.failedRequest}
+              failedPackIds={search.failedPackIds}
               meal={meal}
               date={date}
               shared={sharedContext}
@@ -1060,6 +1072,7 @@ export function MealComposerField({
           scrollEventThrottle={16}
           onScroll={event => { resultsScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
           style={styles.stageResultsScroll}
           contentContainerStyle={styles.stageResultsContent}

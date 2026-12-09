@@ -303,4 +303,255 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     expect(uiKcal).toBe(100);
     expect(adapterKcal).toBe(uiKcal);
   });
+
+  it('reports hasMoreYours and hasMoreDatabase accurately as search limit steps up', async () => {
+    const db = scope.open();
+    const packFoods = Array.from({ length: 12 }, (_, idx) => ({
+      food: food({ id: `rice-db-${String(idx + 1).padStart(2, '0')}`, name: `Steamed rice bowl ${idx + 1}` }),
+    }));
+    await buildFixturePack(db, meta('usda'), packFoods);
+
+    const user = await scope.user();
+    const library = new LibraryRepo(user);
+    for (let idx = 1; idx <= 4; idx++) {
+      await library.upsertCustomFood(
+        food({
+          id: `rice-user-${idx}`,
+          name: `My rice prep ${idx}`,
+          provenance_kind: 'user',
+          source_pack_id: null,
+          source_id: null,
+          source_version: null,
+        }),
+      );
+    }
+
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('usda', db, 100);
+
+    const first = await registry.search('rice', { limit: 3 });
+    expect(first.yours).toHaveLength(3);
+    expect(first.hasMoreYours).toBe(true);
+    expect(first.database).toHaveLength(3);
+    expect(first.hasMoreDatabase).toBe(true);
+
+    const middle = await registry.search('rice', { limit: 6 });
+    expect(middle.yours).toHaveLength(4);
+    expect(middle.hasMoreYours).toBe(false);
+    expect(middle.database).toHaveLength(6);
+    expect(middle.hasMoreDatabase).toBe(true);
+    expect(middle.database.slice(0, 3).map((item) => item.food.id)).toEqual(first.database.map((item) => item.food.id));
+
+    const all = await registry.search('rice', { limit: 12 });
+    expect(all.yours).toHaveLength(4);
+    expect(all.hasMoreYours).toBe(false);
+    expect(all.database).toHaveLength(12);
+    expect(all.hasMoreDatabase).toBe(false);
+
+    await expect(registry.search('rice', { limit: 0 })).rejects.toThrow('limit');
+  });
+
+  it('applies kind filter before ranking and truncation so saved meals are not hidden behind 50+ custom foods', async () => {
+    const db = scope.open();
+    await buildFixturePack(db, meta('usda'), [{ food: food({ id: 'db-rice', name: 'White rice' }) }]);
+
+    const user = await scope.user();
+    const library = new LibraryRepo(user);
+    for (let idx = 1; idx <= 55; idx++) {
+      await library.upsertCustomFood(
+        food({
+          id: `custom-rice-${String(idx).padStart(2, '0')}`,
+          name: `Rice A ${String(idx).padStart(2, '0')}`,
+          provenance_kind: 'user',
+          source_pack_id: null,
+          source_id: null,
+          source_version: null,
+        }),
+      );
+    }
+    await library.upsertMealTemplate({
+      id: generateId(),
+      name: 'Rice Z Meal',
+      version: 1,
+      ingredients: [{ food: food({ id: 'ing-rice', name: 'White rice' }), quantity: { amount: 100, unit: 'g' } }],
+      cooked_weight_g: 200,
+      servings_count: 1,
+      notes: null,
+    });
+
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('usda', db, 100);
+
+    const mealsOnly = await registry.search('rice', { limit: 50, kind: 'meal' });
+    expect(mealsOnly.yours.map((item) => item.food.name)).toEqual(['Rice Z Meal']);
+    expect(mealsOnly.hasMoreYours).toBe(false);
+    expect(mealsOnly.database).toEqual([]);
+    expect(mealsOnly.hasMoreDatabase).toBe(false);
+
+    const foodsOnly = await registry.search('rice', { limit: 50, kind: 'food' });
+    expect(foodsOnly.yours).toHaveLength(50);
+    expect(foodsOnly.hasMoreYours).toBe(true);
+    expect(foodsOnly.yours.every((item) => !item.food.id.startsWith('meal:'))).toBe(true);
+    expect(foodsOnly.database).toHaveLength(1);
+  });
+
+  it('keeps strict prefix stability across progressive limits with multi-pack exact aliases, prep states, and calorie queries', async () => {
+    const pack1 = scope.open();
+    const pack1Rows = [
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        food: food({
+          id: `p1-rice-${String(idx + 1).padStart(2, '0')}`,
+          name: `Rice rice rice dish ${idx + 1}`,
+          prep_state: idx % 2 === 0 ? 'cooked' : 'raw',
+          nutrients: { ...food().nutrients, kcal: 200 + idx * 10 },
+        }),
+      })),
+      // Low BM25 score (long unrelated name) but exact alias match — must rank at the top even at small limits!
+      {
+        food: food({
+          id: 'p1-exact-alias',
+          name: 'Traditional fermented South Indian grain preparation with coconut and lentils',
+          prep_state: 'cooked',
+          nutrients: { ...food().nutrients, kcal: 250 },
+        }),
+        aliases: ['rice'],
+      },
+    ];
+    await buildFixturePack(pack1, meta('pack1'), pack1Rows);
+
+    const pack2 = scope.open();
+    const pack2Rows = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        food: food({
+          id: `p2-rice-${String(idx + 1).padStart(2, '0')}`,
+          name: `Rice pilaf ${idx + 1}`,
+          prep_state: idx % 2 === 0 ? 'raw' : 'cooked',
+          nutrients: { ...food().nutrients, kcal: 205 + idx * 10 },
+        }),
+      })),
+      {
+        food: food({
+          id: 'p2-exact-alias-raw',
+          name: 'Unpolished heirloom mountain grain harvest special blend',
+          prep_state: 'raw',
+          nutrients: { ...food().nutrients, kcal: 255 },
+        }),
+        aliases: ['rice'],
+      },
+    ];
+    await buildFixturePack(pack2, meta('pack2'), pack2Rows);
+
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('pack1', pack1, 10);
+    await registry.mountPack('pack2', pack2, 20);
+
+    const fts3 = await registry.search('rice', { limit: 3, preferredPrepState: 'cooked' });
+    const fts8 = await registry.search('rice', { limit: 8, preferredPrepState: 'cooked' });
+    const fts25 = await registry.search('rice', { limit: 25, preferredPrepState: 'cooked' });
+
+    expect(fts3.database[0]?.food.id).toBe('p1-exact-alias');
+    expect(fts3.database[1]?.food.id).toBe('p2-exact-alias-raw');
+    expect(fts3.hasMoreDatabase).toBe(true);
+    expect(fts8.hasMoreDatabase).toBe(true);
+    expect(fts25.hasMoreDatabase).toBe(false);
+    expect(fts8.database.slice(0, 3).map((c) => `${c.food.source_pack_id}:${c.food.id}`))
+      .toEqual(fts3.database.map((c) => `${c.food.source_pack_id}:${c.food.id}`));
+    expect(fts25.database.slice(0, 8).map((c) => `${c.food.source_pack_id}:${c.food.id}`))
+      .toEqual(fts8.database.map((c) => `${c.food.source_pack_id}:${c.food.id}`));
+
+    // Calorie point search prefix stability & hasMoreDatabase
+    const point3 = await registry.search('250 kcal', { limit: 3 });
+    const point10 = await registry.search('250 kcal', { limit: 10 });
+    expect(point3.hasMoreDatabase).toBe(true);
+    expect(point10.database.slice(0, 3).map((c) => `${c.food.source_pack_id}:${c.food.id}`))
+      .toEqual(point3.database.map((c) => `${c.food.source_pack_id}:${c.food.id}`));
+
+    // Calorie range search prefix stability & hasMoreDatabase
+    const range4 = await registry.search('200-260 kcal', { limit: 4 });
+    const range20 = await registry.search('200-260 kcal', { limit: 20 });
+    expect(range4.hasMoreDatabase).toBe(true);
+    expect(range20.hasMoreDatabase).toBe(false);
+    expect(range20.database.slice(0, 4).map((c) => `${c.food.source_pack_id}:${c.food.id}`))
+      .toEqual(range4.database.map((c) => `${c.food.source_pack_id}:${c.food.id}`));
+  });
+
+  it('isolates malformed probe rows and deduplicates duplicate FTS entries without false overflow', async () => {
+    const db = scope.open();
+    const validRows = Array.from({ length: 5 }, (_, idx) => ({
+      food: food({ id: `valid-rice-${idx + 1}`, name: `Valid rice ${idx + 1}` }),
+    }));
+    await buildFixturePack(db, meta('usda'), validRows);
+    // Insert a 6th row with invalid negative kcal (triggers schema parse error on hydrate).
+    await db.runAsync(
+      `INSERT INTO foods(id,name,brand,category,prep_state,basis,serving_g,serving_ml,kcal,protein_g,carbs_g,fat_g,fiber_g,sugar_g,sat_fat_g,sodium_mg,calcium_mg,iron_mg,potassium_mg)
+       VALUES('corrupt-rice','Valid rice 6',NULL,NULL,'cooked','per_100g',100,NULL,-50,0,0,0,NULL,0,NULL,NULL,NULL,NULL,NULL)`,
+    );
+    await db.runAsync(`INSERT INTO foods_fts(food_id,name,brand,aliases) VALUES('corrupt-rice','Valid rice 6','','')`);
+    // Also duplicate an FTS entry for an existing valid food.
+    await db.runAsync(`INSERT INTO foods_fts(food_id,name,brand,aliases) VALUES('valid-rice-1','Valid rice 1','','')`);
+
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('usda', db, 100);
+
+    const res = await registry.search('valid rice', { limit: 5 });
+    expect(res.database).toHaveLength(5);
+    expect(new Set(res.database.map((item) => item.food.id)).size).toBe(5);
+    // Corrupt 6th row and duplicate FTS row must NOT wipe out valid rows or falsely signal hasMoreDatabase.
+    expect(res.hasMoreDatabase).toBe(false);
+  });
+
+  it('ignores non-string BLOB aliases while surfacing fatal food_units SQL errors in failedPackIds', async () => {
+    const goodPack = scope.open();
+    await buildFixturePack(goodPack, meta('good-pack'), [
+      { food: food({ id: 'good-rice', name: 'Steamed rice' }) },
+    ]);
+    // Insert a BLOB alias — must be ignored cleanly without breaking text search.
+    await goodPack.runAsync(
+      `INSERT INTO food_aliases(food_id, alias, lang) VALUES('good-rice', X'DEADBEEF', 'en')`,
+    );
+
+    const brokenPack = scope.open();
+    await buildFixturePack(brokenPack, meta('broken-pack'), [
+      { food: food({ id: 'broken-rice', name: 'Basmati rice', nutrients: { ...food().nutrients, kcal: 130 } }) },
+    ]);
+
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('good-pack', goodPack, 10);
+    await registry.mountPack('broken-pack', brokenPack, 20);
+
+    // Drop food_units after mount to simulate a SQL/I/O read failure on units lookup.
+    await brokenPack.execAsync('DROP TABLE food_units');
+
+    const textRes = await registry.search('rice', { limit: 10 });
+    expect(textRes.database.map((item) => item.food.id)).toEqual(['good-rice']);
+    expect(textRes.failedPackIds).toEqual(['broken-pack']);
+
+    const calorieRes = await registry.search('130 kcal', { limit: 10 });
+    expect(calorieRes.database.map((item) => item.food.id)).toEqual(['good-rice']);
+    expect(calorieRes.failedPackIds).toEqual(['broken-pack']);
+  });
+
+  it('keeps transitive calorie range ordering across near-tied servings when raising the limit', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    const kcals = [100.0000004, 100.0000008, 100.0000012, 100.0000016];
+    for (let idx = 0; idx < kcals.length; idx++) {
+      const packDb = scope.open();
+      await buildFixturePack(packDb, meta(`cal-pack-${idx + 1}`), [
+        { food: food({ id: `dish-${idx + 1}-a`, name: `Dish ${idx + 1} A`, nutrients: { ...food().nutrients, kcal: kcals[idx]! } }) },
+        { food: food({ id: `dish-${idx + 1}-b`, name: `Dish ${idx + 1} B`, nutrients: { ...food().nutrients, kcal: kcals[idx]! + 0.0000002 } }) },
+      ]);
+      await registry.mountPack(`cal-pack-${idx + 1}`, packDb, (idx + 1) * 10);
+    }
+
+    const first4 = await registry.search('99-101 kcal', { limit: 4 });
+    const first7 = await registry.search('99-101 kcal', { limit: 7 });
+    expect(first4.hasMoreDatabase).toBe(true);
+    expect(first7.hasMoreDatabase).toBe(true);
+    expect(first7.database.slice(0, 4).map((item) => `${item.food.source_pack_id}:${item.food.id}`))
+      .toEqual(first4.database.map((item) => `${item.food.source_pack_id}:${item.food.id}`));
+  });
 });

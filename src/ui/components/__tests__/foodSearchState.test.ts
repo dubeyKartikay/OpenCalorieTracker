@@ -1,11 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  advanceBucketDisclosure,
+  clearPendingShowMore,
+  commitShowMore,
+  computeBucketDisclosureSlice,
+  createInitialDisclosureState,
+  createPaginatedSearchState,
+  DEFAULT_DATABASE_INITIAL_CAP,
+  DEFAULT_DATABASE_STEP,
+  DEFAULT_SEARCH_FETCH_STEP,
+  DEFAULT_YOURS_INITIAL_CAP,
+  DEFAULT_YOURS_STEP,
+  failShowMore,
   isCalorieSearchQuery,
   isStaleQueryResults,
+  makeSearchScopeKey,
   parsePinIdList,
+  planShowMoreTransition,
   reconcileExpandedFoodKey,
+  resolveDisclosureState,
   resolveRowInitialPortion,
   runSessionGuardedAdd,
+  syncPaginatedSearchScope,
 } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 
@@ -195,5 +211,202 @@ describe('foodSearchState helpers', () => {
     });
     // Row bottom (860) exceeds visibleBottom (110 + 600 - 18 = 692) by 168px.
     expect(nextY).toBe(288);
+  });
+
+  it('initializes per-bucket disclosure caps and resets automatically when the query changes', () => {
+    const initial = createInitialDisclosureState('rice');
+    expect(initial).toEqual({
+      query: 'rice',
+      yoursLimit: DEFAULT_YOURS_INITIAL_CAP,
+      databaseLimit: DEFAULT_DATABASE_INITIAL_CAP,
+      fetchLimit: DEFAULT_SEARCH_FETCH_STEP,
+    });
+
+    const expanded = advanceBucketDisclosure(initial, 'rice', 'database');
+    expect(expanded.databaseLimit).toBe(DEFAULT_DATABASE_INITIAL_CAP + DEFAULT_DATABASE_STEP);
+    expect(expanded.yoursLimit).toBe(DEFAULT_YOURS_INITIAL_CAP);
+    expect(expanded.fetchLimit).toBe(DEFAULT_SEARCH_FETCH_STEP);
+
+    expect(resolveDisclosureState(expanded, 'rice')).toBe(expanded);
+    expect(resolveDisclosureState(expanded, 'oats')).toEqual({
+      query: 'oats',
+      yoursLimit: DEFAULT_YOURS_INITIAL_CAP,
+      databaseLimit: DEFAULT_DATABASE_INITIAL_CAP,
+      fetchLimit: DEFAULT_SEARCH_FETCH_STEP,
+    });
+  });
+
+  it('computes exact remaining counts and Show more pill labels when all matches are loaded', () => {
+    const items = Array.from({ length: 12 }, (_, i) => `item-${i + 1}`);
+
+    const first = computeBucketDisclosureSlice(items, 5, false, 10);
+    expect(first.visible).toHaveLength(5);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextRevealCount).toBe(7);
+    expect(first.needsMoreFromSource).toBe(false);
+    expect(first.buttonLabel).toBe('Show 7 more');
+    expect(first.sectionCountLabel).toBe('5 of 12');
+
+    const second = computeBucketDisclosureSlice(items, 15, false, 10);
+    expect(second.visible).toHaveLength(12);
+    expect(second.hasMore).toBe(false);
+    expect(second.buttonLabel).toBeNull();
+    expect(second.sectionCountLabel).toBe('12');
+  });
+
+  it('steps through loaded database results without re-fetching, then bumps fetchLimit at the pool edge', () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `db-${i + 1}`);
+    let state = createInitialDisclosureState('chicken');
+
+    const slice1 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice1.visible).toHaveLength(10);
+    expect(slice1.sectionCountLabel).toBe('10 of 50+');
+    expect(slice1.buttonLabel).toBe('Show 15 more');
+    expect(slice1.needsMoreFromSource).toBe(false);
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice1.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(25);
+    expect(state.fetchLimit).toBe(50);
+
+    const slice2 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice2.visible).toHaveLength(25);
+    expect(slice2.sectionCountLabel).toBe('25 of 50+');
+    expect(slice2.needsMoreFromSource).toBe(false);
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice2.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(40);
+    expect(state.fetchLimit).toBe(50);
+
+    const slice3 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice3.visible).toHaveLength(40);
+    expect(slice3.needsMoreFromSource).toBe(true);
+    expect(slice3.buttonLabel).toBe('Show 15 more');
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice3.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(55);
+    expect(state.fetchLimit).toBe(100);
+  });
+
+  it('forces a catalog fetch bump when a filtered bucket has fewer loaded items than the step size', () => {
+    const filteredYours = ['meal-1', 'meal-2', 'meal-3'];
+    const slice = computeBucketDisclosureSlice(filteredYours, 5, true, DEFAULT_YOURS_STEP);
+    expect(slice.visible).toHaveLength(3);
+    expect(slice.hasMore).toBe(true);
+    expect(slice.needsMoreFromSource).toBe(true);
+    expect(slice.buttonLabel).toBe('Show 10 more');
+    expect(slice.sectionCountLabel).toBe('3 of 3+');
+
+    const initial = createInitialDisclosureState('dal');
+    const next = advanceBucketDisclosure(initial, 'dal', 'yours', { needsMoreFromSource: slice.needsMoreFromSource });
+    expect(next.yoursLimit).toBe(DEFAULT_YOURS_INITIAL_CAP + DEFAULT_YOURS_STEP);
+    expect(next.fetchLimit).toBe(100);
+  });
+
+  it('reveals the final cached page of an exact-50 result set without triggering an unnecessary catalog fetch', () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `db-${i + 1}`);
+    let state = createPaginatedSearchState('rice', 'all');
+
+    // Step 10 -> 25 -> 40 -> 50 locally when hasMoreFromSource is false.
+    for (const expectedVisible of [25, 40, 50]) {
+      const slice = computeBucketDisclosureSlice(fifty, state.disclosure.databaseLimit, false, DEFAULT_DATABASE_STEP);
+      const transition = planShowMoreTransition(state, 'rice', 'all', 'database', {
+        revealCount: slice.nextRevealCount,
+        hasMoreFromSource: false,
+        needsMoreFromSource: slice.needsMoreFromSource,
+      });
+      expect(transition.fetchTargetLimit).toBeNull();
+      state = transition.state;
+      expect(state.disclosure.databaseLimit).toBe(expectedVisible);
+      expect(state.disclosure.fetchLimit).toBe(50);
+    }
+  });
+
+  it('persists scope resets across query return (rice -> oats -> rice) and route-driven filter changes', () => {
+    let state = createPaginatedSearchState('rice', 'all');
+    state = planShowMoreTransition(state, 'rice', 'all', 'database', {
+      revealCount: 15,
+      hasMoreFromSource: true,
+      needsMoreFromSource: false,
+    }).state;
+    expect(state.disclosure.databaseLimit).toBe(25);
+
+    // Switching to oats persists a fresh scope state.
+    state = syncPaginatedSearchScope(state, 'oats', 'all');
+    expect(state.scopeKey).toBe(makeSearchScopeKey('oats', 'all'));
+    expect(state.disclosure.databaseLimit).toBe(DEFAULT_DATABASE_INITIAL_CAP);
+
+    // Returning to rice must NOT resurrect the old 25-row cap.
+    state = syncPaginatedSearchScope(state, 'rice', 'all');
+    expect(state.disclosure.databaseLimit).toBe(DEFAULT_DATABASE_INITIAL_CAP);
+
+    // Route-driven filter switch (All -> Meals) also resets disclosure and clears pending/failed fetches.
+    const pendingMeals = planShowMoreTransition(state, 'rice', 'all', 'database', {
+      revealCount: 15,
+      hasMoreFromSource: true,
+      needsMoreFromSource: true,
+    }).state;
+    expect(pendingMeals.pendingRequest).not.toBeNull();
+    const switchedFilter = syncPaginatedSearchScope(pendingMeals, 'rice', 'meal');
+    expect(switchedFilter.scopeKey).toBe(makeSearchScopeKey('rice', 'meal'));
+    expect(switchedFilter.pendingRequest).toBeNull();
+    expect(switchedFilter.disclosure.yoursLimit).toBe(DEFAULT_YOURS_INITIAL_CAP);
+  });
+
+  it('preserves committed disclosure on failed page fetch, blocks duplicate taps, retries the same limit, and never revives spinner on revision refresh', () => {
+    let state = createPaginatedSearchState('chicken', 'all');
+    // Advance locally to 40 of 50+
+    state = planShowMoreTransition(state, 'chicken', 'all', 'database', { revealCount: 15, hasMoreFromSource: true, needsMoreFromSource: false }).state;
+    state = planShowMoreTransition(state, 'chicken', 'all', 'database', { revealCount: 15, hasMoreFromSource: true, needsMoreFromSource: false }).state;
+    expect(state.disclosure.databaseLimit).toBe(40);
+    expect(state.disclosure.fetchLimit).toBe(50);
+
+    // Next tap requires fetching limit 100, but committed disclosure stays at 40 / 50 while in flight.
+    const started = planShowMoreTransition(state, 'chicken', 'all', 'database', {
+      revealCount: 15,
+      hasMoreFromSource: true,
+      needsMoreFromSource: true,
+    });
+    expect(started.fetchTargetLimit).toBe(100);
+    expect(started.state.disclosure.databaseLimit).toBe(40);
+    expect(started.state.disclosure.fetchLimit).toBe(50);
+    expect(started.state.pendingRequest?.targetFetchLimit).toBe(100);
+
+    // Duplicate tap while in flight is ignored.
+    const duplicate = planShowMoreTransition(started.state, 'chicken', 'all', 'database', {
+      revealCount: 15,
+      hasMoreFromSource: true,
+      needsMoreFromSource: true,
+    });
+    expect(duplicate.fetchTargetLimit).toBeNull();
+    expect(duplicate.state).toBe(started.state);
+
+    // Fetch fails: pending clears, disclosure stays at 40 / 50, error attaches to database bucket.
+    const failed = failShowMore(started.state, started.state.scopeKey, 'SQLITE_BUSY');
+    expect(failed.pendingRequest).toBeNull();
+    expect(failed.failedRequest).toEqual({
+      scopeKey: 'chicken',
+      bucket: 'database',
+      error: 'SQLITE_BUSY',
+    });
+    expect(failed.disclosure.databaseLimit).toBe(40);
+    expect(failed.disclosure.fetchLimit).toBe(50);
+
+    // A same-query revision refresh after failure keeps pendingRequest null (no revived spinner).
+    const afterRevision = clearPendingShowMore(failed);
+    expect(afterRevision.pendingRequest).toBeNull();
+
+    // Retrying requests the EXACT same target limit (100, not 150) and commits 55 / 100 on success.
+    const retried = planShowMoreTransition(afterRevision, 'chicken', 'all', 'database', {
+      revealCount: 15,
+      hasMoreFromSource: true,
+      needsMoreFromSource: true,
+    });
+    expect(retried.fetchTargetLimit).toBe(100);
+    expect(retried.state.failedRequest).toBeNull();
+
+    const committed = commitShowMore(retried.state, retried.state.scopeKey, 100);
+    expect(committed.pendingRequest).toBeNull();
+    expect(committed.disclosure.databaseLimit).toBe(55);
+    expect(committed.disclosure.fetchLimit).toBe(100);
   });
 });

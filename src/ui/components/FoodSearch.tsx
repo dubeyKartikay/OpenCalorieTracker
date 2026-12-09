@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { cancelAnimation, Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { router } from 'expo-router';
 import { scheduleOnRN } from 'react-native-worklets';
-import { useAction, useAppRuntime, useAsyncResource, usePreferences } from '../../app/AppRuntimeContext';
+import { useAction, useAppRuntime, useAsyncResource, useDebouncedValue, usePreferences } from '../../app/AppRuntimeContext';
 import { availableUnits, defaultQuantity, localDate, MEALS, mealsForDay } from '../../app/controller';
 import { calculateNutrition, generateId, resolveQuantityToBasis } from '../../domain';
 import type { DiaryEntrySnapshot, FoodRecord, FoodUnit, NutrientProfile, Quantity } from '../../domain';
-import type { SearchCandidate } from '../../catalog';
+import type { CatalogSearchResult, SearchCandidate, SearchKind } from '../../catalog';
 import { foodKey } from '../../storage';
 import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from '../haptics';
-import { colors, fontFace, radius, tabularNums } from '../tokens';
+import { colors, fontFace, MIN_TOUCH_TARGET, radius, tabularNums } from '../tokens';
 import { CUSTOM_FOOD_BASIS_OPTIONS, customFoodNutrientFields, parseCustomFoodNutrients, type CustomFoodBasis } from './capture/customFoodForm';
 import { SegmentedSwitch } from './capture/BarcodeCards';
 import {
@@ -30,7 +30,26 @@ import {
   type CustomBaseUnit,
 } from './customUnitMath';
 import { LearnedPortionChips, MacroProportionBar, MealDestinationPills, NumericEditor } from './doop';
-import { parsePinIdList, resolveRowInitialPortion, type SessionGuardedAddResult } from './foodSearchState';
+import {
+  clearPendingShowMore,
+  commitShowMore,
+  computeBucketDisclosureSlice,
+  createPaginatedSearchState,
+  failShowMore,
+  makeSearchScopeKey,
+  normalizeSearchDisclosureConfig,
+  parsePinIdList,
+  planShowMoreTransition,
+  resolveDisclosureState,
+  resolveRowInitialPortion,
+  syncPaginatedSearchScope,
+  type FailedPageRequest,
+  type PaginatedSearchState,
+  type SearchBucket,
+  type SearchDisclosureConfig,
+  type SearchDisclosureState,
+  type SessionGuardedAddResult,
+} from './foodSearchState';
 import { SwipeToPinRow } from './gestures';
 import { DoopIcon, inferFoodGlyph } from './DoopIcons';
 import { energy, energyValue, ErrorMessage, number } from './primitives';
@@ -711,19 +730,282 @@ export function useLibrarySharedContext(
   return { sharedContext, error: shared.error ?? shared.value?.warning ?? null, preferences };
 }
 
-export function FoodSectionLabel({ label, onPress }: { label: string; onPress?: (() => void) | undefined }) {
+export function FoodSectionLabel({
+  label,
+  meta,
+  onPress,
+}: {
+  label: string;
+  meta?: string | undefined;
+  onPress?: (() => void) | undefined;
+}) {
+  const inner = (
+    <View style={styles.sectionHeaderRow}>
+      <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
+      {meta ? <Text style={styles.sectionMeta}>{meta}</Text> : null}
+    </View>
+  );
   if (onPress) {
     return (
       <Pressable accessibilityRole="button" accessibilityLabel={`Dismiss active editor from ${label}`} onPress={onPress} style={styles.section}>
-        <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
+        {inner}
       </Pressable>
     );
   }
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
+      {inner}
     </View>
   );
+}
+
+export interface UsePaginatedFoodSearchOptions {
+  debounceMs?: number | undefined;
+  kind?: SearchKind | undefined;
+  config?: SearchDisclosureConfig | undefined;
+}
+
+export interface ShowMoreRequest {
+  bucket: SearchBucket;
+  revealCount: number;
+  hasMoreFromSource: boolean;
+  needsMoreFromSource: boolean;
+}
+
+const EMPTY_SEARCH_CANDIDATES: SearchCandidate[] = [];
+const EMPTY_FAILED_PACK_IDS: string[] = [];
+const EMPTY_CATALOG_RESULT: CatalogSearchResult = {
+  yours: EMPTY_SEARCH_CANDIDATES,
+  database: EMPTY_SEARCH_CANDIDATES,
+  hasMoreYours: false,
+  hasMoreDatabase: false,
+};
+
+/**
+ * Shared progressive catalog search hook for Library and Add-Meal search.
+ * Persists resets whenever the normalized query or kind filter changes, keeps
+ * committed disclosure caps intact if a page fetch fails, and guards against
+ * duplicate or stale page requests.
+ */
+export function usePaginatedFoodSearch(
+  query: string,
+  options?: UsePaginatedFoodSearchOptions,
+) {
+  const { controller } = useAppRuntime();
+  const revision = controller.getRevision();
+  const debounceMs = options?.debounceMs ?? 180;
+  const kind: SearchKind = options?.kind ?? 'all';
+  const yoursInitial = options?.config?.yoursInitial;
+  const yoursStep = options?.config?.yoursStep;
+  const databaseInitial = options?.config?.databaseInitial;
+  const databaseStep = options?.config?.databaseStep;
+  const fetchStep = options?.config?.fetchStep;
+  const config = useMemo(
+    () => normalizeSearchDisclosureConfig({ yoursInitial, yoursStep, databaseInitial, databaseStep, fetchStep }),
+    [databaseInitial, databaseStep, fetchStep, yoursInitial, yoursStep],
+  );
+  const normalized = query.trim();
+  const debounced = useDebouncedValue(normalized, debounceMs);
+  const debouncing = normalized !== debounced;
+  const activeScopeKey = makeSearchScopeKey(normalized, kind);
+  const debouncedScopeKey = makeSearchScopeKey(debounced, kind);
+
+  const [pagination, setPagination] = useState<PaginatedSearchState>(
+    () => createPaginatedSearchState(normalized, kind, config),
+  );
+  const [lastRevision, setLastRevision] = useState(revision);
+  let syncedPagination = syncPaginatedSearchScope(pagination, normalized, kind, config);
+  if (revision !== lastRevision) {
+    setLastRevision(revision);
+    syncedPagination = clearPendingShowMore(syncedPagination);
+  }
+  if (syncedPagination !== pagination) {
+    setPagination(syncedPagination);
+  }
+
+  const [searchState, setSearchState] = useState<{
+    scopeKey: string;
+    revision: number;
+    value: CatalogSearchResult | undefined;
+    error: string | null;
+    loading: boolean;
+  }>({
+    scopeKey: '',
+    revision,
+    value: EMPTY_CATALOG_RESULT,
+    error: null,
+    loading: false,
+  });
+
+  const paginationRef = useRef(syncedPagination);
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  const committedLimitRef = useRef<{ scopeKey: string; limit: number }>({
+    scopeKey: '',
+    limit: config.fetchStep,
+  });
+  // Decouple main-search and load-more generations so transient pre-debounce scope changes
+  // or rejected Show more fetches can never strand an in-flight main/revision search.
+  const mainRunIdRef = useRef(0);
+  const loadMoreRunIdRef = useRef(0);
+  const inFlightLoadMoreRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useLayoutEffect(() => {
+    paginationRef.current = syncedPagination;
+    if (activeScopeKeyRef.current !== activeScopeKey) {
+      activeScopeKeyRef.current = activeScopeKey;
+      inFlightLoadMoreRef.current = false;
+      loadMoreRunIdRef.current += 1;
+    }
+  }, [activeScopeKey, syncedPagination]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      mainRunIdRef.current += 1;
+      loadMoreRunIdRef.current += 1;
+      inFlightLoadMoreRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const runId = ++mainRunIdRef.current;
+    loadMoreRunIdRef.current += 1;
+    inFlightLoadMoreRef.current = false;
+
+    if (!debounced) {
+      committedLimitRef.current = { scopeKey: '', limit: config.fetchStep };
+      return () => { active = false; };
+    }
+
+    const fetchLimit = committedLimitRef.current.scopeKey === debouncedScopeKey
+      ? committedLimitRef.current.limit
+      : config.fetchStep;
+    if (committedLimitRef.current.scopeKey !== debouncedScopeKey) {
+      committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: config.fetchStep };
+    }
+
+    controller
+      .search(debounced, { limit: fetchLimit, ...(kind !== 'all' ? { kind } : {}) })
+      .then(result => {
+        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
+        committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: fetchLimit };
+        setSearchState({ scopeKey: debouncedScopeKey, revision, value: result, error: null, loading: false });
+      })
+      .catch(reason => {
+        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
+        setSearchState(prev => ({
+          scopeKey: debouncedScopeKey,
+          revision,
+          value: prev.scopeKey === debouncedScopeKey ? prev.value : undefined,
+          error: reason instanceof Error ? reason.message : String(reason),
+          loading: false,
+        }));
+      });
+
+    return () => { active = false; };
+  }, [config.fetchStep, controller, debounced, debouncedScopeKey, kind, revision]);
+
+  const resolvedEmpty = !debounced;
+  const isMainRefreshing = !resolvedEmpty
+    && (searchState.scopeKey !== debouncedScopeKey || searchState.revision !== revision || searchState.loading);
+
+  const showMore = useCallback((request: ShowMoreRequest) => {
+    if (debouncing || inFlightLoadMoreRef.current) return;
+    const { state: nextState, fetchTargetLimit } = planShowMoreTransition(
+      paginationRef.current,
+      normalized,
+      kind,
+      request.bucket,
+      {
+        revealCount: request.revealCount,
+        hasMoreFromSource: request.hasMoreFromSource,
+        needsMoreFromSource: request.needsMoreFromSource,
+        config,
+      },
+    );
+    // Do not start a source-backed page fetch while a main/revision refresh is settling.
+    if (fetchTargetLimit !== null && isMainRefreshing) return;
+    paginationRef.current = nextState;
+    setPagination(nextState);
+    if (fetchTargetLimit === null) return;
+
+    inFlightLoadMoreRef.current = true;
+    const loadMoreRunId = ++loadMoreRunIdRef.current;
+    const requestScopeKey = debouncedScopeKey;
+    const requestRevision = revision;
+    controller
+      .search(debounced, { limit: fetchTargetLimit, ...(kind !== 'all' ? { kind } : {}) })
+      .then(result => {
+        if (
+          !mountedRef.current
+          || loadMoreRunIdRef.current !== loadMoreRunId
+          || activeScopeKeyRef.current !== requestScopeKey
+        ) return;
+        inFlightLoadMoreRef.current = false;
+        // Preserve previously visible database rows and committed caps if any pack fails on load-more.
+        if (request.bucket === 'database' && (result.failedPackIds?.length ?? 0) > 0) {
+          setPagination(prev => failShowMore(prev, requestScopeKey, 'Some food databases could not be read.'));
+          return;
+        }
+        committedLimitRef.current = { scopeKey: requestScopeKey, limit: fetchTargetLimit };
+        setSearchState({ scopeKey: requestScopeKey, revision: requestRevision, value: result, error: null, loading: false });
+        setPagination(prev => commitShowMore(prev, requestScopeKey, fetchTargetLimit));
+      })
+      .catch(reason => {
+        if (
+          !mountedRef.current
+          || loadMoreRunIdRef.current !== loadMoreRunId
+          || activeScopeKeyRef.current !== requestScopeKey
+        ) return;
+        inFlightLoadMoreRef.current = false;
+        const message = reason instanceof Error ? reason.message : String(reason);
+        setPagination(prev => failShowMore(prev, requestScopeKey, message));
+      });
+  }, [config, controller, debounced, debouncedScopeKey, debouncing, isMainRefreshing, kind, normalized, revision]);
+
+  const reset = useCallback(() => {
+    loadMoreRunIdRef.current += 1;
+    inFlightLoadMoreRef.current = false;
+    committedLimitRef.current = { scopeKey: '', limit: config.fetchStep };
+    const initial = createPaginatedSearchState('', kind, config);
+    paginationRef.current = initial;
+    setPagination(initial);
+  }, [config, kind]);
+
+  const effectiveKey = resolvedEmpty ? '' : searchState.scopeKey;
+  const effectiveValue = resolvedEmpty ? EMPTY_CATALOG_RESULT : searchState.value;
+  const effectiveError = resolvedEmpty ? null : searchState.error;
+  const effectiveLoading = isMainRefreshing;
+  const loadingBucket = syncedPagination.pendingRequest?.scopeKey === activeScopeKey
+    ? syncedPagination.pendingRequest.bucket
+    : null;
+  const failedRequest = syncedPagination.failedRequest?.scopeKey === activeScopeKey
+    ? syncedPagination.failedRequest
+    : null;
+
+  return {
+    scopeKey: activeScopeKey,
+    key: effectiveKey,
+    debouncing,
+    loading: effectiveLoading,
+    loadingMore: loadingBucket !== null,
+    loadingBucket,
+    failedRequest,
+    error: effectiveError,
+    failedPackIds: effectiveValue?.failedPackIds ?? EMPTY_FAILED_PACK_IDS,
+    query: normalized,
+    yours: effectiveValue?.yours ?? EMPTY_SEARCH_CANDIDATES,
+    database: effectiveValue?.database ?? EMPTY_SEARCH_CANDIDATES,
+    hasMoreYours: effectiveValue?.hasMoreYours ?? false,
+    hasMoreDatabase: effectiveValue?.hasMoreDatabase ?? false,
+    disclosure: syncedPagination.disclosure,
+    config,
+    showMore,
+    reset,
+  };
 }
 
 type LivePreviewState = { quantity: Quantity; nutrients: NutrientProfile | undefined } | null;
@@ -1211,8 +1493,17 @@ export function FoodRow({
 }
 
 export interface FoodSearchSectionsProps {
+  query?: string | undefined;
   yours: readonly SearchCandidate[];
   database: readonly SearchCandidate[];
+  hasMoreYours?: boolean | undefined;
+  hasMoreDatabase?: boolean | undefined;
+  disclosure?: SearchDisclosureState | undefined;
+  disclosureConfig?: SearchDisclosureConfig | undefined;
+  onShowMore?: ((request: ShowMoreRequest) => void) | undefined;
+  loadingBucket?: SearchBucket | null | undefined;
+  failedRequest?: FailedPageRequest | null | undefined;
+  failedPackIds?: readonly string[] | undefined;
   meal: string;
   date: string;
   shared: LibrarySharedContext;
@@ -1232,10 +1523,67 @@ export interface FoodSearchSectionsProps {
   databaseLabel?: string | undefined;
 }
 
-/** Shared grouped search results ("Your items" + "Food database") rendered with Library's inline-expanding FoodRow. */
+function ShowMorePill({
+  label,
+  sectionTitle,
+  loading,
+  error,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  sectionTitle: string;
+  loading: boolean;
+  error?: string | null | undefined;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const isDisabled = disabled || loading;
+  const visibleLabel = loading ? 'Loading more…' : error ? `Retry · ${label}` : label;
+  const spokenLabel = loading
+    ? `Loading more in ${sectionTitle}`
+    : error
+      ? `Retry loading more in ${sectionTitle}`
+      : `${label} in ${sectionTitle}`;
+  return (
+    <View style={styles.showMoreWrap}>
+      {error ? <ErrorMessage message={error} /> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={spokenLabel}
+        accessibilityState={{ busy: loading, disabled: isDisabled }}
+        disabled={isDisabled}
+        onPress={() => {
+          hapticSelection();
+          onPress();
+        }}
+        style={({ pressed }) => [
+          styles.showMorePill,
+          isDisabled && styles.showMorePillDisabled,
+          pressed && !isDisabled && styles.showMorePillPressed,
+        ]}
+      >
+        {loading ? <ActivityIndicator size="small" color={colors.accent} /> : null}
+        <Text style={styles.showMoreText}>{visibleLabel}</Text>
+        {!loading ? <DoopIcon name="chevronDown" size={13} color={colors.accent} /> : null}
+      </Pressable>
+    </View>
+  );
+}
+
+/** Shared grouped search results ("Your items" + "Food database") with section-capped progressive disclosure and Library's inline-expanding FoodRow. */
 export function FoodSearchSections({
+  query = '',
   yours,
   database,
+  hasMoreYours = false,
+  hasMoreDatabase = false,
+  disclosure,
+  disclosureConfig,
+  onShowMore,
+  loadingBucket = null,
+  failedRequest = null,
+  failedPackIds,
   meal,
   date,
   shared,
@@ -1254,6 +1602,72 @@ export function FoodSearchSections({
   yoursLabel = 'Your items',
   databaseLabel = 'Food database',
 }: FoodSearchSectionsProps) {
+  const cfg = useMemo(() => normalizeSearchDisclosureConfig(disclosureConfig), [disclosureConfig]);
+  const paginated = Boolean(disclosure && onShowMore);
+  const activeDisclosure = disclosure ? resolveDisclosureState(disclosure, query.trim(), cfg) : null;
+  const yoursSlice = useMemo(
+    () => (
+      paginated && activeDisclosure
+        ? computeBucketDisclosureSlice(yours, activeDisclosure.yoursLimit, hasMoreYours, cfg.yoursStep)
+        : null
+    ),
+    [activeDisclosure, cfg.yoursStep, hasMoreYours, paginated, yours],
+  );
+  const databaseSlice = useMemo(
+    () => (
+      paginated && activeDisclosure
+        ? computeBucketDisclosureSlice(database, activeDisclosure.databaseLimit, hasMoreDatabase, cfg.databaseStep)
+        : null
+    ),
+    [activeDisclosure, cfg.databaseStep, database, hasMoreDatabase, paginated],
+  );
+  const visibleYours = yoursSlice ? yoursSlice.visible : yours;
+  const visibleDatabase = databaseSlice ? databaseSlice.visible : database;
+  const packFailureMessage = failedPackIds && failedPackIds.length > 0
+    ? 'Some food databases could not be read.'
+    : null;
+
+  const prevDisclosureRef = useRef<{ query: string; yours: number; database: number }>({
+    query: query.trim(),
+    yours: visibleYours.length,
+    database: visibleDatabase.length,
+  });
+  useEffect(() => {
+    const normalizedQuery = query.trim();
+    const prev = prevDisclosureRef.current;
+    if (paginated && prev.query === normalizedQuery) {
+      if (visibleYours.length > prev.yours && prev.yours > 0) {
+        const added = visibleYours.length - prev.yours;
+        const detail = yoursSlice?.hasMore
+          ? `Showing ${yoursSlice.sectionCountLabel} in ${yoursLabel}.`
+          : `Showing all ${visibleYours.length} items in ${yoursLabel}.`;
+        AccessibilityInfo.announceForAccessibility(`${added} more ${added === 1 ? 'item' : 'items'} loaded. ${detail}`);
+      } else if (visibleDatabase.length > prev.database && prev.database > 0) {
+        const added = visibleDatabase.length - prev.database;
+        const detail = databaseSlice?.hasMore
+          ? `Showing ${databaseSlice.sectionCountLabel} in ${databaseLabel}.`
+          : `Showing all ${visibleDatabase.length} items in ${databaseLabel}.`;
+        AccessibilityInfo.announceForAccessibility(`${added} more ${added === 1 ? 'item' : 'items'} loaded. ${detail}`);
+      }
+    }
+    prevDisclosureRef.current = {
+      query: normalizedQuery,
+      yours: visibleYours.length,
+      database: visibleDatabase.length,
+    };
+  }, [
+    databaseLabel,
+    databaseSlice?.hasMore,
+    databaseSlice?.sectionCountLabel,
+    paginated,
+    query,
+    visibleDatabase.length,
+    visibleYours.length,
+    yoursLabel,
+    yoursSlice?.hasMore,
+    yoursSlice?.sectionCountLabel,
+  ]);
+
   const renderRow = (candidate: SearchCandidate) => {
     const key = foodKey(candidate.food);
     return (
@@ -1283,18 +1697,57 @@ export function FoodSearchSections({
 
   return (
     <>
-      {yours.length > 0 && (
+      {visibleYours.length > 0 && (
         <>
-          <FoodSectionLabel label={yoursLabel} onPress={onDismissInline} />
-          {yours.map(renderRow)}
+          <FoodSectionLabel
+            label={yoursLabel}
+            meta={yoursSlice?.sectionCountLabel}
+            onPress={onDismissInline}
+          />
+          {visibleYours.map(renderRow)}
+          {yoursSlice?.hasMore && yoursSlice.buttonLabel && onShowMore ? (
+            <ShowMorePill
+              label={yoursSlice.buttonLabel}
+              sectionTitle={yoursLabel}
+              loading={loadingBucket === 'yours'}
+              error={failedRequest?.bucket === 'yours' ? failedRequest.error : null}
+              disabled={disabled || (loadingBucket !== null && loadingBucket !== 'yours')}
+              onPress={() => onShowMore({
+                bucket: 'yours',
+                revealCount: yoursSlice.nextRevealCount,
+                hasMoreFromSource: hasMoreYours,
+                needsMoreFromSource: yoursSlice.needsMoreFromSource,
+              })}
+            />
+          ) : null}
         </>
       )}
-      {database.length > 0 && (
+      {visibleDatabase.length > 0 && (
         <>
-          <FoodSectionLabel label={databaseLabel} onPress={onDismissInline} />
-          {database.map(renderRow)}
+          <FoodSectionLabel
+            label={databaseLabel}
+            meta={databaseSlice?.sectionCountLabel}
+            onPress={onDismissInline}
+          />
+          {visibleDatabase.map(renderRow)}
+          {databaseSlice?.hasMore && databaseSlice.buttonLabel && onShowMore ? (
+            <ShowMorePill
+              label={databaseSlice.buttonLabel}
+              sectionTitle={databaseLabel}
+              loading={loadingBucket === 'database'}
+              error={failedRequest?.bucket === 'database' ? failedRequest.error : null}
+              disabled={disabled || (loadingBucket !== null && loadingBucket !== 'database')}
+              onPress={() => onShowMore({
+                bucket: 'database',
+                revealCount: databaseSlice.nextRevealCount,
+                hasMoreFromSource: hasMoreDatabase,
+                needsMoreFromSource: databaseSlice.needsMoreFromSource,
+              })}
+            />
+          ) : null}
         </>
       )}
+      {packFailureMessage ? <ErrorMessage message={packFailureMessage} /> : null}
     </>
   );
 }
@@ -1387,7 +1840,32 @@ export function NewCustomFood({
 
 const styles = StyleSheet.create({
   section: { height: 40, justifyContent: 'flex-end', paddingBottom: 4 },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
   sectionText: { ...fontFace('semibold'), fontSize: 12.5, color: 'rgba(169, 177, 214, 0.58)', letterSpacing: 0.25 },
+  sectionMeta: { ...fontFace('medium'), ...tabularNums, fontSize: 11.5, color: 'rgba(169, 177, 214, 0.44)' },
+  showMoreWrap: { alignItems: 'center', gap: 6, paddingTop: 10, paddingBottom: 6 },
+  showMorePill: {
+    minHeight: MIN_TOUCH_TARGET,
+    minWidth: 148,
+    paddingHorizontal: 16,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  showMorePillPressed: {
+    opacity: 0.78,
+    borderColor: colors.accent,
+    backgroundColor: 'rgba(122, 162, 247, 0.10)',
+  },
+  showMorePillDisabled: {
+    opacity: 0.55,
+  },
+  showMoreText: { ...fontFace('semibold'), ...tabularNums, fontSize: 13, color: colors.accent },
   item: { position: 'relative', backgroundColor: colors.ground },
   cardShell: { position: 'relative' },
   holdWash: { position: 'absolute', top: 2, bottom: 2, left: 0, right: 0, borderRadius: radius.r12, backgroundColor: colors.surface, borderWidth: 1, borderColor: 'rgba(122,162,247,0.34)' },

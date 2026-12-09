@@ -112,8 +112,9 @@ export function compareCalorieFoods(a: FoodRecord, b: FoodRecord, query: Calorie
   const kcalA = defaultServingKcal(a);
   const kcalB = defaultServingKcal(b);
   if (query.isRange) {
-    const delta = Math.round((kcalA - kcalB) * 1e6);
-    if (delta !== 0) return delta;
+    const quantA = Math.round(kcalA * 1e6);
+    const quantB = Math.round(kcalB * 1e6);
+    if (quantA !== quantB) return quantA - quantB;
   } else {
     const diffA = Math.round(Math.abs(kcalA - query.targetKcal) * 1e6);
     const diffB = Math.round(Math.abs(kcalB - query.targetKcal) * 1e6);

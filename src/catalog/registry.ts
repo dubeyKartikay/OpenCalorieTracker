@@ -6,7 +6,7 @@ import { PacksRepo } from '../storage/repos/packsRepo';
 import { foodKey } from '../storage/repos/shared';
 import { mergeFoodUnits, rankCandidates } from './ranker';
 import { SqlitePackAdapter } from './sqlitePackAdapter';
-import type { SearchCandidate, SearchOptions } from './types';
+import type { CatalogSearchResult, SearchCandidate, SearchOptions } from './types';
 import { UserLibraryAdapter } from './userLibraryAdapter';
 
 export interface MountedPack { packId: string; meta: PackMeta; priority: number; enabled: boolean }
@@ -69,14 +69,21 @@ export class FoodSourceRegistry {
   private async personalUnits(food: FoodRecord): Promise<FoodRecord> {
     return { ...food, units: mergeFoodUnits(food.units, await this.library.listUserFoodUnits(foodKey(food))) };
   }
-  async search(query: string, options: SearchOptions = {}): Promise<{ yours: SearchCandidate[]; database: SearchCandidate[] }> {
-    const enabledPacks = [...this.packs.values()].filter((pack) => pack.enabled).map((pack) => pack.adapter);
+  async search(query: string, options: SearchOptions = {}): Promise<CatalogSearchResult> {
+    const limit = options.limit ?? 50;
+    if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const probeOptions: SearchOptions = { ...options, limit: limit + 1 };
+    const enabledPacks = options.kind === 'meal'
+      ? []
+      : [...this.packs.values()].filter((pack) => pack.enabled).map((pack) => pack.adapter);
+    const failedPackIds: string[] = [];
     const [userResults, ...packOutcomes] = await Promise.all([
-      this.userLibrary.search(query, options),
+      this.userLibrary.search(query, probeOptions),
       ...enabledPacks.map(async (source) => {
         try {
-          return await source.search(query, options);
+          return await source.search(query, probeOptions);
         } catch {
+          failedPackIds.push(source.sourceId);
           return [] as SearchCandidate[];
         }
       }),
@@ -94,8 +101,26 @@ export class FoodSourceRegistry {
       ...(options.energyUnit !== undefined ? { energyUnit: options.energyUnit } : {}),
       allowCalorieMatch: !options.exactMeals,
     });
-    const limit = options.limit ?? 50;
-    return { yours: ranked.filter((candidate) => candidate.bucket === 'yours').slice(0, limit), database: ranked.filter((candidate) => candidate.bucket === 'database').slice(0, limit) };
+    const dedupeBucket = (items: SearchCandidate[]) => {
+      const seen = new Set<string>();
+      const unique: SearchCandidate[] = [];
+      for (const candidate of items) {
+        const key = foodKey(candidate.food);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(candidate);
+      }
+      return unique;
+    };
+    const yoursAll = dedupeBucket(ranked.filter((candidate) => candidate.bucket === 'yours'));
+    const databaseAll = dedupeBucket(ranked.filter((candidate) => candidate.bucket === 'database'));
+    return {
+      yours: yoursAll.slice(0, limit),
+      database: databaseAll.slice(0, limit),
+      hasMoreYours: yoursAll.length > limit,
+      hasMoreDatabase: databaseAll.length > limit,
+      ...(failedPackIds.length > 0 ? { failedPackIds } : {}),
+    };
   }
   async lookupBarcode(rawCode: string, symbology?: string): Promise<FoodRecord | null> {
     const code = normalizeBarcode(rawCode, symbology);
