@@ -266,11 +266,10 @@ interface PortionEditorProps {
   onPreviewChange?: (live: { quantity: Quantity; nutrients: NutrientProfile | undefined } | null) => void;
   entries?: DiaryEntrySnapshot[]; entriesReady?: boolean; onClose?: () => void;
   onAdded?: (meals: string[]) => void;
-  inCard?: boolean;
   onDetailHoldStart?: () => void; onDetailHoldEnd?: () => void; onDetailHoldOpen?: () => void;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
 }
-export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], entriesReady = true, onAdded, inCard = false, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
+export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], entriesReady = true, onAdded, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
   const { controller } = useAppRuntime();
   const preferences = usePreferences();
   const energyUnit = preferences.value?.energyUnit ?? 'kcal';
@@ -398,7 +397,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   const addButtonLabel = formatAddToMealsLabel(orderedSelectedMeals, energyText);
   const addDisabled = !valid || !entriesReady || orderedSelectedMeals.length === 0 || action.busy || preview.loading || addingUnit || !nutrients;
 
-  return <View style={inCard ? styles.expandedInCard : styles.expanded}>
+  return <View style={styles.expanded}>
     <LearnedPortionChips
       variant="calm"
       portions={displayedPortions.map(portion => ({
@@ -532,6 +531,102 @@ export interface LibrarySharedContext {
   meals: string[];
 }
 
+const DEFAULT_MEALS: string[] = [...MEALS];
+const EMPTY_UNITS: FoodUnit[] = [];
+const EMPTY_ENTRIES_MAP = new Map<string, DiaryEntrySnapshot[]>();
+const EMPTY_STRING_SET = new Set<string>();
+const EMPTY_LEARNED_MAP = new Map<string, Quantity[]>();
+
+/**
+ * Loads shared metadata (global custom units, learned portions, pins, and day entries)
+ * once per list instead of per row. Reused by Library and the meal search composer.
+ */
+export function useLibrarySharedContext(
+  targetDate: string,
+  options?: {
+    entries?: readonly DiaryEntrySnapshot[] | undefined;
+    enabled?: boolean | undefined;
+  },
+) {
+  const { controller } = useAppRuntime();
+  const revision = controller.getRevision();
+  const preferences = usePreferences();
+  const meals = useMemo(() => preferences.value?.mealSections ?? DEFAULT_MEALS, [preferences.value?.mealSections]);
+  const energyUnit = preferences.value?.energyUnit ?? 'kcal';
+  const providedEntries = options?.entries;
+  const hasProvidedEntries = providedEntries !== undefined;
+  const enabled = options?.enabled ?? true;
+
+  const providedEntriesMap = useMemo(() => {
+    if (!providedEntries) return null;
+    const map = new Map<string, DiaryEntrySnapshot[]>();
+    for (const entry of providedEntries) {
+      const k = foodKey(entry.food);
+      const list = map.get(k);
+      if (list) list.push(entry);
+      else map.set(k, [entry]);
+    }
+    return map;
+  }, [providedEntries]);
+
+  const shared = useAsyncResource(useCallback(async () => {
+    void revision;
+    if (!enabled) return null;
+    const [globalUnits, dayData, pinnedRow, savedMeals, learnedRows] = await Promise.all([
+      controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
+      hasProvidedEntries ? Promise.resolve(null) : controller.day(targetDate),
+      controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
+      controller.listMealTemplates(),
+      controller.deps.library.listAllLearnedPortions(),
+    ]);
+    const entriesByFoodKey = new Map<string, DiaryEntrySnapshot[]>();
+    for (const entry of dayData?.day?.entries ?? []) {
+      const k = foodKey(entry.food);
+      const list = entriesByFoodKey.get(k);
+      if (list) list.push(entry);
+      else entriesByFoodKey.set(k, [entry]);
+    }
+    const learnedByFoodKey = new Map<string, Quantity[]>();
+    for (const item of learnedRows) {
+      const list = learnedByFoodKey.get(item.food_key);
+      const qty = { amount: item.amount, unit: item.unit };
+      if (list) list.push(qty);
+      else learnedByFoodKey.set(item.food_key, [qty]);
+    }
+    const pinIds = new Set<string>(pinnedRow ? JSON.parse(pinnedRow.value_json) : []);
+    const savedMealPins = new Set<string>(savedMeals.filter(item => item.pinned).map(item => 'meal:' + item.id));
+    return { globalUnits, entriesByFoodKey, pinIds, savedMealPins, learnedByFoodKey };
+  }, [controller, enabled, hasProvidedEntries, revision, targetDate]), `library-shared:${enabled ? targetDate : 'idle'}:${hasProvidedEntries ? 'provided' : 'fetched'}`);
+
+  const sharedContext = useMemo<LibrarySharedContext>(() => ({
+    ready: Boolean(shared.value),
+    globalUnits: shared.value?.globalUnits ?? EMPTY_UNITS,
+    entriesByFoodKey: providedEntriesMap ?? shared.value?.entriesByFoodKey ?? EMPTY_ENTRIES_MAP,
+    pinIds: shared.value?.pinIds ?? EMPTY_STRING_SET,
+    savedMealPins: shared.value?.savedMealPins ?? EMPTY_STRING_SET,
+    learnedByFoodKey: shared.value?.learnedByFoodKey ?? EMPTY_LEARNED_MAP,
+    energyUnit,
+    meals,
+  }), [energyUnit, meals, providedEntriesMap, shared.value]);
+
+  return { sharedContext, error: shared.error, preferences };
+}
+
+export function FoodSectionLabel({ label, onPress }: { label: string; onPress?: (() => void) | undefined }) {
+  if (onPress) {
+    return (
+      <Pressable accessibilityRole="button" accessibilityLabel={`Dismiss active editor from ${label}`} onPress={onPress} style={styles.section}>
+        <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
+      </Pressable>
+    );
+  }
+  return (
+    <View style={styles.section}>
+      <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
+    </View>
+  );
+}
+
 type LivePreviewState = { quantity: Quantity; nutrients: NutrientProfile | undefined } | null;
 
 function sameLivePreview(a: LivePreviewState, b: LivePreviewState): boolean {
@@ -552,6 +647,9 @@ export function FoodRow({
   expanded,
   onToggle,
   onClose,
+  onAdded,
+  onBeforeOpenDetail,
+  disabled = false,
   meal,
   date,
   searchResult = false,
@@ -562,6 +660,9 @@ export function FoodRow({
   expanded: boolean;
   onToggle: () => void;
   onClose?: () => void;
+  onAdded?: ((meals: string[]) => void) | undefined;
+  onBeforeOpenDetail?: (() => void) | undefined;
+  disabled?: boolean | undefined;
   meal: string;
   date?: string;
   searchResult?: boolean;
@@ -657,7 +758,7 @@ export function FoodRow({
   const detailCharge = useSharedValue(0);
   const detailScale = useSharedValue(1);
   const startDetailHold = useCallback(() => {
-    if (Date.now() < suppressTapUntilRef.current) return;
+    if (disabled || Date.now() < suppressTapUntilRef.current) return;
     cancelAnimation(detailCharge);
     cancelAnimation(detailScale);
     if (reducedMotion) {
@@ -667,7 +768,7 @@ export function FoodRow({
     const chargeMs = HOLD_OPEN_DELAY_MS - HOLD_VISUAL_GRACE_MS;
     detailCharge.set(withDelay(HOLD_VISUAL_GRACE_MS, withTiming(1, { duration: chargeMs, easing: Easing.out(Easing.cubic) })));
     detailScale.set(withDelay(HOLD_VISUAL_GRACE_MS, withTiming(0.982, { duration: chargeMs, easing: Easing.out(Easing.cubic) })));
-  }, [detailCharge, detailScale, reducedMotion]);
+  }, [detailCharge, detailScale, disabled, reducedMotion]);
   const cancelDetailHold = useCallback(() => {
     cancelAnimation(detailCharge);
     cancelAnimation(detailScale);
@@ -684,7 +785,8 @@ export function FoodRow({
     }
   }, []);
   const openFullDetail = useCallback(() => {
-    if (Date.now() < suppressTapUntilRef.current) return;
+    if (disabled || Date.now() < suppressTapUntilRef.current) return;
+    onBeforeOpenDetail?.();
     hapticMedium();
     cancelAnimation(detailCharge);
     cancelAnimation(detailScale);
@@ -706,7 +808,7 @@ export function FoodRow({
         ...(validAmount ? { amount: String(display.amount), unit: display.unit } : {}),
       },
     });
-  }, [detailCharge, detailScale, display.amount, display.unit, food.id, food.source_pack_id, meal, reducedMotion, targetDate]);
+  }, [detailCharge, detailScale, disabled, display.amount, display.unit, food.id, food.source_pack_id, meal, onBeforeOpenDetail, reducedMotion, targetDate]);
   const cardScaleStyle = useAnimatedStyle(() => ({
     transform: [{ scale: detailScale.value }],
   }));
@@ -724,7 +826,7 @@ export function FoodRow({
   return <View style={[styles.item, expanded && { zIndex: 10 }]}>
     <SwipeToPinRow
       pinned={pinned}
-      disabled={action.busy || !metaReady}
+      disabled={disabled || action.busy || !metaReady}
       onTogglePin={pin}
       onSwipeStart={handleSwipeStart}
       onSwipeEnd={handleSwipeEnd}
@@ -734,15 +836,17 @@ export function FoodRow({
           <Animated.View pointerEvents="none" style={[styles.holdWash, holdWashStyle]} />
           <View style={styles.row}>
             <Pressable
+              disabled={disabled}
               accessibilityRole="button"
               accessibilityLabel={expanded ? 'Collapse ' + food.name : 'Add ' + food.name}
               accessibilityHint={`Tap to choose portion and meal, hold for full nutrition, or slide right to ${pinned ? 'unpin' : 'pin'}`}
-              accessibilityState={{ expanded }}
+              accessibilityState={{ expanded, disabled }}
               accessibilityActions={[
                 { name: 'longpress', label: 'Open full nutrition and actions' },
                 { name: 'togglePin', label: pinned ? 'Unpin food' : 'Pin food' },
               ]}
               onAccessibilityAction={event => {
+                if (disabled) return;
                 if (event.nativeEvent.actionName === 'longpress') openFullDetail();
                 else if (event.nativeEvent.actionName === 'togglePin') {
                   hapticLight();
@@ -754,7 +858,7 @@ export function FoodRow({
               onPressOut={cancelDetailHold}
               onLongPress={openFullDetail}
               onPress={() => {
-                if (Date.now() < suppressTapUntilRef.current) return;
+                if (disabled || Date.now() < suppressTapUntilRef.current) return;
                 hapticSelection();
                 onToggle();
               }}
@@ -800,10 +904,11 @@ export function FoodRow({
             onFoodChange={next => setUpdatedFood({ base: candidateFood, food: next })}
             onPreviewChange={setLivePreview}
             entries={entries}
-            entriesReady={metaReady}
+            entriesReady={metaReady && !disabled}
             onClose={onClose ?? onToggle}
-            onAdded={() => {
-              if (onClose) onClose();
+            onAdded={addedMeals => {
+              if (onAdded) onAdded(addedMeals);
+              else if (onClose) onClose();
               else if (expanded) onToggle();
             }}
             onDetailHoldStart={startDetailHold}
@@ -816,6 +921,86 @@ export function FoodRow({
     />
     <ErrorMessage message={action.error ?? rowMeta.error} />
   </View>;
+}
+
+export interface FoodSearchSectionsProps {
+  yours: readonly SearchCandidate[];
+  database: readonly SearchCandidate[];
+  meal: string;
+  date: string;
+  shared: LibrarySharedContext;
+  expandedKey: string | null;
+  onToggleKey: (key: string) => void;
+  onCloseKey?: ((key: string) => void) | undefined;
+  onAdded?: ((meals: string[]) => void) | undefined;
+  onBeforeOpenDetail?: (() => void) | undefined;
+  onDismissInline?: (() => void) | undefined;
+  onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
+  disabled?: boolean | undefined;
+  searchResult?: boolean | undefined;
+  yoursLabel?: string | undefined;
+  databaseLabel?: string | undefined;
+}
+
+/** Shared grouped search results ("Your items" + "Food database") rendered with Library's inline-expanding FoodRow. */
+export function FoodSearchSections({
+  yours,
+  database,
+  meal,
+  date,
+  shared,
+  expandedKey,
+  onToggleKey,
+  onCloseKey,
+  onAdded,
+  onBeforeOpenDetail,
+  onDismissInline,
+  onEnsureVisible,
+  disabled = false,
+  searchResult = true,
+  yoursLabel = 'Your items',
+  databaseLabel = 'Food database',
+}: FoodSearchSectionsProps) {
+  const renderRow = (candidate: SearchCandidate) => {
+    const key = foodKey(candidate.food);
+    return (
+      <FoodRow
+        key={key}
+        candidate={candidate}
+        meal={meal}
+        date={date}
+        searchResult={searchResult}
+        shared={shared}
+        disabled={disabled}
+        expanded={expandedKey === key}
+        onEnsureVisible={onEnsureVisible}
+        onBeforeOpenDetail={onBeforeOpenDetail}
+        onAdded={onAdded}
+        onClose={() => {
+          if (onCloseKey) onCloseKey(key);
+          else if (expandedKey === key) onToggleKey(key);
+        }}
+        onToggle={() => onToggleKey(key)}
+      />
+    );
+  };
+
+  return (
+    <>
+      {yours.length > 0 && (
+        <>
+          <FoodSectionLabel label={yoursLabel} onPress={onDismissInline} />
+          {yours.map(renderRow)}
+        </>
+      )}
+      {database.length > 0 && (
+        <>
+          <FoodSectionLabel label={databaseLabel} onPress={onDismissInline} />
+          {database.map(renderRow)}
+        </>
+      )}
+    </>
+  );
 }
 
 export function NewCustomFood({
@@ -905,6 +1090,8 @@ export function NewCustomFood({
 }
 
 const styles = StyleSheet.create({
+  section: { height: 40, justifyContent: 'flex-end', paddingBottom: 4 },
+  sectionText: { ...fontFace('semibold'), fontSize: 12.5, color: 'rgba(169, 177, 214, 0.58)', letterSpacing: 0.25 },
   item: { position: 'relative', backgroundColor: colors.ground },
   cardShell: { position: 'relative' },
   holdWash: { position: 'absolute', top: 2, bottom: 2, left: 0, right: 0, borderRadius: radius.r12, backgroundColor: colors.surface, borderWidth: 1, borderColor: 'rgba(122,162,247,0.34)' },
@@ -925,7 +1112,6 @@ const styles = StyleSheet.create({
   rowChevronExpanded: { transform: [{ rotate: '90deg' }], opacity: 0.85 },
   rowRule: { position: 'absolute', bottom: 0, left: 38, right: 0, height: 1, backgroundColor: colors.hairline },
   expanded: { position: 'relative', marginLeft: 38, paddingTop: 2, paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.hairline },
-  expandedInCard: { position: 'relative', paddingTop: 12 },
   macroBar: { marginTop: 14 },
   macroWordsRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
   macroWords: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 4 },

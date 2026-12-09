@@ -1,16 +1,16 @@
 import type { ComponentRef } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useActiveDraft, useAIStatus, useAppRuntime, useAsyncResource, useCatalogSearch, usePreferences } from '../../src/app/AppRuntimeContext';
+import { useActiveDraft, useAIStatus, useAppRuntime, useAsyncResource, useCatalogSearch } from '../../src/app/AppRuntimeContext';
 import { looksLikeMultiFoodCapture } from '../../src/ai';
-import { localDate, MEALS, mealsForDay, parseRouteDate } from '../../src/app/controller';
-import { diaryEntrySnapshotSchema, foodRecordSchema, type DiaryEntrySnapshot, type FoodUnit, type Quantity } from '../../src/domain';
+import { localDate, mealsForDay, parseRouteDate } from '../../src/app/controller';
+import { diaryEntrySnapshotSchema, foodRecordSchema } from '../../src/domain';
 import { foodKey } from '../../src/storage';
 import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
-import { FoodRow, GLOBAL_UNITS, kindOf, NewCustomFood, PIN_KEY, type LibrarySharedContext } from '../../src/ui/components/FoodSearch';
+import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext } from '../../src/ui/components/FoodSearch';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import { SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
@@ -19,41 +19,19 @@ import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
 import { hapticSelection } from '../../src/ui/haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, useLayoutClass } from '../../src/ui/tokens';
 
-const DEFAULT_MEALS: string[] = [...MEALS];
-const EMPTY_UNITS: FoodUnit[] = [];
-const EMPTY_ENTRIES_MAP = new Map<string, DiaryEntrySnapshot[]>();
-const EMPTY_STRING_SET = new Set<string>();
-const EMPTY_LEARNED_MAP = new Map<string, Quantity[]>();
-
-function SectionLabel({ label, onPress }: { label: string; onPress?: (() => void) | undefined }) {
-  if (onPress) {
-    return (
-      <Pressable accessibilityRole="button" accessibilityLabel={`Dismiss active editor from ${label}`} onPress={onPress} style={styles.section}>
-        <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
-      </Pressable>
-    );
-  }
-  return (
-    <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.sectionText}>{label}</Text>
-    </View>
-  );
-}
-
 export default function Library() {
   const params = useLocalSearchParams<{ meal?: string; q?: string; date?: string; filter?: 'Meals' }>();
   const { controller } = useAppRuntime();
   const revision = controller.getRevision();
-  const preferences = usePreferences();
   const ai = useAIStatus();
   const activeDraft = useActiveDraft();
-  const meals = useMemo(() => preferences.value?.mealSections ?? DEFAULT_MEALS, [preferences.value?.mealSections]);
-  const energyUnit = preferences.value?.energyUnit ?? 'kcal';
+  const todayIso = localDate();
+  const targetDate = parseRouteDate(params.date) ?? todayIso;
+  const { sharedContext, error: sharedError, preferences } = useLibrarySharedContext(targetDate);
+  const { meals, energyUnit } = sharedContext;
   const requestedMeal = params.meal?.trim();
   const meal = requestedMeal || meals[0] || 'Breakfast';
   const chooserMeals = mealsForDay(meals, [], [meal]);
-  const todayIso = localDate();
-  const targetDate = parseRouteDate(params.date) ?? todayIso;
   const [query, setQuery] = useState(params.q ?? '');
   const [lastParamQ, setLastParamQ] = useState(params.q);
   if (params.q !== lastParamQ) {
@@ -107,43 +85,6 @@ export default function Library() {
   const { isExpanded } = useLayoutClass();
   const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
   const search = useCatalogSearch(query);
-  const shared = useAsyncResource(useCallback(async () => {
-    void revision;
-    const [globalUnits, dayData, pinnedRow, savedMeals, learnedRows] = await Promise.all([
-      controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
-      controller.day(targetDate),
-      controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', PIN_KEY),
-      controller.listMealTemplates(),
-      controller.deps.library.listAllLearnedPortions(),
-    ]);
-    const entriesByFoodKey = new Map<string, DiaryEntrySnapshot[]>();
-    for (const entry of dayData.day?.entries ?? []) {
-      const k = foodKey(entry.food);
-      const list = entriesByFoodKey.get(k);
-      if (list) list.push(entry);
-      else entriesByFoodKey.set(k, [entry]);
-    }
-    const learnedByFoodKey = new Map<string, Quantity[]>();
-    for (const item of learnedRows) {
-      const list = learnedByFoodKey.get(item.food_key);
-      const qty = { amount: item.amount, unit: item.unit };
-      if (list) list.push(qty);
-      else learnedByFoodKey.set(item.food_key, [qty]);
-    }
-    const pinIds = new Set<string>(pinnedRow ? JSON.parse(pinnedRow.value_json) : []);
-    const savedMealPins = new Set<string>(savedMeals.filter(item => item.pinned).map(item => 'meal:' + item.id));
-    return { globalUnits, entriesByFoodKey, pinIds, savedMealPins, learnedByFoodKey };
-  }, [controller, revision, targetDate]), `library-shared:${targetDate}`);
-  const sharedContext = useMemo<LibrarySharedContext>(() => ({
-    ready: Boolean(shared.value),
-    globalUnits: shared.value?.globalUnits ?? EMPTY_UNITS,
-    entriesByFoodKey: shared.value?.entriesByFoodKey ?? EMPTY_ENTRIES_MAP,
-    pinIds: shared.value?.pinIds ?? EMPTY_STRING_SET,
-    savedMealPins: shared.value?.savedMealPins ?? EMPTY_STRING_SET,
-    learnedByFoodKey: shared.value?.learnedByFoodKey ?? EMPTY_LEARNED_MAP,
-    energyUnit,
-    meals,
-  }), [energyUnit, meals, shared.value]);
   const resting = useAsyncResource(useCallback(async () => {
     void revision;
     const [foods, saved, recent, pinnedRow, pinnedFoodsRow] = await Promise.all([
@@ -194,6 +135,14 @@ export default function Library() {
     Keyboard.dismiss();
   };
   const hasInlineOpen = Boolean(expanded) || customFoodOpen;
+  const toggleRowKey = useCallback((key: string) => {
+    Keyboard.dismiss();
+    setCustomFoodOpen(false);
+    setExpanded(old => (old === key ? null : key));
+  }, []);
+  const closeRowKey = useCallback((key: string) => {
+    setExpanded(old => (old === key ? null : old));
+  }, []);
   const renderRow = (candidate: SearchCandidate) => {
     const key = foodKey(candidate.food);
     return (
@@ -206,12 +155,8 @@ export default function Library() {
         shared={sharedContext}
         expanded={expanded === key}
         onEnsureVisible={ensureVisible}
-        onClose={() => setExpanded(old => (old === key ? null : old))}
-        onToggle={() => {
-          Keyboard.dismiss();
-          setCustomFoodOpen(false);
-          setExpanded(old => (old === key ? null : key));
-        }}
+        onClose={() => closeRowKey(key)}
+        onToggle={() => toggleRowKey(key)}
       />
     );
   };
@@ -262,10 +207,20 @@ export default function Library() {
         if (targetDate !== todayIso) router.push({ pathname: '/(tabs)/history', params: { date: targetDate } });
         else router.push('/(tabs)');
       }} />}
-      <ErrorMessage message={search.error ?? resting.error ?? shared.error ?? preferences.error ?? ai.error ?? activeDraft.error} />
+      <ErrorMessage message={search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
       {typing ? <>
-        {!!yours.length && <><SectionLabel label="Your items" onPress={hasInlineOpen ? dismissInline : undefined} />{yours.map(renderRow)}</>}
-        {!!database.length && <><SectionLabel label="Food database" onPress={hasInlineOpen ? dismissInline : undefined} />{database.map(renderRow)}</>}
+        <FoodSearchSections
+          yours={yours}
+          database={database}
+          meal={meal}
+          date={targetDate}
+          shared={sharedContext}
+          expandedKey={expanded}
+          onToggleKey={toggleRowKey}
+          onCloseKey={closeRowKey}
+          onDismissInline={hasInlineOpen ? dismissInline : undefined}
+          onEnsureVisible={ensureVisible}
+        />
         {(search.loading || search.debouncing) && <Muted>Searching local foods…</Muted>}
         {!search.loading && !search.debouncing && !yours.length && !database.length && <View style={{ gap: 8 }}>
           <Muted>{filter === 'Meals' ? 'No matching meals.' : 'No matching foods.'}</Muted>
@@ -274,8 +229,8 @@ export default function Library() {
           </Pressable>}
         </View>}
       </> : <>
-        {!!pinnedItems.length && <><SectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />{pinnedItems.map(renderRow)}</>}
-        {!!likelyItems.length && <><SectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Likely now'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
+        {!!pinnedItems.length && <><FoodSectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />{pinnedItems.map(renderRow)}</>}
+        {!!likelyItems.length && <><FoodSectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Likely now'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
         {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : hasEnabledPacks ? 'Your saved foods and meals will appear here. Search to find food.' : 'No food databases installed yet. Download only the packs you need in Settings.'}</Muted>}
         {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
           <Text style={styles.linkText}>Download food packs →</Text>
@@ -345,8 +300,6 @@ const styles = StyleSheet.create({
   chooserActive: { backgroundColor: 'rgba(122,162,247,0.16)' },
   mealOption: { width: '48%', height: 44, borderRadius: radius.r8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   optionText: { ...fontFace('semibold'), fontSize: 11, color: colors.ink },
-  section: { height: 40, justifyContent: 'flex-end', paddingBottom: 4 },
-  sectionText: { ...fontFace('semibold'), fontSize: 12.5, color: 'rgba(169, 177, 214, 0.58)', letterSpacing: 0.25 },
   emptyNote: { marginTop: 12 },
   create: { marginTop: 20 },
   newMealLink: { minHeight: 44, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colors.hairline },
