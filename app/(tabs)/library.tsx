@@ -8,7 +8,7 @@ import { looksLikeMultiFoodCapture } from '../../src/ai';
 import { localDate, mealsForDay, parseRouteDate } from '../../src/app/controller';
 import { diaryEntrySnapshotSchema, foodRecordSchema } from '../../src/domain';
 import { foodKey } from '../../src/storage';
-import type { SearchCandidate } from '../../src/catalog';
+import { parseCalorieQuery, type SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
 import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext } from '../../src/ui/components/FoodSearch';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
@@ -129,6 +129,7 @@ export default function Library() {
   const likelyItems = (resting.value?.rest ?? []).filter(matchesFilter);
   const totalResting = pinnedItems.length + likelyItems.length;
   const typing = query.trim().length > 0;
+  const isCalorieSearch = Boolean(typing && parseCalorieQuery(query, energyUnit));
   const dismissInline = () => {
     setExpanded(null);
     setCustomFoodOpen(false);
@@ -216,6 +217,7 @@ export default function Library() {
           date={targetDate}
           shared={sharedContext}
           expandedKey={expanded}
+          preferDefaultPortion={isCalorieSearch}
           onToggleKey={toggleRowKey}
           onCloseKey={closeRowKey}
           onDismissInline={hasInlineOpen ? dismissInline : undefined}

@@ -6,14 +6,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
-import { defaultQuantity } from '../../../app/controller';
-import { calculateNutrition, generateId, type DiaryEntrySnapshot, type FoodRecord } from '../../../domain';
+import { defaultQuantity, MEALS } from '../../../app/controller';
+import { calculateNutrition, type DiaryEntrySnapshot, type FoodRecord } from '../../../domain';
 import { parseCalorieQuery, type SearchCandidate } from '../../../catalog';
+import { foodKey } from '../../../storage';
 import { paginateList } from '../../format';
 import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
-import { FoodSearchSections, kindOf, useLibrarySharedContext } from '../FoodSearch';
+import { FoodSearchSections, kindOf, useLibrarySharedContext, type FoodAddSubmission } from '../FoodSearch';
+import { reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
@@ -63,6 +65,7 @@ export function useMealInlineComposer({
   }, []);
 
   const unit = preferences.value?.energyUnit ?? 'kcal';
+  const mealSections = useMemo(() => preferences.value?.mealSections ?? [...MEALS], [preferences.value?.mealSections]);
   const liveQuery = fieldMeal ? description.trim() : '';
   const calorieQuery = useMemo(
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
@@ -72,7 +75,19 @@ export function useMealInlineComposer({
   const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
   const yoursMatches = useMemo(() => (liveQuery ? (search.value?.yours ?? []) : []), [liveQuery, search.value?.yours]);
   const databaseMatches = useMemo(() => (liveQuery ? (search.value?.database ?? []) : []), [liveQuery, search.value?.database]);
-  const localMatches = useMemo(() => [...yoursMatches, ...databaseMatches], [databaseMatches, yoursMatches]);
+  const visibleFoodKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const candidate of yoursMatches) keys.add(foodKey(candidate.food));
+    for (const candidate of databaseMatches) keys.add(foodKey(candidate.food));
+    return keys;
+  }, [databaseMatches, yoursMatches]);
+  if (!searchPending && expandedFoodKey && !visibleFoodKeys.has(expandedFoodKey)) {
+    setExpandedFoodKey(null);
+  }
+  const activeExpandedFoodKey = useMemo(
+    () => reconcileExpandedFoodKey(expandedFoodKey, visibleFoodKeys, searchPending),
+    [expandedFoodKey, searchPending, visibleFoodKeys],
+  );
   const blocked = action.busy || activeDraft.busy;
 
   const changeDescription = (value: string) => {
@@ -126,21 +141,33 @@ export function useMealInlineComposer({
   }, [activeDraft, bumpComposerSession, defaultMeal, onNotice, voiceSession]);
 
   const toggleExpandedFood = useCallback((key: string) => {
+    if (blocked || searchPending) return;
     voiceSession.cancel();
     Keyboard.dismiss();
     setExpandedFoodKey(old => (old === key ? null : key));
-  }, [voiceSession]);
+  }, [blocked, searchPending, voiceSession]);
 
   const closeExpandedFood = useCallback((key?: string) => {
     setExpandedFoodKey(old => (key === undefined || old === key ? null : old));
   }, []);
 
-  const finishFoodAdd = useCallback((addedMeals: string[], forSession?: number) => {
-    if (forSession !== undefined && composerSessionRef.current !== forSession) return;
-    const primaryMeal = addedMeals[0] ?? fieldMeal ?? defaultMeal;
-    closeField();
-    onLogged?.(primaryMeal);
-  }, [closeField, defaultMeal, fieldMeal, onLogged]);
+  const submitFoodAdd = useCallback((input: FoodAddSubmission, forSession?: number) => {
+    const activeSession = forSession ?? composerSessionRef.current;
+    return runSessionGuardedAdd({
+      session: activeSession,
+      getCurrentSession: () => composerSessionRef.current,
+      runExclusive: action.run,
+      commit: async () => {
+        await controller.confirmToMeals(input);
+        hapticSuccess();
+      },
+      onCommitted: () => {
+        const primaryMeal = input.meals[0] ?? fieldMealRef.current ?? defaultMeal;
+        closeField();
+        onLogged?.(primaryMeal);
+      },
+    });
+  }, [action.run, closeField, controller, defaultMeal, onLogged]);
 
   const capturingHere = Boolean(
     fieldMeal && activeDraft.capturing && activeDraft.capturing.meal === fieldMeal && activeDraft.capturing.date === date,
@@ -150,7 +177,7 @@ export function useMealInlineComposer({
     if (!fieldMeal || Platform.OS === 'web') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (capturingHere) activeDraft.cancelCapture();
-      else if (expandedFoodKey) {
+      else if (activeExpandedFoodKey) {
         hapticSelection();
         closeExpandedFood();
       } else {
@@ -159,7 +186,7 @@ export function useMealInlineComposer({
       return true;
     });
     return () => sub.remove();
-  }, [activeDraft, capturingHere, closeExpandedFood, closeField, expandedFoodKey, fieldMeal]));
+  }, [activeDraft, activeExpandedFoodKey, capturingHere, closeExpandedFood, closeField, fieldMeal]));
 
   const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
     const resolvedInput = captureInput ?? {
@@ -239,18 +266,6 @@ export function useMealInlineComposer({
     void voiceSession.start(existing);
   };
 
-  const logFood = (food: FoodRecord, meal: string) => {
-    const activeSession = composerSessionRef.current;
-    void action.run(async () => {
-      await controller.confirm({ food, quantity: defaultQuantity(food), meal, date, idempotencyKey: generateId() });
-      hapticSuccess();
-      if (composerSessionRef.current === activeSession) {
-        closeField();
-      }
-      onLogged?.(meal);
-    });
-  };
-
   const saveOfflinePhoto = (meal: string) => {
     if (!photo) return;
     const activeSession = composerSessionRef.current;
@@ -267,10 +282,11 @@ export function useMealInlineComposer({
   return {
     date,
     unit,
+    mealSections,
     fieldMeal,
     composerSession,
     description,
-    expandedFoodKey,
+    expandedFoodKey: activeExpandedFoodKey,
     photo,
     setPhoto,
     liveQuery,
@@ -279,7 +295,6 @@ export function useMealInlineComposer({
     searchPending,
     yoursMatches,
     databaseMatches,
-    localMatches,
     blocked,
     ai,
     action,
@@ -290,13 +305,12 @@ export function useMealInlineComposer({
     closeField,
     toggleExpandedFood,
     closeExpandedFood,
-    finishFoodAdd,
+    submitFoodAdd,
     changeDescription,
     capture,
     openCamera,
     openBarcode,
     voice,
-    logFood,
     saveOfflinePhoto,
   };
 }
@@ -809,6 +823,8 @@ export function MealComposerField({
 }) {
   const {
     date,
+    unit,
+    mealSections,
     composerSession,
     description,
     expandedFoodKey,
@@ -829,7 +845,7 @@ export function MealComposerField({
     closeField,
     toggleExpandedFood,
     closeExpandedFood,
-    finishFoodAdd,
+    submitFoodAdd,
     changeDescription,
     capture,
     openCamera,
@@ -838,7 +854,12 @@ export function MealComposerField({
     saveOfflinePhoto,
   } = composer;
   const { controller } = useAppRuntime();
-  const { sharedContext, error: sharedError } = useLibrarySharedContext(date, { entries });
+  const { sharedContext, error: sharedError } = useLibrarySharedContext(date, {
+    entries,
+    enabled: Boolean(liveQuery),
+    energyUnit: unit,
+    meals: mealSections,
+  });
   const resultsScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const resultsScrollOffsetRef = useRef(0);
   const ensureResultsVisible = useScrollAboveKeyboard(resultsScrollRef, resultsScrollOffsetRef);
@@ -906,6 +927,7 @@ export function MealComposerField({
       {!liveQuery ? (
         fill ? (
           <Pressable
+            disabled={blocked}
             accessibilityRole="button"
             accessibilityLabel="Dismiss search"
             onPress={closeField}
@@ -918,21 +940,28 @@ export function MealComposerField({
         )
       ) : (
         <>
-          <FoodSearchSections
-            yours={yoursMatches}
-            database={databaseMatches}
-            meal={meal}
-            date={date}
-            shared={sharedContext}
-            expandedKey={expandedFoodKey}
-            onToggleKey={toggleExpandedFood}
-            onCloseKey={closeExpandedFood}
-            onAdded={addedMeals => finishFoodAdd(addedMeals, composerSession)}
-            onBeforeOpenDetail={voiceSession.cancel}
-            onDismissInline={expandedFoodKey ? dismissExpanded : undefined}
-            onEnsureVisible={fill ? ensureResultsVisible : onEnsureVisible}
-            disabled={blocked}
-          />
+          <View
+            pointerEvents={searchPending ? 'none' : 'auto'}
+            style={searchPending && hasMatches ? styles.resultsDimmed : undefined}
+          >
+            <FoodSearchSections
+              yours={yoursMatches}
+              database={databaseMatches}
+              meal={meal}
+              date={date}
+              shared={sharedContext}
+              expandedKey={expandedFoodKey}
+              preferDefaultPortion={Boolean(calorieQuery)}
+              resetPortionOnCollapse
+              onToggleKey={toggleExpandedFood}
+              onCloseKey={closeExpandedFood}
+              onSubmitAdd={input => submitFoodAdd(input, composerSession)}
+              onBeforeOpenDetail={voiceSession.cancel}
+              onDismissInline={expandedFoodKey && !blocked ? dismissExpanded : undefined}
+              onEnsureVisible={fill ? ensureResultsVisible : onEnsureVisible}
+              disabled={blocked || searchPending}
+            />
+          </View>
           {searchPending && <Muted style={styles.resultsStatus}>Searching local foods…</Muted>}
           {!searchPending && !hasMatches && (
             <View style={styles.resultsEmptyState}>
@@ -951,6 +980,7 @@ export function MealComposerField({
           )}
           {expandedFoodKey ? (
             <Pressable
+              disabled={blocked}
               accessibilityRole="button"
               accessibilityLabel="Dismiss active food editor"
               onPress={dismissExpanded}
@@ -958,6 +988,7 @@ export function MealComposerField({
             />
           ) : fill ? (
             <Pressable
+              disabled={blocked}
               accessibilityRole="button"
               accessibilityLabel="Dismiss search"
               onPress={closeField}
@@ -1242,6 +1273,7 @@ const styles = StyleSheet.create({
   sparkleHint: { height: SPARKLE_SLOT_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.hairline },
   sparkleHintText: { ...fontFace('medium'), flex: 1, color: colors.muted, fontSize: 12 },
   resultsStatus: { marginTop: 12 },
+  resultsDimmed: { opacity: 0.45 },
   resultsEmptyState: { gap: 10, paddingTop: 14 },
   resultsBox: { height: PAGER_BODY_HEIGHT + PAGER_FOOTER_HEIGHT, overflow: 'hidden' },
   resultsBoxFill: { flex: 1, minHeight: 0, overflow: 'hidden' },
