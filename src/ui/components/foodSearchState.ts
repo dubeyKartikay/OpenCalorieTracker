@@ -129,3 +129,155 @@ export async function runSessionGuardedAdd({
   }
   return { committed: false, error };
 }
+
+export const DEFAULT_YOURS_INITIAL_CAP = 5;
+export const DEFAULT_YOURS_STEP = 10;
+export const DEFAULT_DATABASE_INITIAL_CAP = 10;
+export const DEFAULT_DATABASE_STEP = 15;
+export const DEFAULT_SEARCH_FETCH_STEP = 50;
+
+export type SearchBucket = 'yours' | 'database';
+
+export interface SearchDisclosureConfig {
+  yoursInitial?: number | undefined;
+  yoursStep?: number | undefined;
+  databaseInitial?: number | undefined;
+  databaseStep?: number | undefined;
+  fetchStep?: number | undefined;
+}
+
+export interface NormalizedSearchDisclosureConfig {
+  yoursInitial: number;
+  yoursStep: number;
+  databaseInitial: number;
+  databaseStep: number;
+  fetchStep: number;
+}
+
+export interface SearchDisclosureState {
+  query: string;
+  yoursLimit: number;
+  databaseLimit: number;
+  fetchLimit: number;
+}
+
+export interface BucketDisclosureSlice<T> {
+  visible: T[];
+  totalLoaded: number;
+  remainingLoaded: number;
+  hasMore: boolean;
+  nextRevealCount: number;
+  needsMoreFromSource: boolean;
+  buttonLabel: string | null;
+  sectionCountLabel: string;
+}
+
+export function normalizeSearchDisclosureConfig(
+  config?: SearchDisclosureConfig,
+): NormalizedSearchDisclosureConfig {
+  const yoursInitial = Math.max(1, Math.floor(config?.yoursInitial ?? DEFAULT_YOURS_INITIAL_CAP));
+  const yoursStep = Math.max(1, Math.floor(config?.yoursStep ?? DEFAULT_YOURS_STEP));
+  const databaseInitial = Math.max(1, Math.floor(config?.databaseInitial ?? DEFAULT_DATABASE_INITIAL_CAP));
+  const databaseStep = Math.max(1, Math.floor(config?.databaseStep ?? DEFAULT_DATABASE_STEP));
+  const minFetch = Math.max(yoursInitial, databaseInitial);
+  const fetchStep = Math.max(minFetch, Math.floor(config?.fetchStep ?? DEFAULT_SEARCH_FETCH_STEP));
+  return { yoursInitial, yoursStep, databaseInitial, databaseStep, fetchStep };
+}
+
+export function createInitialDisclosureState(
+  query: string,
+  config?: SearchDisclosureConfig,
+): SearchDisclosureState {
+  const cfg = normalizeSearchDisclosureConfig(config);
+  return {
+    query,
+    yoursLimit: cfg.yoursInitial,
+    databaseLimit: cfg.databaseInitial,
+    fetchLimit: cfg.fetchStep,
+  };
+}
+
+/**
+ * Returns the active disclosure caps for `activeQuery`, automatically resetting
+ * to initial caps whenever the normalized query changes without relying on an effect.
+ */
+export function resolveDisclosureState(
+  state: SearchDisclosureState,
+  activeQuery: string,
+  config?: SearchDisclosureConfig,
+): SearchDisclosureState {
+  if (state.query === activeQuery) return state;
+  return createInitialDisclosureState(activeQuery, config);
+}
+
+/**
+ * Computes the visible slice, section header count (`5 of 12` / `10 of 50+`),
+ * and explicit `Show N more` pill metadata for one search bucket.
+ */
+export function computeBucketDisclosureSlice<T>(
+  items: readonly T[],
+  visibleLimit: number,
+  hasMoreFromSource: boolean,
+  step: number,
+): BucketDisclosureSlice<T> {
+  const safeLimit = Math.max(1, Math.floor(visibleLimit));
+  const safeStep = Math.max(1, Math.floor(step));
+  const visible = items.slice(0, safeLimit);
+  const totalLoaded = items.length;
+  const remainingLoaded = Math.max(0, totalLoaded - visible.length);
+  const hasMore = remainingLoaded > 0 || hasMoreFromSource;
+  const nextRevealCount = !hasMore
+    ? 0
+    : hasMoreFromSource
+      ? safeStep
+      : Math.min(safeStep, remainingLoaded);
+  const needsMoreFromSource = hasMoreFromSource && remainingLoaded < safeStep;
+  const buttonLabel = hasMore ? `Show ${nextRevealCount} more` : null;
+  const sectionCountLabel = totalLoaded === 0
+    ? '0'
+    : hasMore
+      ? `${visible.length} of ${totalLoaded}${hasMoreFromSource ? '+' : ''}`
+      : String(totalLoaded);
+
+  return {
+    visible,
+    totalLoaded,
+    remainingLoaded,
+    hasMore,
+    nextRevealCount,
+    needsMoreFromSource,
+    buttonLabel,
+    sectionCountLabel,
+  };
+}
+
+/**
+ * Advances one bucket by its step size and bumps the catalog `fetchLimit` only
+ * when the requested window reaches past the currently loaded pool.
+ */
+export function advanceBucketDisclosure(
+  state: SearchDisclosureState,
+  activeQuery: string,
+  bucket: SearchBucket,
+  options?: {
+    needsMoreFromSource?: boolean | undefined;
+    config?: SearchDisclosureConfig | undefined;
+  },
+): SearchDisclosureState {
+  const cfg = normalizeSearchDisclosureConfig(options?.config);
+  const current = resolveDisclosureState(state, activeQuery, cfg);
+  const nextBucketLimit = bucket === 'yours'
+    ? current.yoursLimit + cfg.yoursStep
+    : current.databaseLimit + cfg.databaseStep;
+  const shouldFetchMore = Boolean(options?.needsMoreFromSource) || nextBucketLimit > current.fetchLimit;
+  const nextFetchLimit = shouldFetchMore
+    ? Math.max(current.fetchLimit + cfg.fetchStep, nextBucketLimit)
+    : current.fetchLimit;
+
+  return {
+    query: activeQuery,
+    yoursLimit: bucket === 'yours' ? nextBucketLimit : current.yoursLimit,
+    databaseLimit: bucket === 'database' ? nextBucketLimit : current.databaseLimit,
+    fetchLimit: nextFetchLimit,
+  };
+}

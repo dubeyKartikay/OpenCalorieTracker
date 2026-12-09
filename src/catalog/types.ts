@@ -11,6 +11,12 @@ export interface SearchCandidate {
   withinPackRank: number;
   matchedAlias: string | null;
 }
+export interface CatalogSearchResult {
+  yours: SearchCandidate[];
+  database: SearchCandidate[];
+  hasMoreYours: boolean;
+  hasMoreDatabase: boolean;
+}
 export interface FoodSourceAdapter {
   readonly sourceId: string;
   readonly bucket: 'yours' | 'database';

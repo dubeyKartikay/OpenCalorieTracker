@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  advanceBucketDisclosure,
+  computeBucketDisclosureSlice,
+  createInitialDisclosureState,
+  DEFAULT_DATABASE_INITIAL_CAP,
+  DEFAULT_DATABASE_STEP,
+  DEFAULT_SEARCH_FETCH_STEP,
+  DEFAULT_YOURS_INITIAL_CAP,
+  DEFAULT_YOURS_STEP,
   isCalorieSearchQuery,
   isStaleQueryResults,
   parsePinIdList,
   reconcileExpandedFoodKey,
+  resolveDisclosureState,
   resolveRowInitialPortion,
   runSessionGuardedAdd,
 } from '../foodSearchState';
@@ -195,5 +204,94 @@ describe('foodSearchState helpers', () => {
     });
     // Row bottom (860) exceeds visibleBottom (110 + 600 - 18 = 692) by 168px.
     expect(nextY).toBe(288);
+  });
+
+  it('initializes per-bucket disclosure caps and resets automatically when the query changes', () => {
+    const initial = createInitialDisclosureState('rice');
+    expect(initial).toEqual({
+      query: 'rice',
+      yoursLimit: DEFAULT_YOURS_INITIAL_CAP,
+      databaseLimit: DEFAULT_DATABASE_INITIAL_CAP,
+      fetchLimit: DEFAULT_SEARCH_FETCH_STEP,
+    });
+
+    const expanded = advanceBucketDisclosure(initial, 'rice', 'database');
+    expect(expanded.databaseLimit).toBe(DEFAULT_DATABASE_INITIAL_CAP + DEFAULT_DATABASE_STEP);
+    expect(expanded.yoursLimit).toBe(DEFAULT_YOURS_INITIAL_CAP);
+    expect(expanded.fetchLimit).toBe(DEFAULT_SEARCH_FETCH_STEP);
+
+    expect(resolveDisclosureState(expanded, 'rice')).toBe(expanded);
+    expect(resolveDisclosureState(expanded, 'oats')).toEqual({
+      query: 'oats',
+      yoursLimit: DEFAULT_YOURS_INITIAL_CAP,
+      databaseLimit: DEFAULT_DATABASE_INITIAL_CAP,
+      fetchLimit: DEFAULT_SEARCH_FETCH_STEP,
+    });
+  });
+
+  it('computes exact remaining counts and Show more pill labels when all matches are loaded', () => {
+    const items = Array.from({ length: 12 }, (_, i) => `item-${i + 1}`);
+
+    const first = computeBucketDisclosureSlice(items, 5, false, 10);
+    expect(first.visible).toHaveLength(5);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextRevealCount).toBe(7);
+    expect(first.needsMoreFromSource).toBe(false);
+    expect(first.buttonLabel).toBe('Show 7 more');
+    expect(first.sectionCountLabel).toBe('5 of 12');
+
+    const second = computeBucketDisclosureSlice(items, 15, false, 10);
+    expect(second.visible).toHaveLength(12);
+    expect(second.hasMore).toBe(false);
+    expect(second.buttonLabel).toBeNull();
+    expect(second.sectionCountLabel).toBe('12');
+  });
+
+  it('steps through loaded database results without re-fetching, then bumps fetchLimit at the pool edge', () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `db-${i + 1}`);
+    let state = createInitialDisclosureState('chicken');
+
+    const slice1 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice1.visible).toHaveLength(10);
+    expect(slice1.sectionCountLabel).toBe('10 of 50+');
+    expect(slice1.buttonLabel).toBe('Show 15 more');
+    expect(slice1.needsMoreFromSource).toBe(false);
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice1.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(25);
+    expect(state.fetchLimit).toBe(50);
+
+    const slice2 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice2.visible).toHaveLength(25);
+    expect(slice2.sectionCountLabel).toBe('25 of 50+');
+    expect(slice2.needsMoreFromSource).toBe(false);
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice2.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(40);
+    expect(state.fetchLimit).toBe(50);
+
+    const slice3 = computeBucketDisclosureSlice(fifty, state.databaseLimit, true, DEFAULT_DATABASE_STEP);
+    expect(slice3.visible).toHaveLength(40);
+    expect(slice3.needsMoreFromSource).toBe(true);
+    expect(slice3.buttonLabel).toBe('Show 15 more');
+
+    state = advanceBucketDisclosure(state, 'chicken', 'database', { needsMoreFromSource: slice3.needsMoreFromSource });
+    expect(state.databaseLimit).toBe(55);
+    expect(state.fetchLimit).toBe(100);
+  });
+
+  it('forces a catalog fetch bump when a filtered bucket has fewer loaded items than the step size', () => {
+    const filteredYours = ['meal-1', 'meal-2', 'meal-3'];
+    const slice = computeBucketDisclosureSlice(filteredYours, 5, true, DEFAULT_YOURS_STEP);
+    expect(slice.visible).toHaveLength(3);
+    expect(slice.hasMore).toBe(true);
+    expect(slice.needsMoreFromSource).toBe(true);
+    expect(slice.buttonLabel).toBe('Show 10 more');
+    expect(slice.sectionCountLabel).toBe('3 of 3+');
+
+    const initial = createInitialDisclosureState('dal');
+    const next = advanceBucketDisclosure(initial, 'dal', 'yours', { needsMoreFromSource: slice.needsMoreFromSource });
+    expect(next.yoursLimit).toBe(DEFAULT_YOURS_INITIAL_CAP + DEFAULT_YOURS_STEP);
+    expect(next.fetchLimit).toBe(100);
   });
 });

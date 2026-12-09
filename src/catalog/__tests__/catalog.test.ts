@@ -303,4 +303,51 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     expect(uiKcal).toBe(100);
     expect(adapterKcal).toBe(uiKcal);
   });
+
+  it('reports hasMoreYours and hasMoreDatabase accurately as search limit steps up', async () => {
+    const db = scope.open();
+    const packFoods = Array.from({ length: 12 }, (_, idx) => ({
+      food: food({ id: `rice-db-${String(idx + 1).padStart(2, '0')}`, name: `Steamed rice bowl ${idx + 1}` }),
+    }));
+    await buildFixturePack(db, meta('usda'), packFoods);
+
+    const user = await scope.user();
+    const library = new LibraryRepo(user);
+    for (let idx = 1; idx <= 4; idx++) {
+      await library.upsertCustomFood(
+        food({
+          id: `rice-user-${idx}`,
+          name: `My rice prep ${idx}`,
+          provenance_kind: 'user',
+          source_pack_id: null,
+          source_id: null,
+          source_version: null,
+        }),
+      );
+    }
+
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('usda', db, 100);
+
+    const first = await registry.search('rice', { limit: 3 });
+    expect(first.yours).toHaveLength(3);
+    expect(first.hasMoreYours).toBe(true);
+    expect(first.database).toHaveLength(3);
+    expect(first.hasMoreDatabase).toBe(true);
+
+    const middle = await registry.search('rice', { limit: 6 });
+    expect(middle.yours).toHaveLength(4);
+    expect(middle.hasMoreYours).toBe(false);
+    expect(middle.database).toHaveLength(6);
+    expect(middle.hasMoreDatabase).toBe(true);
+    expect(middle.database.slice(0, 3).map((item) => item.food.id)).toEqual(first.database.map((item) => item.food.id));
+
+    const all = await registry.search('rice', { limit: 12 });
+    expect(all.yours).toHaveLength(4);
+    expect(all.hasMoreYours).toBe(false);
+    expect(all.database).toHaveLength(12);
+    expect(all.hasMoreDatabase).toBe(false);
+
+    await expect(registry.search('rice', { limit: 0 })).rejects.toThrow('limit');
+  });
 });

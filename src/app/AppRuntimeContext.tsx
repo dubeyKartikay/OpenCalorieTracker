@@ -134,16 +134,26 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
   }, [delayMs, value]);
   return value === '' ? value : debounced;
 }
-export function useCatalogSearch(query: string, debounceMs = 180) {
+export function useCatalogSearch(query: string, debounceMs = 180, limit?: number) {
   const { controller } = useAppRuntime();
   const revision = controller.getRevision();
   const normalized = query.trim();
   const debounced = useDebouncedValue(normalized, debounceMs);
+  const targetLimit = limit ?? 50;
   const resource = useAsyncResource(
-    useCallback(() => { void revision; return controller.search(debounced); }, [controller, debounced, revision]),
+    useCallback(
+      async () => {
+        void revision;
+        const result = await controller.search(debounced, limit !== undefined ? { limit } : {});
+        return { ...result, limit: targetLimit };
+      },
+      [controller, debounced, limit, revision, targetLimit],
+    ),
     debounced,
   );
-  return { ...resource, debouncing: normalized !== debounced };
+  const debouncing = normalized !== debounced;
+  const loadingMore = !debouncing && resource.loading && resource.value !== undefined && resource.value.limit < targetLimit;
+  return { ...resource, debouncing, loadingMore };
 }
 export function usePacksManager() {
   const runtime = useAppRuntime();
