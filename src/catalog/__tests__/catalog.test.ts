@@ -501,4 +501,57 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     // Corrupt 6th row and duplicate FTS row must NOT wipe out valid rows or falsely signal hasMoreDatabase.
     expect(res.hasMoreDatabase).toBe(false);
   });
+
+  it('ignores non-string BLOB aliases while surfacing fatal food_units SQL errors in failedPackIds', async () => {
+    const goodPack = scope.open();
+    await buildFixturePack(goodPack, meta('good-pack'), [
+      { food: food({ id: 'good-rice', name: 'Steamed rice' }) },
+    ]);
+    // Insert a BLOB alias — must be ignored cleanly without breaking text search.
+    await goodPack.runAsync(
+      `INSERT INTO food_aliases(food_id, alias, lang) VALUES('good-rice', X'DEADBEEF', 'en')`,
+    );
+
+    const brokenPack = scope.open();
+    await buildFixturePack(brokenPack, meta('broken-pack'), [
+      { food: food({ id: 'broken-rice', name: 'Basmati rice', nutrients: { ...food().nutrients, kcal: 130 } }) },
+    ]);
+
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await registry.mountPack('good-pack', goodPack, 10);
+    await registry.mountPack('broken-pack', brokenPack, 20);
+
+    // Drop food_units after mount to simulate a SQL/I/O read failure on units lookup.
+    await brokenPack.execAsync('DROP TABLE food_units');
+
+    const textRes = await registry.search('rice', { limit: 10 });
+    expect(textRes.database.map((item) => item.food.id)).toEqual(['good-rice']);
+    expect(textRes.failedPackIds).toEqual(['broken-pack']);
+
+    const calorieRes = await registry.search('130 kcal', { limit: 10 });
+    expect(calorieRes.database.map((item) => item.food.id)).toEqual(['good-rice']);
+    expect(calorieRes.failedPackIds).toEqual(['broken-pack']);
+  });
+
+  it('keeps transitive calorie range ordering across near-tied servings when raising the limit', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    const kcals = [100.0000004, 100.0000008, 100.0000012, 100.0000016];
+    for (let idx = 0; idx < kcals.length; idx++) {
+      const packDb = scope.open();
+      await buildFixturePack(packDb, meta(`cal-pack-${idx + 1}`), [
+        { food: food({ id: `dish-${idx + 1}-a`, name: `Dish ${idx + 1} A`, nutrients: { ...food().nutrients, kcal: kcals[idx]! } }) },
+        { food: food({ id: `dish-${idx + 1}-b`, name: `Dish ${idx + 1} B`, nutrients: { ...food().nutrients, kcal: kcals[idx]! + 0.0000002 } }) },
+      ]);
+      await registry.mountPack(`cal-pack-${idx + 1}`, packDb, (idx + 1) * 10);
+    }
+
+    const first4 = await registry.search('99-101 kcal', { limit: 4 });
+    const first7 = await registry.search('99-101 kcal', { limit: 7 });
+    expect(first4.hasMoreDatabase).toBe(true);
+    expect(first7.hasMoreDatabase).toBe(true);
+    expect(first7.database.slice(0, 4).map((item) => `${item.food.source_pack_id}:${item.food.id}`))
+      .toEqual(first4.database.map((item) => `${item.food.source_pack_id}:${item.food.id}`));
+  });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { cancelAnimation, Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { router } from 'expo-router';
@@ -843,7 +843,10 @@ export function usePaginatedFoodSearch(
     scopeKey: '',
     limit: config.fetchStep,
   });
-  const runIdRef = useRef(0);
+  // Decouple main-search and load-more generations so transient pre-debounce scope changes
+  // or rejected Show more fetches can never strand an in-flight main/revision search.
+  const mainRunIdRef = useRef(0);
+  const loadMoreRunIdRef = useRef(0);
   const inFlightLoadMoreRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -852,7 +855,7 @@ export function usePaginatedFoodSearch(
     if (activeScopeKeyRef.current !== activeScopeKey) {
       activeScopeKeyRef.current = activeScopeKey;
       inFlightLoadMoreRef.current = false;
-      runIdRef.current += 1;
+      loadMoreRunIdRef.current += 1;
     }
   }, [activeScopeKey, syncedPagination]);
 
@@ -860,14 +863,16 @@ export function usePaginatedFoodSearch(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      runIdRef.current += 1;
+      mainRunIdRef.current += 1;
+      loadMoreRunIdRef.current += 1;
       inFlightLoadMoreRef.current = false;
     };
   }, []);
 
   useEffect(() => {
     let active = true;
-    const runId = ++runIdRef.current;
+    const runId = ++mainRunIdRef.current;
+    loadMoreRunIdRef.current += 1;
     inFlightLoadMoreRef.current = false;
 
     if (!debounced) {
@@ -885,12 +890,12 @@ export function usePaginatedFoodSearch(
     controller
       .search(debounced, { limit: fetchLimit, ...(kind !== 'all' ? { kind } : {}) })
       .then(result => {
-        if (!active || !mountedRef.current || runIdRef.current !== runId) return;
+        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
         committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: fetchLimit };
         setSearchState({ scopeKey: debouncedScopeKey, revision, value: result, error: null, loading: false });
       })
       .catch(reason => {
-        if (!active || !mountedRef.current || runIdRef.current !== runId) return;
+        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
         setSearchState(prev => ({
           scopeKey: debouncedScopeKey,
           revision,
@@ -902,6 +907,10 @@ export function usePaginatedFoodSearch(
 
     return () => { active = false; };
   }, [config.fetchStep, controller, debounced, debouncedScopeKey, kind, revision]);
+
+  const resolvedEmpty = !debounced;
+  const isMainRefreshing = !resolvedEmpty
+    && (searchState.scopeKey !== debouncedScopeKey || searchState.revision !== revision || searchState.loading);
 
   const showMore = useCallback((request: ShowMoreRequest) => {
     if (debouncing || inFlightLoadMoreRef.current) return;
@@ -917,32 +926,48 @@ export function usePaginatedFoodSearch(
         config,
       },
     );
+    // Do not start a source-backed page fetch while a main/revision refresh is settling.
+    if (fetchTargetLimit !== null && isMainRefreshing) return;
     paginationRef.current = nextState;
     setPagination(nextState);
     if (fetchTargetLimit === null) return;
 
     inFlightLoadMoreRef.current = true;
-    const runId = ++runIdRef.current;
+    const loadMoreRunId = ++loadMoreRunIdRef.current;
     const requestScopeKey = debouncedScopeKey;
+    const requestRevision = revision;
     controller
       .search(debounced, { limit: fetchTargetLimit, ...(kind !== 'all' ? { kind } : {}) })
       .then(result => {
-        if (!mountedRef.current || runIdRef.current !== runId || activeScopeKeyRef.current !== requestScopeKey) return;
+        if (
+          !mountedRef.current
+          || loadMoreRunIdRef.current !== loadMoreRunId
+          || activeScopeKeyRef.current !== requestScopeKey
+        ) return;
         inFlightLoadMoreRef.current = false;
+        // Preserve previously visible database rows and committed caps if any pack fails on load-more.
+        if (request.bucket === 'database' && (result.failedPackIds?.length ?? 0) > 0) {
+          setPagination(prev => failShowMore(prev, requestScopeKey, 'Some food databases could not be read.'));
+          return;
+        }
         committedLimitRef.current = { scopeKey: requestScopeKey, limit: fetchTargetLimit };
-        setSearchState({ scopeKey: requestScopeKey, revision, value: result, error: null, loading: false });
+        setSearchState({ scopeKey: requestScopeKey, revision: requestRevision, value: result, error: null, loading: false });
         setPagination(prev => commitShowMore(prev, requestScopeKey, fetchTargetLimit));
       })
       .catch(reason => {
-        if (!mountedRef.current || runIdRef.current !== runId || activeScopeKeyRef.current !== requestScopeKey) return;
+        if (
+          !mountedRef.current
+          || loadMoreRunIdRef.current !== loadMoreRunId
+          || activeScopeKeyRef.current !== requestScopeKey
+        ) return;
         inFlightLoadMoreRef.current = false;
         const message = reason instanceof Error ? reason.message : String(reason);
         setPagination(prev => failShowMore(prev, requestScopeKey, message));
       });
-  }, [config, controller, debounced, debouncedScopeKey, debouncing, kind, normalized, revision]);
+  }, [config, controller, debounced, debouncedScopeKey, debouncing, isMainRefreshing, kind, normalized, revision]);
 
   const reset = useCallback(() => {
-    runIdRef.current += 1;
+    loadMoreRunIdRef.current += 1;
     inFlightLoadMoreRef.current = false;
     committedLimitRef.current = { scopeKey: '', limit: config.fetchStep };
     const initial = createPaginatedSearchState('', kind, config);
@@ -950,11 +975,10 @@ export function usePaginatedFoodSearch(
     setPagination(initial);
   }, [config, kind]);
 
-  const resolvedEmpty = !debounced;
   const effectiveKey = resolvedEmpty ? '' : searchState.scopeKey;
   const effectiveValue = resolvedEmpty ? EMPTY_CATALOG_RESULT : searchState.value;
   const effectiveError = resolvedEmpty ? null : searchState.error;
-  const effectiveLoading = !resolvedEmpty && (searchState.scopeKey !== debouncedScopeKey || searchState.revision !== revision || searchState.loading);
+  const effectiveLoading = isMainRefreshing;
   const loadingBucket = syncedPagination.pendingRequest?.scopeKey === activeScopeKey
     ? syncedPagination.pendingRequest.bucket
     : null;
@@ -1602,6 +1626,47 @@ export function FoodSearchSections({
   const packFailureMessage = failedPackIds && failedPackIds.length > 0
     ? 'Some food databases could not be read.'
     : null;
+
+  const prevDisclosureRef = useRef<{ query: string; yours: number; database: number }>({
+    query: query.trim(),
+    yours: visibleYours.length,
+    database: visibleDatabase.length,
+  });
+  useEffect(() => {
+    const normalizedQuery = query.trim();
+    const prev = prevDisclosureRef.current;
+    if (paginated && prev.query === normalizedQuery) {
+      if (visibleYours.length > prev.yours && prev.yours > 0) {
+        const added = visibleYours.length - prev.yours;
+        const detail = yoursSlice?.hasMore
+          ? `Showing ${yoursSlice.sectionCountLabel} in ${yoursLabel}.`
+          : `Showing all ${visibleYours.length} items in ${yoursLabel}.`;
+        AccessibilityInfo.announceForAccessibility(`${added} more ${added === 1 ? 'item' : 'items'} loaded. ${detail}`);
+      } else if (visibleDatabase.length > prev.database && prev.database > 0) {
+        const added = visibleDatabase.length - prev.database;
+        const detail = databaseSlice?.hasMore
+          ? `Showing ${databaseSlice.sectionCountLabel} in ${databaseLabel}.`
+          : `Showing all ${visibleDatabase.length} items in ${databaseLabel}.`;
+        AccessibilityInfo.announceForAccessibility(`${added} more ${added === 1 ? 'item' : 'items'} loaded. ${detail}`);
+      }
+    }
+    prevDisclosureRef.current = {
+      query: normalizedQuery,
+      yours: visibleYours.length,
+      database: visibleDatabase.length,
+    };
+  }, [
+    databaseLabel,
+    databaseSlice?.hasMore,
+    databaseSlice?.sectionCountLabel,
+    paginated,
+    query,
+    visibleDatabase.length,
+    visibleYours.length,
+    yoursLabel,
+    yoursSlice?.hasMore,
+    yoursSlice?.sectionCountLabel,
+  ]);
 
   const renderRow = (candidate: SearchCandidate) => {
     const key = foodKey(candidate.food);
