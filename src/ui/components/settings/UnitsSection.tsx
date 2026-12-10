@@ -137,7 +137,7 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
       <Hairline marginVertical={16} />
 
       {/* Lead Metric */}
-      <DimLabel style={styles.sectionGap}>LEAD</DimLabel>
+      <DimLabel style={styles.sectionGap}>LEAD METRIC</DimLabel>
       <View style={styles.leadRow} accessibilityRole="radiogroup" accessibilityLabel="Dashboard lead metric">
         {LEAD_METRICS.map(item => (
           <BarePill

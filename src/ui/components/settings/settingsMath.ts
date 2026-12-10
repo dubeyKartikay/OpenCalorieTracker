@@ -23,6 +23,8 @@ export const DEFAULT_RULER_MIN_KCAL = 1200;
 export const DEFAULT_RULER_MAX_KCAL = 3400;
 export const RULER_STEP_KCAL = 25;
 export const RULER_FLOOR_KCAL = 1500;
+export const RULER_TDEE_SNAP_KCAL = 30;
+export const MAINTAIN_TOLERANCE_KCAL = 15;
 export const KCAL_PER_KG = 7700;
 export const KG_TO_LB = 2.2046226218;
 
@@ -101,16 +103,43 @@ export function kcalToRatio(kcal: number, min: number, max: number): number {
   return Math.min(1, Math.max(0, (kcal - min) / (max - min)));
 }
 
-/** Convert a [0, 1] horizontal track ratio to a snapped kcal value. */
+/** Convert a [0, 1] horizontal track ratio to a snapped kcal value (with optional magnetic TDEE snap). */
 export function ratioToSnappedKcal(
   ratio: number,
   min: number,
   max: number,
   step = RULER_STEP_KCAL,
+  tdeeKcal?: number | null,
 ): number {
   const clampedRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
   const raw = min + clampedRatio * (max - min);
+  if (
+    tdeeKcal != null &&
+    Number.isFinite(tdeeKcal) &&
+    tdeeKcal >= min &&
+    tdeeKcal <= max &&
+    Math.abs(raw - tdeeKcal) <= RULER_TDEE_SNAP_KCAL
+  ) {
+    return Math.round(tdeeKcal);
+  }
   return snapKcalToStep(raw, step, min, max);
+}
+
+/** Derive GoalPeriod['mode'] from the unified slider position relative to TDEE. */
+export function deriveGoalModeFromTarget(
+  targetKcal: number | null,
+  tdeeKcal: number | null,
+  fallbackMode: GoalPeriod['mode'],
+  observe = false,
+): GoalPeriod['mode'] {
+  if (observe) return 'observe';
+  const nonObserveFallback: GoalPeriod['mode'] = fallbackMode === 'observe' ? 'maintain' : fallbackMode;
+  if (targetKcal == null || !Number.isFinite(targetKcal) || tdeeKcal == null || !Number.isFinite(tdeeKcal)) {
+    return nonObserveFallback;
+  }
+  const delta = targetKcal - tdeeKcal;
+  if (Math.abs(delta) <= MAINTAIN_TOLERANCE_KCAL) return 'maintain';
+  return delta < 0 ? 'lose' : 'gain';
 }
 
 export type DeltaBandTone = 'warning' | 'deficit' | 'surplus';
@@ -140,36 +169,63 @@ export function computeDeltaBand(
   return { leftRatio, widthRatio, tone };
 }
 
-export interface DeltaPaceSummary {
+export type PaceTone = 'warning' | 'danger' | 'accent' | 'success' | 'muted';
+
+export interface ThumbPaceBadge {
   text: string;
-  tone: 'warning' | 'accent' | 'success' | 'muted';
+  tone: Exclude<PaceTone, 'muted'>;
 }
 
-/** Format the live daily delta & weekly weight pace readout beside the big calorie figure. */
+/** Format the floating weekly pace badge directly above the unified slider thumb. */
+export function formatThumbPace(
+  targetKcal: number | null,
+  tdeeKcal: number | null,
+  weightUnit: 'kg' | 'lb',
+): ThumbPaceBadge | null {
+  if (targetKcal == null || !Number.isFinite(targetKcal) || tdeeKcal == null || !Number.isFinite(tdeeKcal)) {
+    return null;
+  }
+  const deltaKcal = targetKcal - tdeeKcal;
+  if (Math.abs(deltaKcal) <= MAINTAIN_TOLERANCE_KCAL) {
+    return { text: `0.0 ${weightUnit}/wk`, tone: 'accent' };
+  }
+  const weeklyKg = (deltaKcal * 7) / KCAL_PER_KG;
+  const weeklyValue = weightUnit === 'lb' ? weeklyKg * KG_TO_LB : weeklyKg;
+  const sign = weeklyValue > 0 ? '+' : '−';
+  const abs = Math.abs(weeklyValue).toFixed(1);
+  const tone: ThumbPaceBadge['tone'] =
+    targetKcal < RULER_FLOOR_KCAL ? 'warning' : deltaKcal < 0 ? 'danger' : 'success';
+  return { text: `${sign}${abs} ${weightUnit}/wk`, tone };
+}
+
+export interface DeltaPaceSummary {
+  text: string;
+  tone: PaceTone;
+}
+
+/** Format the live daily delta readout beside the big calorie figure. */
 export function formatDeltaPace(
   targetKcal: number | null,
   tdeeKcal: number | null,
   mode: GoalPeriod['mode'],
   energyUnit: 'kcal' | 'kJ',
-  weightUnit: 'kg' | 'lb',
 ): DeltaPaceSummary {
   if (mode === 'observe') {
     return { text: '', tone: 'muted' };
   }
   if (targetKcal != null && Number.isFinite(targetKcal) && tdeeKcal != null && Number.isFinite(tdeeKcal)) {
     const deltaKcal = targetKcal - tdeeKcal;
+    if (Math.abs(deltaKcal) <= MAINTAIN_TOLERANCE_KCAL) {
+      return { text: 'Maintain', tone: 'accent' };
+    }
     const displayDelta = Math.round(energyUnit === 'kJ' ? kcalToKj(deltaKcal) : deltaKcal);
-    const signE = displayDelta >= 0 ? '+' : '−';
+    const signE = displayDelta > 0 ? '+' : '−';
     const absE = Math.abs(displayDelta).toLocaleString('en-US');
-
-    const weeklyKg = (deltaKcal * 7) / KCAL_PER_KG;
-    const weeklyValue = weightUnit === 'lb' ? weeklyKg * KG_TO_LB : weeklyKg;
-    const signW = weeklyValue >= 0 ? '+' : '−';
-    const absW = Math.abs(weeklyValue).toFixed(weightUnit === 'lb' ? 1 : 2);
-    const tone: DeltaPaceSummary['tone'] =
-      targetKcal < RULER_FLOOR_KCAL ? 'warning' : deltaKcal <= 0 ? 'accent' : 'success';
+    const unitSuffix = energyUnit === 'kJ' ? ' kJ/d' : ' /d';
+    const tone: PaceTone =
+      targetKcal < RULER_FLOOR_KCAL ? 'warning' : deltaKcal < 0 ? 'danger' : 'success';
     return {
-      text: `${signE}${absE} ${energyUnit}/d · ${signW}${absW} ${weightUnit}/wk`,
+      text: `${signE}${absE}${unitSuffix}`,
       tone,
     };
   }

@@ -7,8 +7,10 @@ import {
   computeRulerRange,
   DEFAULT_RULER_MAX_KCAL,
   DEFAULT_RULER_MIN_KCAL,
+  deriveGoalModeFromTarget,
   formatCompactCount,
   formatDeltaPace,
+  formatThumbPace,
   hostLabel,
   kcalToRatio,
   moveListItem,
@@ -75,7 +77,7 @@ describe('calorie tick-ruler math', () => {
     expect(snapKcalToStep(Number.NaN)).toBe(1200);
   });
 
-  it('converts between kcal and clamped track ratio accurately', () => {
+  it('converts between kcal and clamped track ratio accurately (including TDEE snap)', () => {
     expect(kcalToRatio(1200, 1200, 3400)).toBe(0);
     expect(kcalToRatio(3400, 1200, 3400)).toBe(1);
     expect(kcalToRatio(2300, 1200, 3400)).toBeCloseTo(0.5, 5);
@@ -84,6 +86,28 @@ describe('calorie tick-ruler math', () => {
     expect(ratioToSnappedKcal(0.5, 1200, 3400)).toBe(2300);
     expect(ratioToSnappedKcal(-0.2, 1200, 3400)).toBe(1200);
     expect(ratioToSnappedKcal(1.4, 1200, 3400)).toBe(3400);
+    // Magnetic snap within 30 kcal of TDEE
+    const nearTdeeRatio = kcalToRatio(2685, 1200, 3400);
+    expect(ratioToSnappedKcal(nearTdeeRatio, 1200, 3400, 25, 2705)).toBe(2705);
+  });
+
+  it('derives goal mode from target relative to TDEE', () => {
+    expect(deriveGoalModeFromTarget(2200, 2705, 'maintain', true)).toBe('observe');
+    expect(deriveGoalModeFromTarget(2265, 2705, 'maintain', false)).toBe('lose');
+    expect(deriveGoalModeFromTarget(2705, 2705, 'lose', false)).toBe('maintain');
+    expect(deriveGoalModeFromTarget(2715, 2705, 'lose', false)).toBe('maintain');
+    expect(deriveGoalModeFromTarget(3255, 2705, 'lose', false)).toBe('gain');
+    expect(deriveGoalModeFromTarget(2100, null, 'lose', false)).toBe('lose');
+    expect(deriveGoalModeFromTarget(2100, null, 'observe', false)).toBe('maintain');
+  });
+
+  it('formats floating thumb weekly pace badge in red, accent, green, or amber', () => {
+    expect(formatThumbPace(2265, null, 'kg')).toBeNull();
+    expect(formatThumbPace(2265, 2705, 'kg')).toEqual({ text: '−0.4 kg/wk', tone: 'danger' });
+    expect(formatThumbPace(2705, 2705, 'kg')).toEqual({ text: '0.0 kg/wk', tone: 'accent' });
+    expect(formatThumbPace(3255, 2705, 'kg')).toEqual({ text: '+0.5 kg/wk', tone: 'success' });
+    expect(formatThumbPace(1400, 2705, 'kg')).toEqual({ text: '−1.2 kg/wk', tone: 'warning' });
+    expect(formatThumbPace(3255, 2705, 'lb')).toEqual({ text: '+1.1 lb/wk', tone: 'success' });
   });
 
   it('computes deficit, surplus, and below-floor warning delta bands', () => {
@@ -104,32 +128,36 @@ describe('calorie tick-ruler math', () => {
     expect(belowFloor?.tone).toBe('warning');
   });
 
-  it('formats live delta & weekly pace readout across modes and units', () => {
-    expect(formatDeltaPace(2000, 2500, 'observe', 'kcal', 'kg')).toEqual({
+  it('formats live daily delta readout across modes and units', () => {
+    expect(formatDeltaPace(2000, 2500, 'observe', 'kcal')).toEqual({
       text: '',
       tone: 'muted',
     });
 
-    const deficitKg = formatDeltaPace(2000, 2550, 'lose', 'kcal', 'kg');
-    expect(deficitKg).toEqual({
-      text: '−550 kcal/d · −0.50 kg/wk',
+    expect(formatDeltaPace(2000, 2550, 'lose', 'kcal')).toEqual({
+      text: '−550 /d',
+      tone: 'danger',
+    });
+
+    expect(formatDeltaPace(2550, 2550, 'maintain', 'kcal')).toEqual({
+      text: 'Maintain',
       tone: 'accent',
     });
 
-    const surplusLb = formatDeltaPace(2800, 2300, 'gain', 'kcal', 'lb');
-    expect(surplusLb.tone).toBe('success');
-    expect(surplusLb.text).toContain('+500 kcal/d');
-    expect(surplusLb.text).toContain('lb/wk');
+    expect(formatDeltaPace(2800, 2300, 'gain', 'kcal')).toEqual({
+      text: '+500 /d',
+      tone: 'success',
+    });
 
-    const kjWarning = formatDeltaPace(1400, 2200, 'lose', 'kJ', 'kg');
+    const kjWarning = formatDeltaPace(1400, 2200, 'lose', 'kJ');
     expect(kjWarning.tone).toBe('warning');
     expect(kjWarning.text).toContain('kJ/d');
 
-    expect(formatDeltaPace(1400, null, 'lose', 'kcal', 'kg')).toEqual({
+    expect(formatDeltaPace(1400, null, 'lose', 'kcal')).toEqual({
       text: 'Below 1.5k',
       tone: 'warning',
     });
-    expect(formatDeltaPace(2100, null, 'maintain', 'kcal', 'kg')).toEqual({
+    expect(formatDeltaPace(2100, null, 'maintain', 'kcal')).toEqual({
       text: '',
       tone: 'muted',
     });

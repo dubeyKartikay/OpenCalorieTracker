@@ -10,6 +10,7 @@ import { DottedValue, energy, energyValue, ErrorMessage, number, toCanonicalKcal
 import { CalorieTickRuler } from './CalorieTickRuler';
 import {
   computeMacroBreakdown,
+  deriveGoalModeFromTarget,
   formatDeltaPace,
   KG_TO_LB,
   nudgeMacroGrams,
@@ -25,15 +26,13 @@ export interface TargetsSectionProps {
 type GoalFieldKey = 'target_kcal' | 'protein_g' | 'carbs_g' | 'fat_g' | 'fiber_g';
 type BioFieldKey = 'age' | 'height' | 'weight';
 type EditFieldKey = GoalFieldKey | BioFieldKey;
+type EquationCoefficient = 5 | -161 | -78;
 
-const GOAL_MODES: readonly { id: GoalPeriod['mode']; label: string }[] = [
-  { id: 'lose', label: 'Lose' },
-  { id: 'maintain', label: 'Maintain' },
-  { id: 'gain', label: 'Gain' },
-  { id: 'observe', label: 'Observe' },
+const GENDER_OPTIONS: readonly { coefficient: EquationCoefficient; label: string }[] = [
+  { coefficient: 5, label: 'Male' },
+  { coefficient: -161, label: 'Female' },
+  { coefficient: -78, label: 'Non-gendered' },
 ];
-
-const WEEKLY_RATES = [0.25, 0.4, 0.5] as const;
 
 const ACTIVITY_LEVELS: readonly { factor: number; label: string }[] = [
   { factor: 1.2, label: 'Low' },
@@ -49,7 +48,7 @@ function parsePositive(raw: string): number | null {
   return Number.isFinite(val) && val >= 0 ? val : null;
 }
 
-/** Targets instrument: goal mode, interactive calorie tick-ruler, macro split, and TDEE pin. */
+/** Targets instrument: unified goal & calorie slider, macro split, and Mifflin–St Jeor TDEE pin. */
 export function TargetsSection({
   goal,
   preferences,
@@ -86,21 +85,20 @@ export function TargetsSection({
 
   // Mifflin–St Jeor TDEE pin inputs
   const [adult, setAdult] = useState(preferences.ageConfirmed18Plus);
-  const [coefficient, setCoefficient] = useState<5 | -161 | null>(null);
+  const [coefficient, setCoefficient] = useState<EquationCoefficient | null>(null);
   const [bio, setBio] = useState<{
     age: number | null;
     height: number | null;
     weight: number | null;
     activity: number;
-    rate: number;
   }>({
     age: null,
     height: null,
     weight: null,
     activity: 1.55,
-    rate: 0.4,
   });
 
+  // Always compute pure maintenance TDEE anchor so the unified slider drives deficit/surplus cleanly
   const estimate = useMemo<{ value: TargetEstimate | null; error: string | null }>(() => {
     if (!adult || coefficient === null || bio.age === null || bio.height === null || bio.weight === null) {
       return { value: null, error: null };
@@ -115,15 +113,15 @@ export function TargetsSection({
           equationCoefficient: coefficient,
           activityFactor: bio.activity,
           activityAssumption: 'User selected activity multiplier',
-          mode,
-          weeklyRateKg: mode === 'lose' || mode === 'gain' ? bio.rate : 0,
+          mode: 'maintain',
+          weeklyRateKg: 0,
         }),
         error: null,
       };
     } catch (err) {
       return { value: null, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [adult, bio, coefficient, controller, mode, preferences.weightUnit]);
+  }, [adult, bio, coefficient, controller, preferences.weightUnit]);
 
   const targetKcalNum = parsePositive(fields.target_kcal);
   const proteinNum = parsePositive(fields.protein_g);
@@ -131,11 +129,13 @@ export function TargetsSection({
   const fatNum = parsePositive(fields.fat_g);
 
   const tdeeKcal = estimate.value ? Math.round(estimate.value.maintenanceKcal) : null;
-  const rulerValueKcal = targetKcalNum ?? (estimate.value?.targetKcal ? Math.round(estimate.value.targetKcal) : tdeeKcal ?? 2000);
+  const isObserve = mode === 'observe';
+  const effectiveMode = deriveGoalModeFromTarget(targetKcalNum, tdeeKcal, mode, isObserve);
+  const rulerValueKcal = targetKcalNum ?? tdeeKcal ?? 2000;
 
   const pace = useMemo(
-    () => formatDeltaPace(targetKcalNum, tdeeKcal, mode, preferences.energyUnit, preferences.weightUnit),
-    [mode, preferences.energyUnit, preferences.weightUnit, targetKcalNum, tdeeKcal],
+    () => formatDeltaPace(targetKcalNum, tdeeKcal, effectiveMode, preferences.energyUnit),
+    [effectiveMode, preferences.energyUnit, targetKcalNum, tdeeKcal],
   );
 
   const macros = useMemo(
@@ -143,9 +143,9 @@ export function TargetsSection({
     [proteinNum, carbsNum, fatNum],
   );
 
-  const makeGoal = (targetOverride = fields.target_kcal) => ({
-    mode,
-    target_kcal: mode === 'observe' ? null : targetOverride.trim() ? Number(targetOverride) : null,
+  const makeGoal = (targetOverride = fields.target_kcal, modeOverride = effectiveMode) => ({
+    mode: modeOverride,
+    target_kcal: modeOverride === 'observe' ? null : targetOverride.trim() ? Number(targetOverride) : null,
     protein_g: fields.protein_g.trim() ? Number(fields.protein_g) : null,
     carbs_g: fields.carbs_g.trim() ? Number(fields.carbs_g) : null,
     fat_g: fields.fat_g.trim() ? Number(fields.fat_g) : null,
@@ -186,6 +186,10 @@ export function TargetsSection({
         ? String(editing === 'target_kcal' ? Math.round(toCanonicalKcal(Number(raw), preferences.energyUnit)) : Number(raw))
         : '';
     setFields(prev => ({ ...prev, [editing]: nextValue }));
+    if (editing === 'target_kcal') {
+      const parsedKcal = parsePositive(nextValue);
+      setMode(deriveGoalModeFromTarget(parsedKcal, tdeeKcal, mode, false));
+    }
     setEditing(null);
     setDirty(true);
   };
@@ -199,6 +203,20 @@ export function TargetsSection({
     }
     setFields(prev => ({ ...prev, [editing]: '' }));
     setEditing(null);
+    setDirty(true);
+  };
+
+  const toggleObserve = () => {
+    if (isObserve) {
+      const nextKcal = targetKcalNum ?? tdeeKcal ?? 2000;
+      if (!fields.target_kcal.trim()) {
+        setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
+      }
+      setMode(deriveGoalModeFromTarget(nextKcal, tdeeKcal, 'maintain', false));
+    } else {
+      setMode('observe');
+      if (editing === 'target_kcal') setEditing(null);
+    }
     setDirty(true);
   };
 
@@ -263,11 +281,13 @@ export function TargetsSection({
   const paceColor =
     pace.tone === 'warning'
       ? colors.warning
-      : pace.tone === 'success'
-        ? colors.success
-        : pace.tone === 'accent'
-          ? colors.accent
-          : colors.muted;
+      : pace.tone === 'danger'
+        ? colors.danger
+        : pace.tone === 'success'
+          ? colors.success
+          : pace.tone === 'accent'
+            ? colors.accent
+            : colors.muted;
 
   const macroRows: readonly {
     key: 'protein_g' | 'carbs_g' | 'fat_g' | 'fiber_g';
@@ -286,8 +306,8 @@ export function TargetsSection({
 
   const handleSaveTargets = () =>
     void action.run(async () => {
-      if (mode !== 'observe' && !fields.target_kcal.trim()) {
-        throw new Error('Enter an energy target or choose Observe');
+      if (!isObserve && !fields.target_kcal.trim()) {
+        throw new Error('Enter an energy target or toggle Off');
       }
       await controller.saveGoal(makeGoal());
       hapticSuccess();
@@ -296,92 +316,69 @@ export function TargetsSection({
 
   return (
     <View>
-      {/* Goal Mode Pills */}
-      <View style={styles.goalRow} accessibilityRole="radiogroup" accessibilityLabel="Goal mode">
-        {GOAL_MODES.map(item => (
-          <BarePill
-            key={item.id}
-            label={item.label}
-            flex
-            selected={mode === item.id}
-            accessibilityRole="radio"
-            disabled={action.busy}
-            onPress={() => {
-              setMode(item.id);
-              setDirty(true);
-            }}
-          />
-        ))}
-      </View>
-
-      {/* Weekly Pace Pills when Lose or Gain */}
-      {(mode === 'lose' || mode === 'gain') ? (
-        <View style={styles.paceRow}>
-          {WEEKLY_RATES.map(rate => (
-            <BarePill
-              key={rate}
-              label={`${rate}`}
-              compact
-              selected={bio.rate === rate}
-              disabled={action.busy}
-              onPress={() => setBio(prev => ({ ...prev, rate }))}
-            />
-          ))}
-          <Text style={styles.microText}>kg/wk</Text>
-        </View>
-      ) : null}
-
-      {/* Big Tabular Calorie Readout + Live Deficit/Surplus Pace */}
+      {/* Big Tabular Calorie Readout + Live Daily Delta + Observe Toggle */}
       <View style={styles.heroRow}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
-            mode === 'observe'
-              ? 'Observe mode, no daily calorie limit'
+            isObserve
+              ? 'Observe mode, no daily calorie limit. Tap to enable target'
               : `Daily calorie target ${displayedTarget} ${preferences.energyUnit}. Tap to edit`
           }
-          disabled={mode === 'observe' || action.busy}
+          disabled={action.busy}
           onPress={() => {
-            if (mode !== 'observe') {
-              hapticSelection();
+            hapticSelection();
+            if (isObserve) {
+              toggleObserve();
+            } else {
               openEditor('target_kcal');
             }
           }}
-          style={({ pressed }) => [styles.heroReadout, pressed && mode !== 'observe' && { opacity: 0.72 }]}
+          style={({ pressed }) => [styles.heroReadout, pressed && { opacity: 0.72 }]}
         >
           <Text
             style={[
               styles.heroNumber,
-              mode !== 'observe' && targetKcalNum == null && { color: colors.muted, opacity: 0.45 },
-              editing === 'target_kcal' && { color: colors.accent, opacity: 1 },
+              (isObserve || targetKcalNum == null) && { color: colors.muted, opacity: 0.45 },
+              editing === 'target_kcal' && !isObserve && { color: colors.accent, opacity: 1 },
             ]}
           >
-            {mode === 'observe' ? 'OFF' : displayedTarget}
+            {isObserve ? 'OFF' : displayedTarget}
           </Text>
-          {mode !== 'observe' ? (
+          {!isObserve ? (
             <Text style={styles.heroUnit}>{preferences.energyUnit}</Text>
           ) : null}
         </Pressable>
-        {pace.text ? (
-          <Text
-            numberOfLines={1}
-            style={[styles.paceLabel, { color: paceColor }]}
-          >
-            {pace.text}
-          </Text>
-        ) : null}
+
+        <View style={styles.heroRight}>
+          {pace.text ? (
+            <Text numberOfLines={1} style={[styles.paceLabel, { color: paceColor }]}>
+              {pace.text}
+            </Text>
+          ) : null}
+          <BarePill
+            label="Off"
+            compact
+            selected={isObserve}
+            accessibilityLabel="Toggle daily calorie limit off"
+            disabled={action.busy}
+            onPress={toggleObserve}
+          />
+        </View>
       </View>
 
-      {/* Interactive Calorie Tick-Ruler */}
-      {mode !== 'observe' ? (
+      {/* Unified Goal & Calorie Tick-Ruler */}
+      {!isObserve ? (
         <CalorieTickRuler
           valueKcal={rulerValueKcal}
           tdeeKcal={tdeeKcal}
           energyUnit={preferences.energyUnit}
+          weightUnit={preferences.weightUnit}
           disabled={action.busy}
           onDragStateChange={onRulerDragStateChange}
           onChangeKcal={nextKcal => {
             setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
+            setMode(deriveGoalModeFromTarget(nextKcal, tdeeKcal, mode, false));
             setDirty(true);
             if (editing === 'target_kcal') setEditing(null);
           }}
@@ -479,22 +476,18 @@ export function TargetsSection({
       {/* TDEE · Mifflin–St Jeor */}
       <View style={styles.sectionHeader}>
         <DimLabel>TDEE</DimLabel>
-        {estimate.value?.targetKcal != null ? (
+        {tdeeKcal != null && (isObserve || targetKcalNum !== tdeeKcal) ? (
           <BarePill
-            label={`Use ${number(energyValue(estimate.value.targetKcal, preferences.energyUnit))}`}
-            accessibilityLabel="Use estimated target"
+            label={`Use ${number(energyValue(tdeeKcal, preferences.energyUnit))}`}
+            accessibilityLabel="Set target to maintenance TDEE"
             compact
             selected
             disabled={action.busy}
-            onPress={() =>
-              void action.run(async () => {
-                const target = String(Math.round(estimate.value!.targetKcal!));
-                await controller.saveGoal(makeGoal(target));
-                setFields(prev => ({ ...prev, target_kcal: target }));
-                hapticSuccess();
-                setDirty(false);
-              })
-            }
+            onPress={() => {
+              setFields(prev => ({ ...prev, target_kcal: String(tdeeKcal) }));
+              setMode('maintain');
+              setDirty(true);
+            }}
           />
         ) : null}
       </View>
@@ -516,31 +509,36 @@ export function TargetsSection({
         </Pressable>
       ) : null}
 
-      {/* Sex Coefficient + Activity Multiplier Pills */}
-      <View style={styles.tdeeControlsRow}>
-        <View style={styles.pillGroup}>
-          <BarePill
-            label="M · +5"
-            compact
-            selected={coefficient === 5}
-            disabled={action.busy}
-            onPress={() => setCoefficient(5)}
-          />
-          <BarePill
-            label="F · −161"
-            compact
-            selected={coefficient === -161}
-            disabled={action.busy}
-            onPress={() => setCoefficient(-161)}
-          />
+      {/* Gender */}
+      <View style={styles.controlBlock}>
+        <Text style={styles.bioLabel}>Gender</Text>
+        <View style={styles.pillRow} accessibilityRole="radiogroup" accessibilityLabel="Gender">
+          {GENDER_OPTIONS.map(option => (
+            <BarePill
+              key={option.coefficient}
+              label={option.label}
+              compact
+              selected={coefficient === option.coefficient}
+              accessibilityRole="radio"
+              disabled={action.busy}
+              onPress={() => setCoefficient(option.coefficient)}
+            />
+          ))}
         </View>
-        <View style={styles.pillGroup}>
+      </View>
+
+      {/* Activity */}
+      <View style={styles.controlBlock}>
+        <Text style={styles.bioLabel}>Activity</Text>
+        <View style={styles.pillRow} accessibilityRole="radiogroup" accessibilityLabel="Activity level">
           {ACTIVITY_LEVELS.map(level => (
             <BarePill
               key={level.factor}
               label={level.label}
               compact
+              flex
               selected={bio.activity === level.factor}
+              accessibilityRole="radio"
               disabled={action.busy}
               accessibilityLabel={`Activity ${level.label} (${level.factor})`}
               onPress={() => setBio(prev => ({ ...prev, activity: level.factor }))}
@@ -641,36 +639,24 @@ export function TargetsSection({
 }
 
 const styles = StyleSheet.create({
-  goalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  paceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 10,
-  },
   heroRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginTop: 14,
   },
   heroReadout: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 4,
-    minHeight: 40,
+    minHeight: 42,
   },
   heroNumber: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: 36,
-    lineHeight: 40,
-    letterSpacing: -1,
+    fontSize: 38,
+    lineHeight: 42,
+    letterSpacing: -1.1,
     color: colors.ink,
   },
   heroUnit: {
@@ -678,10 +664,16 @@ const styles = StyleSheet.create({
     fontSize: fontSize.t14,
     color: colors.muted,
   },
+  heroRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+  },
   paceLabel: {
     ...fontFace('bold'),
     ...tabularNums,
-    fontSize: 12.5,
+    fontSize: 13,
     flexShrink: 1,
     textAlign: 'right',
   },
@@ -697,7 +689,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 8,
+    marginBottom: 10,
   },
   macroTotalRow: {
     flexDirection: 'row',
@@ -750,24 +742,21 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: colors.border,
   },
-  tdeeControlsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+  controlBlock: {
+    gap: 6,
+    marginBottom: 12,
   },
-  pillGroup: {
+  pillRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     flexWrap: 'wrap',
   },
   bioStrip: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
-    marginTop: 12,
+    marginTop: 2,
   },
   bioCol: {
     flex: 1,
@@ -798,7 +787,7 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 18,
     color: colors.muted,
-    opacity: 0.82,
+    opacity: 0.85,
   },
   saveBlock: {
     marginTop: 16,

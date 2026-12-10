@@ -8,6 +8,7 @@ import { energyValue } from '../primitives';
 import {
   computeDeltaBand,
   computeRulerRange,
+  formatThumbPace,
   kcalToRatio,
   ratioToSnappedKcal,
   RULER_FLOOR_KCAL,
@@ -18,40 +19,59 @@ export interface CalorieTickRulerProps {
   valueKcal: number;
   tdeeKcal: number | null;
   energyUnit: 'kcal' | 'kJ';
+  weightUnit: 'kg' | 'lb';
   disabled?: boolean | undefined;
   onChangeKcal: (nextKcal: number) => void;
   onDragStateChange?: ((dragging: boolean) => void) | undefined;
 }
 
-const TICK_COUNT = 29;
-const RULER_HEIGHT = 82;
-const PAD_X = 14;
-const LABEL_Y = 14;
-const TICKS_TOP = 24;
-const TICKS_BOTTOM = 44;
-const TRACK_Y = 60;
+const TICK_COUNT = 33;
+const PAD_X = 16;
+const BADGE_Y = 14;
+const BADGE_W = 88;
+const BADGE_H = 24;
 const THUMB_R = 12;
 
 const BAND_COLORS = {
   warning: 'rgba(224,175,104,0.62)',
-  deficit: 'rgba(122,162,247,0.62)',
+  deficit: 'rgba(247,118,142,0.62)',
   surplus: 'rgba(158,206,106,0.62)',
+} as const;
+
+const PILL_BG = {
+  warning: 'rgba(224,175,104,0.16)',
+  danger: 'rgba(247,118,142,0.16)',
+  accent: 'rgba(122,162,247,0.16)',
+  success: 'rgba(158,206,106,0.16)',
+} as const;
+
+const TONE_COLOR = {
+  warning: colors.warning,
+  danger: colors.danger,
+  accent: colors.accent,
+  success: colors.success,
 } as const;
 
 function clampLabelX(x: number, width: number, halfWidth: number): number {
   return Math.min(width - halfWidth, Math.max(halfWidth, x));
 }
 
-/** Interactive full-width SVG calorie tick-ruler with live 1.5k floor & TDEE pins. */
+/**
+ * Interactive full-width SVG unified goal & calorie tick-ruler.
+ * Floating pace badge rides above the thumb (red deficit / accent maintain / green surplus)
+ * while static 1.5k floor & TDEE reference pins sit cleanly below the track.
+ */
 export function CalorieTickRuler({
   valueKcal,
   tdeeKcal,
   energyUnit,
+  weightUnit,
   disabled = false,
   onChangeKcal,
   onDragStateChange,
 }: CalorieTickRulerProps) {
   const [width, setWidth] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const { min, max } = useMemo(() => computeRulerRange(valueKcal, tdeeKcal), [valueKcal, tdeeKcal]);
   const gestureRef = useRef({
     startLocalX: PAD_X,
@@ -65,7 +85,7 @@ export function CalorieTickRuler({
   const commitFromX = (x: number) => {
     if (trackWidth <= 0 || disabled) return;
     const ratio = (x - PAD_X) / trackWidth;
-    const snapped = ratioToSnappedKcal(ratio, min, max, RULER_STEP_KCAL);
+    const snapped = ratioToSnappedKcal(ratio, min, max, RULER_STEP_KCAL, tdeeKcal);
     if (snapped !== gestureRef.current.lastEmitted) {
       gestureRef.current.lastEmitted = snapped;
       hapticSelection();
@@ -83,6 +103,7 @@ export function CalorieTickRuler({
       hasPageX,
       lastEmitted: valueKcal,
     };
+    setDragging(true);
     onDragStateChange?.(true);
     commitFromX(localX);
   };
@@ -99,6 +120,7 @@ export function CalorieTickRuler({
   };
 
   const handleEnd = () => {
+    setDragging(false);
     onDragStateChange?.(false);
   };
 
@@ -108,6 +130,14 @@ export function CalorieTickRuler({
   const tdeeRatio = tdeeKcal != null ? kcalToRatio(tdeeKcal, min, max) : null;
   const thumbRatio = kcalToRatio(valueKcal, min, max);
   const band = computeDeltaBand(valueKcal, tdeeKcal, min, max);
+  const thumbPace = formatThumbPace(valueKcal, tdeeKcal, weightUnit);
+
+  const hasBadge = thumbPace != null;
+  const rulerHeight = hasBadge ? 106 : 74;
+  const ticksTop = hasBadge ? 36 : 8;
+  const ticksBottom = ticksTop + 15;
+  const trackY = ticksBottom + 12;
+  const pinLabelY = trackY + 33;
 
   const floorX = ratioToX(floorRatio);
   const tdeeX = tdeeRatio != null ? ratioToX(tdeeRatio) : null;
@@ -121,27 +151,38 @@ export function CalorieTickRuler({
     tdeeKcal != null ? Math.round(energyValue(tdeeKcal, energyUnit) ?? tdeeKcal).toLocaleString('en-US') : '';
   const tdeeLabel = tdeeKcal != null ? `TDEE ${tdeeDisplay}` : '';
 
-  const floorLabelX = clampLabelX(floorX, width || 320, 28);
-  const rawTdeeLabelX = tdeeX != null ? clampLabelX(tdeeX, width || 320, 38) : null;
+  const effectiveWidth = width || 320;
+  const floorLabelX = clampLabelX(floorX, effectiveWidth, 28);
+  const rawTdeeLabelX = tdeeX != null ? clampLabelX(tdeeX, effectiveWidth, 40) : null;
   const tdeeLabelX =
-    rawTdeeLabelX != null && Math.abs(rawTdeeLabelX - floorLabelX) < 66
-      ? clampLabelX(floorLabelX + 68, width || 320, 38)
+    rawTdeeLabelX != null && Math.abs(rawTdeeLabelX - floorLabelX) < 70
+      ? clampLabelX(floorLabelX + 72, effectiveWidth, 40)
       : rawTdeeLabelX;
 
-  const belowFloor = valueKcal < RULER_FLOOR_KCAL;
-  const thumbColor = belowFloor ? colors.warning : colors.accent;
+  const badgeX = clampLabelX(thumbX, effectiveWidth, BADGE_W / 2 + 2);
+  const stemTopX = Math.min(badgeX + BADGE_W / 2 - 10, Math.max(badgeX - BADGE_W / 2 + 10, thumbX));
+
+  const thumbTone = thumbPace
+    ? thumbPace.tone
+    : valueKcal < RULER_FLOOR_KCAL
+      ? 'warning'
+      : 'accent';
+  const thumbColor = TONE_COLOR[thumbTone];
+  const thumbRadius = dragging ? THUMB_R + 1.5 : THUMB_R;
 
   return (
     <View
-      style={[styles.wrap, disabled && styles.disabled]}
+      style={[styles.wrap, { height: rulerHeight }, disabled && styles.disabled]}
       accessible
       accessibilityRole="adjustable"
-      accessibilityLabel="Daily calorie target ruler"
+      accessibilityLabel="Daily calorie and goal pace ruler"
       accessibilityValue={{
         min: Math.round(energyValue(min, energyUnit) ?? min),
         max: Math.round(energyValue(max, energyUnit) ?? max),
         now: Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal),
-        text: `${Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal).toLocaleString('en-US')} ${energyUnit}`,
+        text: thumbPace
+          ? `${Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal).toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
+          : `${Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal).toLocaleString('en-US')} ${energyUnit}`,
       }}
       accessibilityActions={[
         { name: 'increment', label: `Increase by ${RULER_STEP_KCAL} kcal` },
@@ -165,7 +206,7 @@ export function CalorieTickRuler({
       }}
     >
       {width > 0 ? (
-        <Svg width={width} height={RULER_HEIGHT} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
+        <Svg width={width} height={rulerHeight} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
           {/* Tick marks */}
           {Array.from({ length: TICK_COUNT }, (_, index) => {
             const x = PAD_X + (index / (TICK_COUNT - 1)) * trackWidth;
@@ -174,28 +215,28 @@ export function CalorieTickRuler({
               <Line
                 key={index}
                 x1={x}
-                y1={major ? TICKS_TOP : TICKS_TOP + 8}
+                y1={major ? ticksTop : ticksTop + 5}
                 x2={x}
-                y2={TICKS_BOTTOM}
+                y2={ticksBottom}
                 stroke={major ? colors.border : colors.hairline}
                 strokeWidth={major ? 1.25 : 1}
               />
             );
           })}
 
-          {/* 1.5k floor vertical pin */}
+          {/* 1.5k floor vertical pin (label below track) */}
           <Line
             x1={floorX}
-            y1={TICKS_TOP - 2}
+            y1={ticksTop}
             x2={floorX}
-            y2={TRACK_Y + 6}
+            y2={trackY + 18}
             stroke={colors.warning}
             strokeWidth={2}
             strokeLinecap="round"
           />
           <SvgText
             x={floorLabelX}
-            y={LABEL_Y}
+            y={pinLabelY}
             fill={colors.warning}
             fontSize={11}
             fontWeight="800"
@@ -205,21 +246,21 @@ export function CalorieTickRuler({
             {floorLabel}
           </SvgText>
 
-          {/* Live TDEE vertical pin */}
+          {/* Live TDEE vertical pin (label below track) */}
           {tdeeX != null && tdeeLabelX != null ? (
             <>
               <Line
                 x1={tdeeX}
-                y1={TICKS_TOP - 2}
+                y1={ticksTop}
                 x2={tdeeX}
-                y2={TRACK_Y + 6}
+                y2={trackY + 18}
                 stroke={colors.muted}
                 strokeWidth={2}
                 strokeLinecap="round"
               />
               <SvgText
                 x={tdeeLabelX}
-                y={LABEL_Y}
+                y={pinLabelY}
                 fill={colors.muted}
                 fontSize={11}
                 fontWeight="800"
@@ -234,10 +275,10 @@ export function CalorieTickRuler({
           {/* Background track */}
           <Rect
             x={PAD_X}
-            y={TRACK_Y - 2}
+            y={trackY - 2.5}
             width={trackWidth}
-            height={4}
-            rx={2}
+            height={5}
+            rx={2.5}
             fill={colors.track}
           />
 
@@ -245,21 +286,66 @@ export function CalorieTickRuler({
           {band && band.widthRatio > 0 ? (
             <Rect
               x={ratioToX(band.leftRatio)}
-              y={TRACK_Y - 2}
+              y={trackY - 2.5}
               width={Math.max(2, band.widthRatio * trackWidth)}
-              height={4}
-              rx={2}
+              height={5}
+              rx={2.5}
               fill={BAND_COLORS[band.tone]}
             />
           ) : null}
 
+          {/* Floating pace badge directly over the slider dot */}
+          {thumbPace ? (
+            <>
+              <Line
+                x1={stemTopX}
+                y1={BADGE_Y + BADGE_H / 2}
+                x2={thumbX}
+                y2={trackY - thumbRadius - 3}
+                stroke={thumbColor}
+                strokeWidth={1.5}
+                strokeDasharray="2 2"
+                opacity={0.65}
+              />
+              <Rect
+                x={badgeX - BADGE_W / 2}
+                y={BADGE_Y - BADGE_H / 2}
+                width={BADGE_W}
+                height={BADGE_H}
+                rx={12}
+                fill={colors.ground}
+                stroke={thumbColor}
+                strokeWidth={1.5}
+              />
+              <Rect
+                x={badgeX - BADGE_W / 2}
+                y={BADGE_Y - BADGE_H / 2}
+                width={BADGE_W}
+                height={BADGE_H}
+                rx={12}
+                fill={PILL_BG[thumbPace.tone]}
+              />
+              <SvgText
+                x={badgeX}
+                y={BADGE_Y + 4.2}
+                fill={thumbColor}
+                fontSize={12}
+                fontWeight="800"
+                fontFamily={fontFamily.extrabold}
+                textAnchor="middle"
+              >
+                {thumbPace.text}
+              </SvgText>
+            </>
+          ) : null}
+
           {/* Thumb outer halo + ground ring + inner core */}
-          <Circle cx={thumbX} cy={TRACK_Y} r={THUMB_R + 1.5} fill={thumbColor} />
-          <Circle cx={thumbX} cy={TRACK_Y} r={THUMB_R} fill={colors.ground} />
-          <Circle cx={thumbX} cy={TRACK_Y} r={THUMB_R - 3} fill={thumbColor} />
+          <Circle cx={thumbX} cy={trackY} r={thumbRadius + 1.5} fill={thumbColor} />
+          <Circle cx={thumbX} cy={trackY} r={thumbRadius} fill={colors.ground} />
+          <Circle cx={thumbX} cy={trackY} r={thumbRadius - 3.2} fill={thumbColor} />
         </Svg>
       ) : (
-        <View style={{ height: RULER_HEIGHT }} />
+        <View style={{ height: rulerHeight }} />
       )}
 
       {/* Single box-only touch overlay so locationX is exact on iOS, Android, and Web */}
@@ -281,8 +367,7 @@ export function CalorieTickRuler({
 const styles = StyleSheet.create({
   wrap: {
     width: '100%',
-    height: RULER_HEIGHT,
-    marginTop: 6,
+    marginTop: 8,
     position: 'relative',
   },
   disabled: {
