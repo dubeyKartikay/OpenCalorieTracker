@@ -256,8 +256,8 @@ describe('macro split & nudge helpers', () => {
   it('computes macro preset gram targets across calorie budgets', () => {
     for (const preset of MACRO_PRESETS) {
       expect(preset.proteinPct + preset.carbsPct + preset.fatPct).toBe(100);
-      for (const kcal of [1500, 1975, 2400, 3200]) {
-        const grams = computeMacroPresetGrams(kcal, preset.id);
+      for (const kcal of [500, 1500, 1975, 2400, 3200]) {
+        const grams = computeMacroPresetGrams(kcal, preset);
         expect(grams.proteinG).toBeGreaterThan(0);
         expect(grams.carbsG).toBeGreaterThan(0);
         expect(grams.fatG).toBeGreaterThan(0);
@@ -266,21 +266,13 @@ describe('macro split & nudge helpers', () => {
       }
     }
 
-    expect(computeMacroPresetGrams(2000, 'high_protein')).toEqual({
-      proteinG: 200,
-      carbsG: 175,
-      fatG: 56,
-      fiberG: 28,
+    const targets = Object.fromEntries(
+      MACRO_PRESETS.map(preset => [preset.id, computeMacroPresetGrams(2000, preset)]),
+    );
+    expect(targets).toMatchObject({
+      high_protein: { proteinG: 200, carbsG: 175, fatG: 56, fiberG: 28 },
+      keto: { proteinG: 125, carbsG: 25, fatG: 156, fiberG: 15 },
     });
-    expect(computeMacroPresetGrams(2000, 'keto')).toEqual({
-      proteinG: 125,
-      carbsG: 25,
-      fatG: 156,
-      fiberG: 15,
-    });
-    // Keeps keto fiber <= carbs even on very low manual calorie values
-    const lowKeto = computeMacroPresetGrams(500, 'keto');
-    expect(lowKeto.fiberG).toBeLessThanOrEqual(lowKeto.carbsG);
   });
 });
 

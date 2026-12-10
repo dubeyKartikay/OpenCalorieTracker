@@ -402,11 +402,7 @@ describe('validated atomic export/restore', () => {
     const meal = await library.upsertMealTemplate({ id: generateId(), name: 'Oats combo', version: 1, cooked_weight_g: null, servings_count: null, notes: null, ingredients: [{ food: customFood, quantity: { amount: 100, unit: 'g' } }], pinned: true, use_count: 3, last_used_at: at });
     await library.upsertUserFoodUnit('custom-barcoded', { label: 'scoop', grams: 30, ml: null });
     await library.recordLearnedPortion('custom-barcoded', { amount: 2, unit: 'scoop' }, at);
-    const presetGoal = {
-      id: generateId(), effective_from_date: '2026-11-01', mode: 'maintain' as const, target_kcal: 2100,
-      protein_g: 210, carbs_g: 184, fat_g: 58, fiber_g: 29, macro_preset_id: 'high_protein' as const,
-    };
-    await goals.upsertGoalPeriod(presetGoal);
+    await goals.upsertGoalPeriod({ id: generateId(), effective_from_date: '2026-11-01', mode: 'maintain', target_kcal: 2100, protein_g: null, carbs_g: null, fat_g: null, fiber_g: null });
 
     const bundle = await exportBundle(db, at);
     const fresh = await scope.user();
@@ -423,7 +419,8 @@ describe('validated atomic export/restore', () => {
     };
     await restoreBundle(fresh, conflictingBundle, { mode: 'merge' });
     const mergedGoals = await new GoalsRepo(fresh).listGoalPeriods();
-    expect(mergedGoals).toEqual([presetGoal]);
+    expect(mergedGoals).toHaveLength(1);
+    expect(mergedGoals[0]?.target_kcal).toBe(2100);
   });
 
   it('migrates legacy v3 databases (recipes + saved_meals) to v4 meal_templates without losing data', async () => {

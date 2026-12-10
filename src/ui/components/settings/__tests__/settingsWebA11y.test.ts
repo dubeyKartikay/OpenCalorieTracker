@@ -200,38 +200,32 @@ describe('Settings Web ARIA output', () => {
       dismissedBundledPackIds: [],
     };
 
-    const activeGoal = {
-      id: '00000000-0000-4000-8000-000000000001',
-      effective_from_date: '2026-12-10',
-      mode: 'lose' as const,
-      target_kcal: 2000,
-      protein_g: 200,
-      carbs_g: 175,
-      fat_g: 56,
-      fiber_g: 28,
-    };
-    const presetRadio = /<[^>]+aria-label="High protein macro preset[^>]+>/;
     const activeHtml = renderToStaticMarkup(
       React.createElement(TargetsSection, {
-        goal: { ...activeGoal, macro_preset_id: 'high_protein' },
+        goal: {
+          id: '00000000-0000-4000-8000-000000000001',
+          effective_from_date: '2026-12-10',
+          mode: 'lose',
+          target_kcal: 2000,
+          protein_g: 200,
+          carbs_g: 175,
+          fat_g: 56,
+          fiber_g: 28,
+        },
         preferences: basePreferences,
       }),
     );
     expect(activeHtml).toContain('Daily calorie target');
     expect(activeHtml).toContain('role="switch"');
     expect(activeHtml).toContain('aria-checked="true"');
-    expect(activeHtml.match(presetRadio)?.[0]).toContain('aria-checked="true"');
+    expect(activeHtml.match(/<[^>]+aria-label="High protein macro preset[^>]+>/)?.[0])
+      .toContain('aria-checked="false"');
     expect(activeHtml).toContain('Keto');
     expect(activeHtml).toContain('Balanced');
     expect(activeHtml).toContain('Low carb');
     expect(activeHtml).toContain('Endurance');
     expect(activeHtml).not.toContain('Toggle daily calorie limit off');
     expect(activeHtml).not.toContain('Set target to guided maintenance estimate');
-
-    const customHtml = renderToStaticMarkup(
-      React.createElement(TargetsSection, { goal: activeGoal, preferences: basePreferences }),
-    );
-    expect(customHtml.match(presetRadio)?.[0]).toContain('aria-checked="false"');
 
     const observeHtml = renderToStaticMarkup(
       React.createElement(TargetsSection, {

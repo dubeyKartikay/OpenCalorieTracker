@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAction, useAppRuntime } from '../../../app/AppRuntimeContext';
 import { localDate, type AppPreferences } from '../../../app/controller';
-import type { GoalPeriod, MacroPresetId, TargetEstimate } from '../../../domain';
+import type { GoalPeriod, TargetEstimate } from '../../../domain';
 import { hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, fontSize, macroColors, tabularNums } from '../../tokens';
 import { MacroProportionBar, NumericEditor } from '../doop';
@@ -21,6 +21,7 @@ import {
   MACRO_PRESETS,
   nudgeMacroGrams,
   RULER_FLOOR_KCAL,
+  type MacroPreset,
 } from './settingsMath';
 import { BarePill, ConsolePrimaryButton, DimLabel, FlatRow, Hairline, HardwareSwitch, NudgeButton } from './shared';
 
@@ -68,8 +69,8 @@ function parsePositiveStrict(raw: string): number | null {
   return Number.isFinite(val) && val > 0 ? val : null;
 }
 
-function macroPresetFields(kcal: number, presetId: MacroPresetId) {
-  const { proteinG, carbsG, fatG, fiberG } = computeMacroPresetGrams(kcal, presetId);
+function macroPresetFields(kcal: number, preset: MacroPreset) {
+  const { proteinG, carbsG, fatG, fiberG } = computeMacroPresetGrams(kcal, preset);
   return {
     protein_g: String(proteinG),
     carbs_g: String(carbsG),
@@ -97,7 +98,6 @@ export function TargetsSection({
         goal.carbs_g ?? '',
         goal.fat_g ?? '',
         goal.fiber_g ?? '',
-        goal.macro_preset_id ?? '',
       ].join('|')
     : '';
   const resetGeneration = controller.getDataResetGeneration();
@@ -115,7 +115,7 @@ export function TargetsSection({
     fat_g: goal?.fat_g?.toString() ?? '',
     fiber_g: goal?.fiber_g?.toString() ?? '',
   });
-  const [selectedMacroPreset, setSelectedMacroPreset] = useState<MacroPresetId | null>(goal?.macro_preset_id ?? null);
+  const [selectedMacroPreset, setSelectedMacroPreset] = useState<MacroPreset | null>(null);
   const [showMacroAdjust, setShowMacroAdjust] = useState(false);
   const [editing, setEditing] = useState<EditFieldKey | null>(null);
   const [entry, setEntry] = useState('');
@@ -133,7 +133,7 @@ export function TargetsSection({
       fat_g: goal?.fat_g?.toString() ?? '',
       fiber_g: goal?.fiber_g?.toString() ?? '',
     });
-    setSelectedMacroPreset(goal?.macro_preset_id ?? null);
+    setSelectedMacroPreset(null);
     setShowMacroAdjust(false);
     setDirty(false);
   };
@@ -391,10 +391,10 @@ export function TargetsSection({
     editing === 'fat_g' ||
     editing === 'fiber_g';
 
-  const applyMacroPreset = (presetId: MacroPresetId) => {
-    const presetFields = macroPresetFields(targetKcalNum ?? anchorKcal, presetId);
+  const applyMacroPreset = (preset: MacroPreset) => {
+    const presetFields = macroPresetFields(targetKcalNum ?? anchorKcal, preset);
     setFields(prev => ({ ...prev, ...presetFields }));
-    setSelectedMacroPreset(presetId);
+    setSelectedMacroPreset(preset);
     if (isEditingMacroField) {
       setEditing(null);
       setEntryUnit(null);
@@ -524,9 +524,9 @@ export function TargetsSection({
         carbs_g: carbsNum,
         fat_g: fatNum,
         fiber_g: fiberNum,
-        ...(selectedMacroPreset != null ? { macro_preset_id: selectedMacroPreset } : {}),
       });
       hapticSuccess();
+      setSelectedMacroPreset(null);
       setDirty(false);
     });
 
@@ -695,11 +695,11 @@ export function TargetsSection({
             key={preset.id}
             label={preset.label}
             compact
-            selected={selectedMacroPreset === preset.id}
+            selected={selectedMacroPreset?.id === preset.id}
             accessibilityRole="radio"
             accessibilityLabel={`${preset.label} macro preset (${preset.proteinPct}% protein, ${preset.carbsPct}% carbs, ${preset.fatPct}% fat)`}
             disabled={action.busy}
-            onPress={() => applyMacroPreset(preset.id)}
+            onPress={() => applyMacroPreset(preset)}
           />
         ))}
       </View>

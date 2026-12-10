@@ -17,7 +17,6 @@ export type DiaryDay = z.infer<typeof schemas.diaryDaySchema>;
 export type RecipeIngredient = z.infer<typeof schemas.recipeIngredientSchema>;
 export type MealTemplate = z.infer<typeof schemas.mealTemplateSchema>;
 export type RecipeBatch = z.infer<typeof schemas.recipeBatchSchema>;
-export type MacroPresetId = z.infer<typeof schemas.macroPresetIdSchema>;
 export type GoalPeriod = z.infer<typeof schemas.goalPeriodSchema>;
 export type WeighIn = z.infer<typeof schemas.weighInSchema>;
 export type WaterLog = z.infer<typeof schemas.waterLogSchema>;

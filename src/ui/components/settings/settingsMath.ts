@@ -1,5 +1,5 @@
 import { kcalToKj } from '../../../domain';
-import type { GoalPeriod, MacroPresetId } from '../../../domain';
+import type { GoalPeriod } from '../../../domain';
 import type { DoopIconName } from '../DoopIcons';
 
 export type SettingsSection = 'targets' | 'units' | 'packs' | 'ai' | 'data';
@@ -366,21 +366,15 @@ export function formatDeltaPace(
   return { text: '', tone: 'muted' };
 }
 
-interface MacroPreset {
-  id: MacroPresetId;
-  label: string;
-  proteinPct: number;
-  carbsPct: number;
-  fatPct: number;
-}
-
-export const MACRO_PRESETS: readonly MacroPreset[] = [
+export const MACRO_PRESETS = [
   { id: 'balanced', label: 'Balanced', proteinPct: 30, carbsPct: 40, fatPct: 30 },
   { id: 'high_protein', label: 'High protein', proteinPct: 40, carbsPct: 35, fatPct: 25 },
   { id: 'low_carb', label: 'Low carb', proteinPct: 35, carbsPct: 20, fatPct: 45 },
   { id: 'keto', label: 'Keto', proteinPct: 25, carbsPct: 5, fatPct: 70 },
   { id: 'endurance', label: 'Endurance', proteinPct: 20, carbsPct: 55, fatPct: 25 },
 ] as const;
+
+export type MacroPreset = (typeof MACRO_PRESETS)[number];
 
 interface MacroPresetGrams {
   proteinG: number;
@@ -393,13 +387,11 @@ interface MacroPresetGrams {
  * Compute daily macro gram targets from a calorie budget and preset split (4P : 4C : 9F).
  * Fiber follows the 14 g / 1,000 kcal guideline (clamped to [20, 45] g) and stays below total carbs on keto.
  */
-export function computeMacroPresetGrams(targetKcal: number, presetId: MacroPresetId): MacroPresetGrams {
-  const safeKcal = Number.isFinite(targetKcal) && targetKcal > 0 ? targetKcal : 2000;
-  const preset = MACRO_PRESETS.find(item => item.id === presetId) ?? MACRO_PRESETS[0]!;
-  const proteinG = Math.round((safeKcal * (preset.proteinPct / 100)) / 4);
-  const carbsG = Math.round((safeKcal * (preset.carbsPct / 100)) / 4);
-  const fatG = Math.round((safeKcal * (preset.fatPct / 100)) / 9);
-  const standardFiber = Math.min(45, Math.max(20, Math.round((safeKcal / 1000) * 14)));
+export function computeMacroPresetGrams(targetKcal: number, preset: MacroPreset): MacroPresetGrams {
+  const proteinG = Math.round((targetKcal * (preset.proteinPct / 100)) / 4);
+  const carbsG = Math.round((targetKcal * (preset.carbsPct / 100)) / 4);
+  const fatG = Math.round((targetKcal * (preset.fatPct / 100)) / 9);
+  const standardFiber = Math.min(45, Math.max(20, Math.round((targetKcal / 1000) * 14)));
   const fiberG =
     preset.id === 'keto'
       ? Math.min(carbsG, Math.min(20, Math.max(10, Math.round(carbsG * 0.6))))

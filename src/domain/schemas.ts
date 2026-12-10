@@ -105,14 +105,12 @@ export const recipeBatchSchema = z.strictObject({
   cooked_weight_g: positive.nullable(), servings_count: positive.nullable(),
   notes: z.string().nullable(),
 });
-export const macroPresetIdSchema = z.enum(['balanced', 'high_protein', 'low_carb', 'keto', 'endurance']);
 export const goalPeriodSchema = z.strictObject({
   id, effective_from_date: isoDateSchema,
   mode: z.enum(['lose', 'maintain', 'gain', 'observe']),
   target_kcal: positive.nullable(),
   protein_g: nonNegative.nullable(), carbs_g: nonNegative.nullable(), fat_g: nonNegative.nullable(),
   fiber_g: nonNegative.nullable(),
-  macro_preset_id: macroPresetIdSchema.optional(),
 }).refine((goal) => goal.mode !== 'observe' || goal.target_kcal === null, 'Observe mode has no calorie target');
 export const weighInSchema = z.strictObject({
   id, measured_at: z.iso.datetime({ offset: true }), date: isoDateSchema,
