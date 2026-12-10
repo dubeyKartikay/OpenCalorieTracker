@@ -5,6 +5,7 @@ import { BottomThumbDock } from '../BottomThumbDock';
 import { CalorieTickRuler } from '../CalorieTickRuler';
 import { BarePill, HardwareSwitch } from '../shared';
 import { TargetsSection } from '../TargetsSection';
+import { NumericEditor } from '../../doop/InlineKeypad';
 
 const require = createRequire(import.meta.url);
 const { renderToStaticMarkup } = require('react-dom/server') as {
@@ -22,6 +23,10 @@ vi.mock('react-native', () => {
 
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+
+vi.mock('react-native-reanimated', () => ({
+  useReducedMotion: () => false,
 }));
 
 vi.mock('../../../../app/controller', () => ({
@@ -220,10 +225,14 @@ describe('Settings Web ARIA output', () => {
     expect(activeHtml).toContain('aria-checked="true"');
     expect(activeHtml.match(/<[^>]+aria-label="High protein macro preset[^>]+>/)?.[0])
       .toContain('aria-checked="false"');
-    expect(activeHtml).toContain('Keto');
-    expect(activeHtml).toContain('Balanced');
-    expect(activeHtml).toContain('Low carb');
-    expect(activeHtml).toContain('Endurance');
+    expect(activeHtml).toContain('Balanced macro preset (20% protein, 50% carbs, 30% fat)');
+    expect(activeHtml).toContain('High protein macro preset (30% protein, 45% carbs, 25% fat)');
+    expect(activeHtml).toContain('Low carb macro preset (25% protein, 20% carbs, 55% fat)');
+    expect(activeHtml).toContain('Keto macro preset (20% protein, 5% carbs, 75% fat)');
+    expect(activeHtml).toContain('Endurance macro preset (20% protein, 60% carbs, 20% fat)');
+    expect(activeHtml).toContain('Estimate maintenance calories');
+    expect(activeHtml).not.toContain('>TDEE<');
+    expect(activeHtml).not.toContain('Save targets to apply this change.');
     expect(activeHtml).not.toContain('Toggle daily calorie limit off');
     expect(activeHtml).not.toContain('Set target to guided maintenance estimate');
 
@@ -245,5 +254,24 @@ describe('Settings Web ARIA output', () => {
     expect(observeHtml).toContain('Observe mode');
     expect(observeHtml).toContain('Keep logging meals without a daily calorie target.');
     expect(observeHtml).toContain('aria-checked="false"');
+  });
+
+  it('renders NumericEditor in autoSave mode without a redundant confirm checkmark', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(NumericEditor, {
+        autoSave: true,
+        value: '24',
+        unit: 'yrs',
+        cancelLabel: 'Close keypad',
+        clearLabel: 'Clear',
+        onChange: () => undefined,
+        onClear: () => undefined,
+        onCancel: () => undefined,
+      }),
+    );
+    expect(html).toContain('24');
+    expect(html).toContain('Close keypad');
+    expect(html).not.toContain('Confirm value');
+    expect(html).not.toContain('Apply value');
   });
 });

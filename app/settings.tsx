@@ -30,7 +30,7 @@ export default function Settings() {
   const initialSection = resolveSettingsSection(params.section);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [lastSectionParamKey, setLastSectionParamKey] = useState(sectionParamKey);
-  const [rulerDragging, setRulerDragging] = useState(false);
+  const [targetsScrollSignal, setTargetsScrollSignal] = useState(0);
 
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const today = useTodayDiary();
@@ -41,7 +41,6 @@ export default function Settings() {
   if (sectionParamKey !== lastSectionParamKey) {
     setLastSectionParamKey(sectionParamKey);
     setSection(resolveSettingsSection(params.section));
-    setRulerDragging(false);
   }
 
   useFocusEffect(
@@ -49,7 +48,6 @@ export default function Settings() {
       if (Platform.OS === 'web' || section === initialSection) return;
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
         setSection(initialSection);
-        setRulerDragging(false);
         return true;
       });
       return () => sub.remove();
@@ -58,11 +56,15 @@ export default function Settings() {
 
   const handleSelectSection = (next: SettingsSection) => {
     setSection(next);
-    setRulerDragging(false);
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    if (next === 'targets') {
+      setTargetsScrollSignal(n => n + 1);
+    } else {
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
   };
 
   const maxWidth = isExpanded ? 760 : 540;
+  const loadError = today.error ?? preferences.error;
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
@@ -76,34 +78,39 @@ export default function Settings() {
         </View>
       </View>
 
-      {/* Full-Width Instrument Canvas — panes stay mounted so drafts, downloads & OAuth survive tab switches */}
+      {loadError ? (
+        <View style={[styles.errorWrap, { maxWidth }]}>
+          <ErrorMessage message={loadError} />
+        </View>
+      ) : null}
+
+      {/* Targets pane owns its own ScrollView + sticky Save footer so Save targets stays pinned above the dock */}
+      <View
+        style={section !== 'targets' ? styles.paneHidden : styles.targetsPane}
+        {...hiddenPaneA11yProps(section !== 'targets')}
+      >
+        {today.value && preferences.value ? (
+          <TargetsSection
+            goal={today.value.goal}
+            preferences={preferences.value}
+            scrollToTopSignal={targetsScrollSignal}
+          />
+        ) : null}
+      </View>
+
+      {/* Other panes stay mounted inside the shared canvas so drafts, downloads & OAuth survive tab switches */}
       <ScrollView
         ref={scrollRef}
-        scrollEnabled={!rulerDragging}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        style={styles.scroll}
+        style={[styles.scroll, section === 'targets' && styles.paneHidden]}
+        {...hiddenPaneA11yProps(section === 'targets')}
         contentContainerStyle={[
           styles.content,
           { maxWidth },
           keyboardHeight > 0 && { paddingBottom: spacing.s32 + keyboardHeight },
         ]}
       >
-        <ErrorMessage message={today.error ?? preferences.error} />
-
-        {today.value && preferences.value ? (
-          <View
-            style={section !== 'targets' ? styles.paneHidden : undefined}
-            {...hiddenPaneA11yProps(section !== 'targets')}
-          >
-            <TargetsSection
-              goal={today.value.goal}
-              preferences={preferences.value}
-              onRulerDragStateChange={setRulerDragging}
-            />
-          </View>
-        ) : null}
-
         {preferences.value ? (
           <View
             style={section !== 'units' ? styles.paneHidden : undefined}
@@ -155,6 +162,15 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
     paddingHorizontal: SCREEN_GUTTER,
+  },
+  errorWrap: {
+    width: '100%',
+    alignSelf: 'center',
+    paddingHorizontal: SCREEN_GUTTER,
+    paddingTop: spacing.s12,
+  },
+  targetsPane: {
+    flex: 1,
   },
   scroll: {
     flex: 1,

@@ -284,7 +284,7 @@ export function CalorieTickRuler({
       : '1.5k floor';
   const tdeeDisplay =
     tdeeKcal != null ? Math.round(energyValue(tdeeKcal, energyUnit) ?? tdeeKcal).toLocaleString('en-US') : '';
-  const tdeeLabel = tdeeKcal != null ? `TDEE ${tdeeDisplay}` : '';
+  const tdeeLabel = tdeeKcal != null ? `Maint ${tdeeDisplay}` : '';
 
   const effectiveWidth = width || 320;
   const floorLabelX = clampLabelX(floorX, effectiveWidth, 28);

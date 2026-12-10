@@ -276,9 +276,11 @@ export interface NumericEditorProps {
   addUnitActive?: boolean | undefined;
   /** Inline custom-unit editor shown in place of the keypad when `addUnitActive` is true. */
   unitEditor?: React.ReactNode | undefined;
-  onConfirm: () => void;
+  onConfirm?: (() => void) | undefined;
   onCancel: () => void;
   onClear?: (() => void) | undefined;
+  /** When true, edits apply live on every keypress — hides the confirm checkmark and shows a single Done/dismiss action. */
+  autoSave?: boolean | undefined;
   disabled?: boolean | undefined;
   confirmDisabled?: boolean | undefined;
   confirmLabel?: string | undefined;
@@ -311,6 +313,7 @@ export function NumericEditor({
   onConfirm,
   onCancel,
   onClear,
+  autoSave = false,
   disabled = false,
   confirmDisabled = false,
   confirmLabel = 'Confirm value',
@@ -346,28 +349,30 @@ export function NumericEditor({
             {shownUnit && !onSelectUnit ? <Text style={styles.editorUnit}>{shownUnit}</Text> : null}
           </View>
           {headerRight}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={confirmLabel}
-            accessibilityState={{ disabled: disabled || confirmDisabled }}
-            disabled={disabled || confirmDisabled}
-            onPress={() => {
-              hapticLight();
-              onConfirm();
-            }}
-            style={({ pressed }) => [
-              styles.editorBtn,
-              styles.editorConfirmBtn,
-              (disabled || confirmDisabled) && styles.doneButtonDisabled,
-              pressed && styles.pressed,
-            ]}
-          >
-            <DoopIcon name="check" size={18} color={colors.onAccent} />
-          </Pressable>
+          {!autoSave && onConfirm ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={confirmLabel}
+              accessibilityState={{ disabled: disabled || confirmDisabled }}
+              disabled={disabled || confirmDisabled}
+              onPress={() => {
+                hapticLight();
+                onConfirm();
+              }}
+              style={({ pressed }) => [
+                styles.editorBtn,
+                styles.editorConfirmBtn,
+                (disabled || confirmDisabled) && styles.doneButtonDisabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <DoopIcon name="check" size={18} color={colors.onAccent} />
+            </Pressable>
+          ) : null}
           <Pressable
             disabled={disabled}
             accessibilityRole="button"
-            accessibilityLabel={cancelLabel}
+            accessibilityLabel={autoSave ? (cancelLabel === 'Cancel' ? 'Close keypad' : cancelLabel) : cancelLabel}
             accessibilityState={{ disabled }}
             onPress={() => {
               hapticSelection();
@@ -375,7 +380,7 @@ export function NumericEditor({
             }}
             style={({ pressed }) => [styles.editorBtn, disabled && styles.doneButtonDisabled, pressed && styles.pressed]}
           >
-            <DoopIcon name="close" size={16} color={colors.muted} />
+            <DoopIcon name={autoSave ? 'chevronDown' : 'close'} size={16} color={colors.muted} />
           </Pressable>
         </View>
       ) : null}
