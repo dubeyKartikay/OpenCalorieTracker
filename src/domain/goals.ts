@@ -26,8 +26,8 @@ export const targetInputsSchema = z.strictObject({
   ageYears: z.number().finite().min(18),
   weightKg: z.number().finite().positive(),
   heightCm: z.number().finite().positive(),
-  /** Equation coefficient is explicitly selected, never inferred from identity. */
-  equationCoefficient: z.union([z.literal(5), z.literal(-161)]),
+  /** Equation coefficient is explicitly selected, never inferred from identity (+5, -161, or -78 midpoint). */
+  equationCoefficient: z.union([z.literal(5), z.literal(-161), z.literal(-78)]),
   activityFactor: z.number().finite().min(1).max(3),
   activityAssumption: z.string().trim().min(1),
   mode: z.enum(['lose', 'maintain', 'gain', 'observe']),

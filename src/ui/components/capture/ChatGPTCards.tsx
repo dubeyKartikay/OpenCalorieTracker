@@ -1,203 +1,790 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, fontFace, tabularNums } from '../../tokens';
-import { DoopIcon } from '../DoopIcons';
-import type { DoopIconName } from '../DoopIcons';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
+import { hapticSelection } from '../../haptics';
+import { colors, fontFace, fontFamily, fontSize, radius, tabularNums } from '../../tokens';
+import { DoopIcon, type DoopIconName } from '../DoopIcons';
 
-export interface AIModelChoice { id: string; label: string; supportsVision: boolean }
+export interface AIModelChoice {
+  id: string;
+  label: string;
+  supportsVision: boolean;
+}
+
 export interface ChatGPTConnectionCardProps {
-  mode: 'disconnected' | 'chatgpt_oauth' | 'api_key'; statusLabel: string;
-  consentChecked: boolean; onToggleConsent: () => void; onConnectChatGPT: () => void;
+  mode: 'disconnected' | 'chatgpt_oauth' | 'api_key';
+  statusLabel: string;
+  consentChecked: boolean;
+  onToggleConsent: () => void;
+  onConnectChatGPT: () => void;
   connectingOAuth: boolean;
-  onSaveApiKey: (apiKey: string) => void; maskedKey?: string | null | undefined;
-  models: AIModelChoice[]; selectedModel: string; onSelectModel: (modelId: string) => void;
+  onSaveApiKey: (apiKey: string) => void;
+  maskedKey?: string | null | undefined;
+  models: AIModelChoice[];
+  selectedModel: string;
+  onSelectModel: (modelId: string) => void;
   modelsState?: 'idle' | 'loading' | 'loaded' | 'empty' | 'error' | undefined;
   modelsError?: string | null | undefined;
   onRetryModels?: (() => void) | undefined;
-  onOpenManageUsage?: (() => void) | undefined; onDisconnect: () => void;
-  oauthNote?: string | null | undefined; busy?: boolean | undefined;
+  onOpenManageUsage?: (() => void) | undefined;
+  onDisconnect: () => void;
+  oauthNote?: string | null | undefined;
+  busy?: boolean | undefined;
 }
-const FOOTER = 'Disconnecting deletes nothing · manual logging always works';
-const TRUST_ITEMS: readonly { icon: DoopIconName; title: string; detail: string }[] = [
-  { icon: 'lock', title: 'Direct to OpenAI', detail: 'Tokens stay in encrypted device storage' },
-  { icon: 'sparkle', title: 'Uses your ChatGPT plan', detail: 'Plus, Pro, or Business · set limits on OpenAI' },
-  { icon: 'info', title: 'Meal analysis data', detail: 'OpenAI receives your meal input and relevant catalog results' },
+
+const TRUST_ITEMS: readonly { icon: DoopIconName; label: string }[] = [
+  { icon: 'lock', label: Platform.OS === 'web' ? 'Session memory only (Web)' : 'Encrypted on device' },
+  { icon: 'sparkle', label: 'Uses your ChatGPT plan' },
+  { icon: 'info', label: 'Meal input & matching foods sent · diary local' },
 ];
 
+/** Live OpenAI Bridge SVG circuit: DOOP ——— OPENAI. */
+function OpenAIBridgeCircuit({
+  mode,
+  consentChecked,
+  connectingOAuth,
+}: {
+  mode: ChatGPTConnectionCardProps['mode'];
+  consentChecked: boolean;
+  connectingOAuth: boolean;
+}) {
+  const connected = mode !== 'disconnected';
+  const live = connected && consentChecked;
+  const lineColor = live
+    ? colors.success
+    : connected
+      ? colors.warning
+      : connectingOAuth
+        ? colors.accent
+        : colors.border;
+  const storageTag = Platform.OS === 'web' ? 'SESSION ONLY' : 'ENCRYPTED';
+  const statusText = live
+    ? mode === 'chatgpt_oauth'
+      ? `CHATGPT PLAN · ${storageTag}`
+      : `API KEY · ${storageTag}`
+    : connected
+      ? 'CONSENT OFF'
+      : connectingOAuth
+        ? 'WAITING FOR CHATGPT…'
+        : 'DISCONNECTED';
+  const statusColor = live
+    ? colors.success
+    : connected
+      ? colors.warning
+      : connectingOAuth
+        ? colors.accent
+        : colors.muted;
+
+  return (
+    <View
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={`OpenAI bridge ${statusText.toLowerCase()}`}
+      style={styles.circuitWrap}
+    >
+      <Svg viewBox="0 0 320 74" width="100%" height={74} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
+        {/* Left DOOP node */}
+        <Circle
+          cx={32}
+          cy={40}
+          r={24}
+          fill={colors.well}
+          stroke={connected ? colors.accent : colors.border}
+          strokeWidth={1.6}
+        />
+        <SvgText
+          x={32}
+          y={44}
+          textAnchor="middle"
+          fill={colors.ink}
+          fontSize={10.5}
+          fontWeight="800"
+          fontFamily={fontFamily.extrabold}
+        >
+          DOOP
+        </SvgText>
+
+        {/* Bridge line */}
+        <Line
+          x1={58}
+          y1={40}
+          x2={262}
+          y2={40}
+          stroke={lineColor}
+          strokeWidth={2.2}
+          {...(live ? {} : { strokeDasharray: '5 5' })}
+        />
+
+        {/* Status label above center */}
+        <SvgText
+          x={160}
+          y={22}
+          textAnchor="middle"
+          fill={statusColor}
+          fontSize={10.5}
+          fontWeight="700"
+          fontFamily={fontFamily.bold}
+        >
+          {statusText}
+        </SvgText>
+
+        {/* Center indicator: pulse dot when live/connecting, red break X when disconnected or consent off */}
+        {live ? (
+          <>
+            <Circle cx={160} cy={40} r={9.5} fill="rgba(158,206,106,0.2)" />
+            <Circle cx={160} cy={40} r={5} fill={colors.success} />
+          </>
+        ) : connectingOAuth ? (
+          <>
+            <Circle cx={160} cy={40} r={9.5} fill="rgba(122,162,247,0.22)" />
+            <Circle cx={160} cy={40} r={5} fill={colors.accent} />
+          </>
+        ) : (
+          <>
+            <Line x1={153} y1={33} x2={167} y2={47} stroke={connected ? colors.warning : colors.danger} strokeWidth={2.2} strokeLinecap="round" />
+            <Line x1={167} y1={33} x2={153} y2={47} stroke={connected ? colors.warning : colors.danger} strokeWidth={2.2} strokeLinecap="round" />
+          </>
+        )}
+
+        {/* Right OPENAI node */}
+        <Circle
+          cx={288}
+          cy={40}
+          r={24}
+          fill={live ? 'rgba(122,162,247,0.16)' : colors.well}
+          stroke={live ? colors.success : connected ? colors.warning : colors.border}
+          strokeWidth={1.6}
+        />
+        <SvgText
+          x={288}
+          y={44}
+          textAnchor="middle"
+          fill={connected ? colors.ink : colors.muted}
+          fontSize={10}
+          fontWeight="800"
+          fontFamily={fontFamily.extrabold}
+        >
+          OPENAI
+        </SvgText>
+      </Svg>
+    </View>
+  );
+}
+
+/** Cardless OpenAI / ChatGPT connection instrument shared by Settings AI dock tab and `/chatgpt`. */
 export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
   const [keyOpen, setKeyOpen] = useState(false);
   const [key, setKey] = useState('');
-  const [modelsOpen, setModelsOpen] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
 
   const connected = props.mode !== 'disconnected';
-  const model = props.models.find(item => item.id === props.selectedModel)?.label ?? props.selectedModel;
-  return <View style={styles.content}>
-    {connected ? <>
-      <View style={styles.connectedBanner}>
-        <View style={styles.status}>
-          <View style={[styles.dot, styles.dotOn]} />
-          <DoopIcon name="check" size={14} color={colors.success} />
-          <Text style={styles.statusLabel}>{props.mode === 'chatgpt_oauth' ? 'Using ChatGPT plan' : 'Using API key'}</Text>
+
+  return (
+    <View style={styles.content}>
+      {/* Live Bridge Circuit */}
+      {connected && props.maskedKey ? (
+        <View style={styles.bridgeHeader}>
+          <Text style={styles.maskedKey}>{props.maskedKey}</Text>
         </View>
-        {!!props.maskedKey && <Text style={styles.maskedKey}>{props.maskedKey}</Text>}
-      </View>
-      <View style={styles.rows}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Model, ${props.modelsState === 'loading' ? 'Loading' : model}`} accessibilityState={{ expanded: modelsOpen }} disabled={props.busy}
-          onPress={() => setModelsOpen(open => !open)} style={styles.row}>
-          <Text style={styles.rowText}>Model</Text><View style={styles.rowValue}><Text style={styles.modelValue}>{props.modelsState === 'loading' ? 'Loading…' : model}</Text><DoopIcon name="chevronDown" size={16} color={colors.muted} /></View>
-        </Pressable>
-        {modelsOpen && <View style={styles.models} accessibilityRole="radiogroup" accessibilityLabel="Model">
-          {props.modelsState === 'loading' ? (
-            <View style={styles.modelStatusRow}>
-              <Text style={styles.modelStatusText}>Loading models from OpenAI…</Text>
-            </View>
-          ) : props.modelsState === 'error' ? (
-            <View style={styles.modelStatusRow}>
-              <Text style={styles.modelStatusText}>{props.modelsError ?? 'Could not load models from OpenAI.'}</Text>
-              {props.onRetryModels && (
-                <Pressable accessibilityRole="button" disabled={props.busy} onPress={props.onRetryModels} style={styles.pill}>
-                  <Text style={styles.linkLabel}>Retry</Text>
+      ) : null}
+
+      <OpenAIBridgeCircuit
+        mode={props.mode}
+        consentChecked={props.consentChecked}
+        connectingOAuth={props.connectingOAuth}
+      />
+
+      {connected ? (
+        <>
+          <View style={styles.modelHeaderRow}>
+            <Text style={styles.dimLabel}>ACTIVE MODEL</Text>
+            {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Refresh models"
+                disabled={props.busy}
+                hitSlop={6}
+                onPress={() => {
+                  hapticSelection();
+                  props.onRetryModels?.();
+                }}
+                style={({ pressed }) => [pressed && styles.pressed]}
+              >
+                <Text style={styles.refreshLink}>Refresh</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View accessibilityRole="radiogroup" accessibilityLabel="Active OpenAI model">
+            {!props.consentChecked && props.models.length === 0 ? (
+              <View style={styles.modelStatusRow}>
+                <Text style={styles.microText}>Allow meal analysis to load models from OpenAI.</Text>
+              </View>
+            ) : props.modelsState === 'loading' ? (
+              <View style={styles.modelStatusRow}>
+                <Text style={styles.microText}>Loading models from OpenAI…</Text>
+              </View>
+            ) : props.modelsState === 'error' ? (
+              <View style={styles.modelStatusRow}>
+                <Text style={styles.microText}>
+                  {props.modelsError ?? 'Could not load models from OpenAI.'}
+                </Text>
+                {props.onRetryModels && props.consentChecked ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={props.busy}
+                    onPress={props.onRetryModels}
+                    style={styles.barePill}
+                  >
+                    <Text style={styles.pillLabel}>Retry</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : props.modelsState === 'empty' || props.models.length === 0 ? (
+              <View style={styles.modelStatusRow}>
+                <Text style={styles.microText}>
+                  {props.modelsError ?? 'No compatible models available for this account.'}
+                </Text>
+                {props.onRetryModels && props.consentChecked ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={props.busy}
+                    onPress={props.onRetryModels}
+                    style={styles.barePill}
+                  >
+                    <Text style={styles.pillLabel}>Retry</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : (
+              props.models.map((item, idx) => {
+                const selected = item.id === props.selectedModel;
+                const isLast = idx === props.models.length - 1;
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected, disabled: props.busy }}
+                    disabled={props.busy}
+                    onPress={() => {
+                      if (!selected) hapticSelection();
+                      props.onSelectModel(item.id);
+                    }}
+                    style={({ pressed }) => [
+                      styles.modelRow,
+                      isLast && styles.modelRowLast,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.modelLabel, selected && styles.modelLabelSelected]}
+                    >
+                      {item.label}
+                    </Text>
+                    <View style={styles.modelTrailing}>
+                      {item.supportsVision ? (
+                        <DoopIcon name="camera" size={14} color={colors.muted} />
+                      ) : null}
+                      {selected ? (
+                        <DoopIcon name="check" size={15} color={colors.accent} />
+                      ) : (
+                        <View style={{ width: 15 }} />
+                      )}
+                    </View>
+                  </Pressable>
+                );
+              })
+            )}
+          </View>
+
+          {/* Bottom Connection Actions */}
+          <View style={styles.actionsBar}>
+            <View style={styles.actionsLeft}>
+              {props.onOpenManageUsage ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={props.busy}
+                  onPress={props.onOpenManageUsage}
+                  style={({ pressed }) => [styles.barePill, pressed && styles.pressed]}
+                >
+                  <Text style={styles.pillLabel}>Manage usage</Text>
+                  <DoopIcon name="external" size={12} color={colors.muted} />
                 </Pressable>
-              )}
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: props.busy || props.connectingOAuth }}
+                disabled={props.busy || props.connectingOAuth}
+                onPress={() =>
+                  props.mode === 'chatgpt_oauth'
+                    ? props.onConnectChatGPT()
+                    : setKeyOpen(open => !open)
+                }
+                style={({ pressed }) => [
+                  styles.barePill,
+                  (props.busy || props.connectingOAuth) && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.pillLabel}>Reconnect</Text>
+              </Pressable>
             </View>
-          ) : props.modelsState === 'empty' || props.models.length === 0 ? (
-            <View style={styles.modelStatusRow}>
-              <Text style={styles.modelStatusText}>{props.modelsError ?? 'No compatible models available for this account.'}</Text>
-              {props.onRetryModels && (
-                <Pressable accessibilityRole="button" disabled={props.busy} onPress={props.onRetryModels} style={styles.pill}>
-                  <Text style={styles.linkLabel}>Retry</Text>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: signOutOpen, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => {
+                hapticSelection();
+                setSignOutOpen(open => !open);
+              }}
+              style={({ pressed }) => [styles.barePill, styles.dangerPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.dangerLabel}>Sign out</Text>
+            </Pressable>
+          </View>
+
+          {signOutOpen ? (
+            <View style={styles.confirmRow}>
+              <Text style={styles.confirmText}>Sign out on this device?</Text>
+              <View style={styles.confirmBtns}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setSignOutOpen(false)}
+                  style={({ pressed }) => [styles.barePill, pressed && styles.pressed]}
+                >
+                  <Text style={styles.pillLabel}>Cancel</Text>
                 </Pressable>
-              )}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Confirm sign out"
+                  disabled={props.busy}
+                  onPress={() => {
+                    setSignOutOpen(false);
+                    props.onDisconnect();
+                  }}
+                  style={({ pressed }) => [styles.barePill, styles.dangerPill, pressed && styles.pressed]}
+                >
+                  <Text style={styles.dangerLabel}>Sign out</Text>
+                </Pressable>
+              </View>
             </View>
-          ) : (
-            props.models.map(item => <Pressable key={item.id} accessibilityRole="radio" accessibilityState={{ checked: item.id === props.selectedModel }} disabled={props.busy}
-              onPress={() => { props.onSelectModel(item.id); setModelsOpen(false); }} style={[styles.modelRow, item.id === props.selectedModel && styles.modelSelected]}>
-              <Text style={[styles.rowText, { flex: 1, fontSize: 13 }]}>{item.label}</Text>
-              {item.supportsVision && <DoopIcon name="camera" size={14} color={colors.muted} />}
-              {item.id === props.selectedModel && <DoopIcon name="check" size={14} color={colors.accent} />}
-            </Pressable>)
-          )}
-        </View>}
-        {props.onOpenManageUsage && <Pressable accessibilityRole="button" disabled={props.busy} onPress={props.onOpenManageUsage} style={styles.row}>
-          <Text style={styles.rowText}>Manage usage</Text><DoopIcon name="external" size={15} color={colors.muted} />
-        </Pressable>}
-        <Pressable accessibilityRole="button" disabled={props.busy} onPress={() => props.mode === 'chatgpt_oauth' ? props.onConnectChatGPT() : setKeyOpen(open => !open)} style={styles.row}>
-          <Text style={styles.rowText}>Reconnect</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: signOutOpen }} disabled={props.busy} onPress={() => setSignOutOpen(open => !open)} style={styles.row}>
-          <Text style={styles.rowText}>Sign out</Text>
-        </Pressable>
-        {signOutOpen && <View style={styles.confirm}>
-          <Text style={styles.rowText}>Sign out on this device?</Text><View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
-            <Pressable accessibilityRole="button" onPress={() => setSignOutOpen(false)} style={styles.pill}><Text style={styles.linkLabel}>Cancel</Text></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Confirm sign out" disabled={props.busy} onPress={props.onDisconnect} style={[styles.pill, { backgroundColor: colors.raised }]}><Text style={styles.linkLabel}>Sign out</Text></Pressable>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {/* Cardless 3 Single-Line Trust Rows */}
+          <View style={styles.trustList}>
+            {TRUST_ITEMS.map((item, index) => (
+              <View
+                key={item.label}
+                style={[styles.trustRow, index === TRUST_ITEMS.length - 1 && styles.trustRowLast]}
+              >
+                <View style={styles.trustIcon}>
+                  <DoopIcon name={item.icon} size={16} color={colors.accent} />
+                </View>
+                <Text style={styles.trustTitle}>{item.label}</Text>
+              </View>
+            ))}
           </View>
-        </View>}
-      </View>
-    </> : <>
-      <View style={styles.hero}>
-        <View style={styles.emblemRow}>
-          <View style={styles.emblem}>
-            <DoopIcon name="ringMark" size={20} color={colors.ink} />
-          </View>
-          <View style={styles.emblemBridge}>
-            <DoopIcon name="link" size={14} color={colors.muted} />
-          </View>
-          <View style={[styles.emblem, styles.emblemAccent]}>
-            <DoopIcon name="sparkle" size={20} color={colors.accent} />
+
+          {/* Consent Toggle */}
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityLabel="Allow OpenAI meal analysis"
+            accessibilityState={{ checked: props.consentChecked, disabled: props.busy }}
+            disabled={props.busy}
+            onPress={() => {
+              hapticSelection();
+              props.onToggleConsent();
+            }}
+            style={styles.consent}
+          >
+            <View style={[styles.checkbox, props.consentChecked && styles.checkboxOn]}>
+              {props.consentChecked ? <DoopIcon name="check" size={14} color={colors.onAccent} /> : null}
+            </View>
+            <Text style={styles.consentLabel}>Allow meal analysis</Text>
+          </Pressable>
+
+          {/* Primary OAuth Button */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !props.consentChecked || props.busy || props.connectingOAuth }}
+            disabled={!props.consentChecked || props.busy || props.connectingOAuth}
+            onPress={props.onConnectChatGPT}
+            style={({ pressed }) => [
+              styles.primary,
+              (!props.consentChecked || props.connectingOAuth) && styles.primaryDisabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text
+              style={[
+                styles.primaryLabel,
+                (!props.consentChecked || props.connectingOAuth) && styles.primaryLabelDisabled,
+              ]}
+            >
+              {props.connectingOAuth ? 'Waiting for ChatGPT…' : 'Continue with ChatGPT'}
+            </Text>
+          </Pressable>
+
+          {/* Secondary API Key Toggle */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: keyOpen, disabled: props.busy }}
+            disabled={props.busy}
+            onPress={() => {
+              hapticSelection();
+              setKeyOpen(open => !open);
+            }}
+            style={({ pressed }) => [styles.apiKeyToggle, pressed && styles.pressed]}
+          >
+            <DoopIcon name="key" size={15} color={colors.muted} />
+            <Text style={styles.pillLabel}>API key</Text>
+          </Pressable>
+        </>
+      )}
+
+      {/* Inline Hairline API Key Entry */}
+      {keyOpen ? (
+        <View style={styles.keyBlock}>
+          <View style={styles.keyField}>
+            <DoopIcon name="key" size={15} color={colors.muted} />
+            <TextInput
+              accessibilityLabel="OpenAI API key"
+              value={key}
+              onChangeText={setKey}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              placeholder="sk-proj-…"
+              placeholderTextColor={colors.muted}
+              style={styles.keyInput}
+              editable={!props.busy}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Save API key"
+              disabled={props.busy || !key.trim()}
+              onPress={() => {
+                if (key.trim()) {
+                  props.onSaveApiKey(key.trim());
+                  setKey('');
+                }
+              }}
+              style={[styles.saveKeyPill, key.trim() ? styles.checkboxOn : null]}
+            >
+              <Text style={[styles.pillLabel, key.trim() ? { color: colors.onAccent } : null]}>Save</Text>
+            </Pressable>
           </View>
         </View>
-        <Text style={styles.heroTitle}>Connect ChatGPT</Text>
-        <Text style={styles.heroSub}>Log meals by text or photo with your ChatGPT plan</Text>
-      </View>
-      <View style={styles.trustCard}>
-        {TRUST_ITEMS.map((item, index) => <View key={item.title} style={[styles.trustRow, index > 0 && styles.trustRowDivided]}>
-          <View style={styles.trustIcon}>
-            <DoopIcon name={item.icon} size={15} color={colors.accent} />
-          </View>
-          <View style={styles.trustCopy}>
-            <Text style={styles.trustTitle}>{item.title}</Text>
-            <Text style={styles.trustDetail}>{item.detail}</Text>
-          </View>
-        </View>)}
-      </View>
-      <Pressable accessibilityRole="checkbox" accessibilityLabel="Use my ChatGPT plan for meal logging" accessibilityState={{ checked: props.consentChecked }} disabled={props.busy} onPress={props.onToggleConsent} style={styles.consent}>
-        <View style={[styles.checkbox, props.consentChecked && styles.checkboxOn]}>{props.consentChecked && <DoopIcon name="check" size={13} color={colors.onAccent} />}</View>
-        <Text style={styles.consentLabel}>Use my ChatGPT plan for meal logging</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" disabled={!props.consentChecked || props.busy} onPress={props.onConnectChatGPT}
-        style={[styles.primary, (!props.consentChecked || props.connectingOAuth) && styles.primaryDisabled]}>
-        <Text style={[styles.primaryLabel, (!props.consentChecked || props.connectingOAuth) && styles.primaryLabelDisabled]}>
-          {props.connectingOAuth ? 'Waiting for ChatGPT…' : 'Continue with ChatGPT'}
-        </Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: keyOpen }} disabled={props.busy} onPress={() => setKeyOpen(open => !open)} style={styles.link}>
-        <Text style={styles.linkLabel}>Use an API key instead</Text>
-      </Pressable>
-    </>}
-    {keyOpen && <View style={styles.keyBlock}>
-      <View style={styles.keyField}><DoopIcon name="key" size={15} color={colors.muted} />
-        <TextInput accessibilityLabel="OpenAI API key" value={key} onChangeText={setKey} autoCapitalize="none" autoCorrect={false} secureTextEntry
-          placeholder="sk-proj-…" placeholderTextColor={colors.muted} style={styles.keyInput} editable={!props.busy} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Save API key" disabled={props.busy || !key.trim()}
-          onPress={() => { if (key.trim()) { props.onSaveApiKey(key.trim()); setKey(''); } }} style={[styles.pill, key.trim() ? styles.checkboxOn : null]}>
-          <Text style={[styles.linkLabel, key.trim() ? { color: colors.onAccent } : null]}>Save</Text>
-        </Pressable>
-      </View><Text style={styles.note}>Billed to the key’s owner · stays on this device</Text>
-    </View>}
-    {!!props.oauthNote && <View style={styles.noteBox}><Text accessibilityLiveRegion="polite" style={styles.noteText}>{props.oauthNote}</Text></View>}
-    <Text style={styles.footer}>{FOOTER}</Text>
-  </View>;
+      ) : null}
+
+      {props.oauthNote ? (
+        <View style={styles.noteLine}>
+          <Text accessibilityLiveRegion="polite" style={styles.noteText}>
+            {props.oauthNote}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
 }
+
 const styles = StyleSheet.create({
-  content: { marginTop: 8 },
-  connectedBanner: { paddingVertical: 14, paddingHorizontal: 16, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline, gap: 4 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 24 },
-  dot: { width: 8, height: 8, borderRadius: 4 }, dotOn: { backgroundColor: colors.success },
-  statusLabel: { ...fontFace('bold'), color: colors.ink, fontSize: 14 },
-  maskedKey: { ...fontFace(), ...tabularNums, fontSize: 12, color: colors.muted, opacity: 0.85, marginLeft: 16 },
-  rows: { marginTop: 14 },
-  hero: { alignItems: 'center', paddingTop: 10, paddingBottom: 18, paddingHorizontal: 8 },
-  emblemRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 },
-  emblem: { width: 44, height: 44, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline, alignItems: 'center', justifyContent: 'center' },
-  emblemAccent: { backgroundColor: colors.raised, borderColor: colors.border },
-  emblemBridge: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', opacity: 0.7 },
-  heroTitle: { ...fontFace('bold'), fontSize: 20, color: colors.ink, letterSpacing: -0.3 },
-  heroSub: { ...fontFace(), fontSize: 13, color: colors.muted, textAlign: 'center', marginTop: 5, lineHeight: 19 },
-  trustCard: { backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.hairline, paddingHorizontal: 14, paddingVertical: 4 },
-  trustRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11 },
-  trustRowDivided: { borderTopWidth: 1, borderTopColor: colors.hairline },
-  trustIcon: { width: 30, height: 30, borderRadius: 10, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center' },
-  trustCopy: { flex: 1, gap: 1 },
-  trustTitle: { ...fontFace('semibold'), fontSize: 13, color: colors.ink },
-  trustDetail: { ...fontFace(), fontSize: 12, color: colors.muted, opacity: 0.85, lineHeight: 16 },
-  consent: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 14, paddingHorizontal: 2 },
-  checkbox: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center' },
-  checkboxOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  consentLabel: { ...fontFace('semibold'), fontSize: 13, color: colors.ink, flex: 1 },
-  primary: { height: 50, borderRadius: 14, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
-  primaryDisabled: { backgroundColor: colors.raised },
-  primaryLabel: { ...fontFace('bold'), fontSize: 14, color: colors.onAccent },
-  primaryLabelDisabled: { color: colors.muted, opacity: 0.65 },
-  link: { height: 46, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
-  linkLabel: { ...fontFace('semibold'), fontSize: 13, color: colors.muted },
-  row: { height: 50, borderTopWidth: 1, borderTopColor: colors.hairline, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  rowText: { ...fontFace('semibold'), color: colors.ink, fontSize: 14 },
-  rowValue: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  modelValue: { ...fontFace('bold'), color: colors.ink, fontSize: 13 },
-  models: { padding: 6, borderRadius: 16, backgroundColor: colors.raised, borderWidth: 1, borderColor: colors.border, marginBottom: 8 },
-  modelRow: { minHeight: 44, borderRadius: 10, paddingHorizontal: 10, flexDirection: 'row', gap: 8, alignItems: 'center' },
-  modelSelected: { backgroundColor: colors.surface },
-  modelStatusRow: { paddingHorizontal: 10, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  modelStatusText: { ...fontFace(), fontSize: 12, color: colors.muted, flex: 1, lineHeight: 17 },
-  confirm: { borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.hairline, paddingVertical: 14, gap: 12 },
-  pill: { height: 40, minWidth: 60, borderRadius: 999, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, justifyContent: 'center', alignItems: 'center' },
-  keyBlock: { marginTop: 8, paddingTop: 12, borderTopWidth: 1, borderColor: colors.hairline, gap: 8 },
-  keyField: { height: 48, paddingLeft: 12, paddingRight: 3, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.raised, borderWidth: 1, borderColor: colors.border, borderRadius: 12 },
-  keyInput: { ...fontFace(), ...tabularNums, flex: 1, minWidth: 0, color: colors.ink, fontSize: 13, height: 44 },
-  noteBox: { marginTop: 12, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
-  noteText: { ...fontFace(), fontSize: 12, color: colors.ink, lineHeight: 17 },
-  note: { ...fontFace(), fontSize: 11, color: colors.muted, opacity: 0.78, lineHeight: 16 },
-  footer: { ...fontFace(), fontSize: 11, color: colors.muted, opacity: 0.72, lineHeight: 16, marginTop: 18, textAlign: 'center' },
+  content: {
+    gap: 2,
+  },
+  bridgeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  dimLabel: {
+    ...fontFace('extrabold'),
+    fontSize: 11.5,
+    letterSpacing: 0.85,
+    textTransform: 'uppercase',
+    color: colors.muted,
+    opacity: 0.78,
+  },
+  maskedKey: {
+    ...fontFace('medium'),
+    ...tabularNums,
+    fontSize: 12.5,
+    color: colors.muted,
+    opacity: 0.82,
+  },
+  circuitWrap: {
+    width: '100%',
+    marginBottom: 8,
+  },
+  modelHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+    marginBottom: 4,
+  },
+  refreshLink: {
+    ...fontFace('semibold'),
+    fontSize: fontSize.t11,
+    color: colors.accent,
+  },
+  modelStatusRow: {
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.hairline,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  modelRow: {
+    minHeight: 52,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  modelRowLast: {
+    borderBottomWidth: 0,
+  },
+  modelLabel: {
+    ...fontFace('semibold'),
+    fontSize: 15,
+    color: colors.ink,
+    flex: 1,
+    minWidth: 0,
+  },
+  modelLabelSelected: {
+    ...fontFace('extrabold'),
+    color: colors.accent,
+  },
+  modelTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  actionsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: colors.hairline,
+  },
+  actionsLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  barePill: {
+    minHeight: 42,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  dangerPill: {
+    borderColor: 'rgba(247,118,142,0.45)',
+  },
+  pillLabel: {
+    ...fontFace('semibold'),
+    fontSize: 13.5,
+    color: colors.muted,
+  },
+  dangerLabel: {
+    ...fontFace('semibold'),
+    fontSize: 13.5,
+    color: colors.danger,
+  },
+  confirmRow: {
+    marginTop: 12,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.hairline,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  confirmText: {
+    ...fontFace('semibold'),
+    fontSize: fontSize.t13,
+    color: colors.ink,
+  },
+  confirmBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  trustList: {
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.hairline,
+    marginTop: 4,
+  },
+  trustRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+  },
+  trustRowLast: {
+    borderBottomWidth: 0,
+  },
+  trustIcon: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trustTitle: {
+    ...fontFace('semibold'),
+    fontSize: 14.5,
+    color: colors.ink,
+    flex: 1,
+  },
+  consent: {
+    minHeight: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 12,
+  },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxOn: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  consentLabel: {
+    ...fontFace('semibold'),
+    fontSize: 14.5,
+    color: colors.ink,
+    flex: 1,
+  },
+  primary: {
+    height: 50,
+    borderRadius: radius.r12,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+  },
+  primaryDisabled: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: colors.hairline,
+  },
+  primaryLabel: {
+    ...fontFace('extrabold'),
+    fontSize: 15,
+    color: colors.onAccent,
+  },
+  primaryLabelDisabled: {
+    color: colors.muted,
+    opacity: 0.65,
+  },
+  apiKeyToggle: {
+    minHeight: 46,
+    marginTop: 10,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  keyBlock: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderColor: colors.hairline,
+    gap: 6,
+  },
+  keyField: {
+    minHeight: 44,
+    paddingBottom: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  keyInput: {
+    ...fontFace('medium'),
+    ...tabularNums,
+    flex: 1,
+    minWidth: 0,
+    color: colors.ink,
+    fontSize: fontSize.t13,
+    height: 40,
+  },
+  saveKeyPill: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noteLine: {
+    marginTop: 12,
+    paddingLeft: 10,
+    paddingVertical: 4,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.accent,
+  },
+  noteText: {
+    ...fontFace('medium'),
+    fontSize: fontSize.t12,
+    color: colors.ink,
+    lineHeight: 17,
+  },
+  microText: {
+    ...fontFace('medium'),
+    fontSize: 12.5,
+    color: colors.muted,
+    opacity: 0.8,
+    lineHeight: 18,
+    flexShrink: 1,
+  },
+  disabled: {
+    opacity: 0.45,
+  },
+  pressed: {
+    opacity: 0.7,
+  },
 });

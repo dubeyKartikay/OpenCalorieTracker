@@ -134,8 +134,9 @@ export async function bootstrap(): Promise<AppRuntime> {
     const remotePacks: RemotePackManager = {
       defaultCatalogUrl,
       fetchCatalog: (catalogUrl, signal) => fetchRemotePackCatalog(catalogUrl ?? defaultCatalogUrl, { signal }),
-      downloadAndInstallPack: (entry, catalogUrl, options) =>
-        downloadVerifyAndInstallPack(
+      downloadAndInstallPack: (entry, catalogUrl, options) => {
+        const expectedResetGeneration = controller.getDataResetGeneration();
+        return downloadVerifyAndInstallPack(
           entry,
           catalogUrl,
           {
@@ -165,7 +166,10 @@ export async function bootstrap(): Promise<AppRuntime> {
                 storedPath = `pack:${generateId()}`;
                 await writeWebDatabase(storedPath, bytes);
                 handedToController = true;
-                return await controller.installPack(db, storedPath, commitOptions.priority, { preserveExistingSettings: true });
+                return await controller.installPack(db, storedPath, commitOptions.priority, {
+                  preserveExistingSettings: true,
+                  expectedResetGeneration,
+                });
               } catch (error) {
                 if (!handedToController) {
                   await db.closeAsync().catch(() => {});
@@ -178,7 +182,8 @@ export async function bootstrap(): Promise<AppRuntime> {
             },
           },
           options,
-        ),
+        );
+      },
       uninstallPack,
     };
     return { controller, remotePacks, notices, importPackFromFile, uninstallPack,

@@ -174,6 +174,8 @@ export class AppController {
   private manualCredentialGeneration = 0;
   private pendingCredentialMutations = 0;
   private packOpChains = new Map<string, Promise<unknown>>();
+  private dataResetGeneration = 0;
+  private dataResetListeners = new Set<() => void>();
   private aiConsentGeneration = 0;
   private credentialAbortController = new AbortController();
   private aiRequestAbortController = new AbortController();
@@ -212,6 +214,26 @@ export class AppController {
     });
     this.packOpChains.set(packId, tracked);
     return next;
+  }
+  private async waitForActivePackOps(): Promise<void> {
+    while (this.packOpChains.size > 0) {
+      const pending = [...this.packOpChains.values()];
+      await Promise.allSettled(pending);
+    }
+  }
+  getDataResetGeneration(): number {
+    return this.dataResetGeneration;
+  }
+  subscribeDataReset(listener: () => void): () => void {
+    this.dataResetListeners.add(listener);
+    return () => {
+      this.dataResetListeners.delete(listener);
+    };
+  }
+  private notifyDataReset(): void {
+    for (const listener of this.dataResetListeners) {
+      try { listener(); } catch {}
+    }
   }
   private invalidateAIConsent() {
     this.aiConsentGeneration++;
@@ -1154,6 +1176,8 @@ export class AppController {
     modelsState: AIModelsCatalogState;
     modelsError: string | null;
     credentialGeneration: number;
+    oauthPending: boolean;
+    oauthAttemptId: number | null;
   }> {
     const [connection, preferences, key] = await Promise.all([this.aiConnection(), this.getPreferences(), this.credentials.getApiKey()]);
     const connected = Boolean(connection);
@@ -1172,6 +1196,8 @@ export class AppController {
       modelsState: catalogState.status,
       modelsError: catalogState.error,
       credentialGeneration: this.credentialGeneration,
+      oauthPending: Boolean(this.activeOAuthCancel),
+      oauthAttemptId: this.activeOAuthCancel ? this.oauthConnectAttempt : null,
     };
   }
   async refreshAvailableAIModels(options?: { force?: boolean; signal?: AbortSignal; connection?: { mode: 'chatgpt_oauth' | 'api_key'; token: string } }): Promise<AIModelOption[]> {
@@ -1199,8 +1225,19 @@ export class AppController {
         return waitForShared(this.fetchingModels.promise, options?.signal);
       }
       const authAbortSignal = this.credentialAbortController.signal;
+      const capturedConsentGen = this.aiConsentGeneration;
+      const preferences = await this.getPreferences();
+      if (!preferences.aiConsentAccepted || this.aiConsentGeneration !== capturedConsentGen) {
+        return this.getCachedAIModels();
+      }
       const connection = options?.connection ?? await this.aiConnection();
-      if (!connection || options?.signal?.aborted || this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) {
+      if (
+        !connection
+        || options?.signal?.aborted
+        || this.pendingCredentialMutations > 0
+        || this.credentialGeneration !== capturedGen
+        || this.aiConsentGeneration !== capturedConsentGen
+      ) {
         return [...AI_MODEL_OPTIONS];
       }
       if (!options?.force && this.fetchingModels?.gen === capturedGen) {
@@ -1212,16 +1249,39 @@ export class AppController {
         try {
           const models = await fetchOpenAIModelCatalog({
             getAccessToken: async signal => {
-              if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) return null;
+              if (
+                this.pendingCredentialMutations > 0
+                || this.credentialGeneration !== capturedGen
+                || this.aiConsentGeneration !== capturedConsentGen
+              ) {
+                return null;
+              }
+              if (!(await this.getPreferences()).aiConsentAccepted) return null;
+              if (this.aiConsentGeneration !== capturedConsentGen) return null;
               if (connection.mode === 'api_key') {
                 const key = await this.credentials.getApiKey();
-                return this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen ? key : null;
+                return this.pendingCredentialMutations === 0
+                  && this.credentialGeneration === capturedGen
+                  && this.aiConsentGeneration === capturedConsentGen
+                  ? key
+                  : null;
               }
               return this.resolveValidOAuthAccessToken(false, capturedGen, signal);
             },
             onAuthExpiredRetry:
               connection.mode === 'chatgpt_oauth'
-                ? signal => this.resolveValidOAuthAccessToken(true, capturedGen, signal)
+                ? async signal => {
+                    if (
+                      this.pendingCredentialMutations > 0
+                      || this.credentialGeneration !== capturedGen
+                      || this.aiConsentGeneration !== capturedConsentGen
+                    ) {
+                      return null;
+                    }
+                    if (!(await this.getPreferences()).aiConsentAccepted) return null;
+                    if (this.aiConsentGeneration !== capturedConsentGen) return null;
+                    return this.resolveValidOAuthAccessToken(true, capturedGen, signal);
+                  }
                 : undefined,
             canSendRequest: () =>
               this.pendingCredentialMutations === 0
@@ -1294,7 +1354,8 @@ export class AppController {
   cancelChatGPTOAuth(): void {
     this.activeOAuthCancel?.();
   }
-  cancelPendingOAuthCallback(): void {
+  cancelPendingOAuthCallback(attemptId?: number): void {
+    if (attemptId !== undefined && this.oauthConnectAttempt !== attemptId) return;
     this.activeOAuthCallbackCancel?.();
   }
   private oauthHostId: string | null = null;
@@ -1331,6 +1392,7 @@ export class AppController {
     };
     this.activeOAuthCancel = cancelAttempt;
     this.activeOAuthCallbackCancel = cancelIfAwaitingCallback;
+    this.refresh();
     try {
       const envClientId = process.env.EXPO_PUBLIC_OPENAI_OAUTH_CLIENT_ID?.trim();
       const [existingSession, storedRegistration] = await Promise.all([
@@ -1539,8 +1601,13 @@ export class AppController {
     }
     finally {
       clearTimeout(timer);
-      if (this.activeOAuthCancel === cancelAttempt) this.activeOAuthCancel = null;
+      let cleared = false;
+      if (this.activeOAuthCancel === cancelAttempt) {
+        this.activeOAuthCancel = null;
+        cleared = true;
+      }
       if (this.activeOAuthCallbackCancel === cancelIfAwaitingCallback) this.activeOAuthCallbackCancel = null;
+      if (cleared) this.refresh();
       await session?.close().catch(() => {});
     }
   }
@@ -1896,7 +1963,12 @@ export class AppController {
       targetGoal: getActiveGoalForDate(goals, statsEnd),
     };
   }
-  async installPack(handle: SqlDatabase, path: string, priority = 100, options?: { preserveExistingSettings?: boolean }) {
+  async installPack(
+    handle: SqlDatabase,
+    path: string,
+    priority = 100,
+    options?: { preserveExistingSettings?: boolean; expectedResetGeneration?: number },
+  ) {
     let meta: Awaited<ReturnType<typeof validatePackDatabase>>;
     try {
       meta = await validatePackDatabase(handle);
@@ -1907,6 +1979,12 @@ export class AppController {
     return this.withPackLock(meta.pack_id, async () => {
       let swapped = false;
       try {
+        if (
+          options?.expectedResetGeneration !== undefined
+          && options.expectedResetGeneration !== this.dataResetGeneration
+        ) {
+          throw new Error('Download cancelled');
+        }
         const count = await handle.getFirstAsync<{ count: number }>('SELECT count(*) AS count FROM foods');
         const existing = (await this.deps.packs.listInstalledPacks()).find(pack => pack.pack_id === meta.pack_id);
         const hasExistingFile = Boolean(existing?.file_path);
@@ -1995,6 +2073,12 @@ export class AppController {
   }
   async restoreJson(json: string, mode: 'merge' | 'replace'): Promise<{ packErrors: string[] }> {
     const { bundle } = this.previewRestore(json);
+    if (mode === 'replace') {
+      this.invalidateAIConsent();
+      this.dataResetGeneration++;
+      this.notifyDataReset();
+      await this.waitForActivePackOps();
+    }
     const previousFilePaths = mode === 'replace'
       ? (await this.deps.packs.listInstalledPacks()).map(pack => pack.file_path).filter(Boolean)
       : [];

@@ -20,6 +20,7 @@ describe('goal estimation', () => {
   });
   it('uses the explicitly chosen coefficient without inferring identity', () => {
     expect(estimateDailyTarget({ ...input, equationCoefficient: -161 }, policy).bmrKcal).toBe(1614);
+    expect(estimateDailyTarget({ ...input, equationCoefficient: -78 }, policy).bmrKcal).toBe(1697);
   });
   it('applies signed loss and gain adjustments deterministically', () => {
     expect(estimateDailyTarget({ ...input, mode: 'lose', weeklyRateKg: 0.5 }, policy).targetKcal).toBe(1586);
