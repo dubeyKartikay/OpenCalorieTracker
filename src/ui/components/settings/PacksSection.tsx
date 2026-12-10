@@ -13,7 +13,7 @@ import {
   type RemotePackEntry,
 } from '../../../catalog';
 import { hapticSelection, hapticSuccess } from '../../haptics';
-import { colors, fontFace, fontSize, radius, tabularNums } from '../../tokens';
+import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { ErrorMessage } from '../primitives';
 import {
   computePackBarRatio,
@@ -592,10 +592,10 @@ const styles = StyleSheet.create({
   },
   emptyNote: {
     ...fontFace('medium'),
-    fontSize: fontSize.t12,
-    lineHeight: 18,
+    fontSize: 13.5,
+    lineHeight: 20,
     color: colors.muted,
-    opacity: 0.78,
+    opacity: 0.82,
     paddingVertical: 8,
   },
   ladderList: {
@@ -629,11 +629,11 @@ const styles = StyleSheet.create({
   rankNum: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: fontSize.t11,
+    fontSize: 13,
   },
   packName: {
     ...fontFace('bold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.ink,
     flexShrink: 1,
   },
@@ -649,7 +649,7 @@ const styles = StyleSheet.create({
   },
   barTrack: {
     flex: 1,
-    height: 5,
+    height: 6,
     borderRadius: radius.full,
     backgroundColor: colors.track,
     overflow: 'hidden',
@@ -661,9 +661,9 @@ const styles = StyleSheet.create({
   barMeta: {
     ...fontFace('medium'),
     ...tabularNums,
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.muted,
-    opacity: 0.76,
+    opacity: 0.8,
     textAlign: 'right',
   },
   packMetaRow: {
@@ -671,35 +671,39 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+    marginTop: 2,
   },
   licenseTag: {
     borderWidth: 1,
     borderColor: colors.hairline,
     borderRadius: radius.full,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    maxWidth: '60%',
+    minHeight: 32,
+    paddingHorizontal: 11,
+    justifyContent: 'center',
+    maxWidth: '62%',
   },
   licenseText: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t10,
+    fontSize: 12,
     color: colors.muted,
   },
   removeGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   removeLink: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t11,
+    fontSize: 13,
     color: colors.muted,
-    opacity: 0.72,
+    opacity: 0.8,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
   },
   attribution: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
     opacity: 0.82,
     paddingTop: 2,
@@ -725,11 +729,11 @@ const styles = StyleSheet.create({
   },
   lineInput: {
     ...fontFace('medium'),
-    fontSize: fontSize.t13,
+    fontSize: 14.5,
     color: colors.ink,
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: 2,
-    paddingVertical: 6,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
     backgroundColor: 'transparent',
@@ -757,18 +761,18 @@ const styles = StyleSheet.create({
   },
   catalogName: {
     ...fontFace('bold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.ink,
   },
   dlPct: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: fontSize.t12,
+    fontSize: 13.5,
     color: colors.accent,
   },
   installedTag: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.success,
   },
   dlProgressWrap: {
@@ -783,34 +787,34 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   localImportBtn: {
-    minHeight: 34,
+    minHeight: 44,
     justifyContent: 'center',
   },
   localImportAccent: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t12,
+    fontSize: 14,
     color: colors.accent,
   },
   localImportQuiet: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t12,
+    fontSize: 14,
     color: colors.muted,
-    opacity: 0.78,
+    opacity: 0.82,
   },
   microText: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
-    opacity: 0.76,
+    opacity: 0.8,
   },
   microTabular: {
     ...fontFace('medium'),
     ...tabularNums,
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
-    opacity: 0.76,
+    opacity: 0.8,
   },
   disabled: {
     opacity: 0.4,

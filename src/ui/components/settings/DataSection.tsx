@@ -48,21 +48,21 @@ function AirGapSchematic({
 
   const wires: readonly WireRowConfig[] = [
     {
-      y: 34,
+      y: 38,
       active: healthActive,
       activeColor: colors.success,
       title: HEALTH_LABEL,
       subtitle: healthSub,
     },
     {
-      y: 82,
+      y: 92,
       active: barcodeOff,
       activeColor: colors.warning,
       title: 'Open Food Facts',
       subtitle: barcodeOff ? 'Unknown barcode digits' : 'Open (offline)',
     },
     {
-      y: 130,
+      y: 146,
       active: aiConnected,
       activeColor: colors.accent,
       title: 'OpenAI',
@@ -81,23 +81,23 @@ function AirGapSchematic({
         .join(', ')}.`}
       style={styles.schematicWrap}
     >
-      <Svg viewBox="0 0 326 198" width="100%" height={198} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
+      <Svg viewBox="0 0 330 222" width="100%" height={222} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
         {/* Local Device Bus */}
         <Line
-          x1={22}
+          x1={24}
           y1={14}
-          x2={22}
-          y2={178}
+          x2={24}
+          y2={198}
           stroke={colors.success}
-          strokeWidth={3}
+          strokeWidth={3.2}
           strokeLinecap="round"
         />
-        <G transform="rotate(-90 11 96)">
+        <G transform="rotate(-90 12 106)">
           <SvgText
-            x={11}
-            y={96}
+            x={12}
+            y={106}
             fill={colors.success}
-            fontSize={8.5}
+            fontSize={9.5}
             fontWeight="800"
             fontFamily={fontFamily.extrabold}
             textAnchor="middle"
@@ -109,20 +109,20 @@ function AirGapSchematic({
 
         {/* Vertical Air Gap Divider */}
         <Line
-          x1={126}
+          x1={120}
           y1={8}
-          x2={126}
-          y2={184}
+          x2={120}
+          y2={204}
           stroke={colors.border}
           strokeWidth={1}
           strokeDasharray="3 4"
         />
         <SvgText
-          x={126}
-          y={195}
+          x={120}
+          y={218}
           fill={colors.muted}
-          opacity={0.55}
-          fontSize={8}
+          opacity={0.68}
+          fontSize={9.5}
           fontWeight="800"
           fontFamily={fontFamily.extrabold}
           textAnchor="middle"
@@ -135,57 +135,57 @@ function AirGapSchematic({
           const lineStroke = wire.active ? wire.activeColor : colors.border;
           return (
             <G key={wire.title}>
-              <Line x1={22} y1={wire.y} x2={106} y2={wire.y} stroke={lineStroke} strokeWidth={1.8} />
+              <Line x1={24} y1={wire.y} x2={98} y2={wire.y} stroke={lineStroke} strokeWidth={2} />
               {wire.active ? (
                 <Line
-                  x1={106}
+                  x1={98}
                   y1={wire.y}
-                  x2={148}
+                  x2={142}
                   y2={wire.y}
                   stroke={wire.activeColor}
-                  strokeWidth={2.2}
+                  strokeWidth={2.4}
                   strokeLinecap="round"
                 />
               ) : (
                 <Line
-                  x1={106}
+                  x1={98}
                   y1={wire.y}
-                  x2={138}
-                  y2={wire.y - 15}
+                  x2={132}
+                  y2={wire.y - 16}
                   stroke={colors.muted}
-                  opacity={0.55}
-                  strokeWidth={2}
+                  opacity={0.6}
+                  strokeWidth={2.2}
                   strokeLinecap="round"
                 />
               )}
               <Circle
-                cx={106}
+                cx={98}
                 cy={wire.y}
-                r={3.2}
+                r={3.6}
                 fill={wire.active ? wire.activeColor : colors.border}
               />
               <Circle
-                cx={148}
+                cx={142}
                 cy={wire.y}
-                r={3.2}
+                r={3.6}
                 fill={wire.active ? wire.activeColor : colors.border}
               />
-              <Line x1={148} y1={wire.y} x2={170} y2={wire.y} stroke={lineStroke} strokeWidth={1.8} />
+              <Line x1={142} y1={wire.y} x2={162} y2={wire.y} stroke={lineStroke} strokeWidth={2} />
               <SvgText
-                x={178}
+                x={170}
                 y={wire.y - 3}
                 fill={colors.ink}
-                fontSize={12}
+                fontSize={13.5}
                 fontWeight="700"
                 fontFamily={fontFamily.bold}
               >
                 {wire.title}
               </SvgText>
               <SvgText
-                x={178}
-                y={wire.y + 11}
+                x={170}
+                y={wire.y + 13}
                 fill={colors.muted}
-                fontSize={9.5}
+                fontSize={11}
                 fontFamily={fontFamily.medium}
               >
                 {wire.subtitle}
@@ -196,19 +196,19 @@ function AirGapSchematic({
 
         {/* Wire 4: OS Speech (on-tap dashed line) */}
         <Line
-          x1={22}
-          y1={170}
-          x2={170}
-          y2={170}
+          x1={24}
+          y1={190}
+          x2={162}
+          y2={190}
           stroke={colors.border}
-          strokeWidth={1.4}
+          strokeWidth={1.6}
           strokeDasharray="3 3"
         />
         <SvgText
-          x={178}
-          y={173}
+          x={170}
+          y={194}
           fill={colors.muted}
-          fontSize={11}
+          fontSize={12.5}
           fontWeight="600"
           fontFamily={fontFamily.semibold}
         >
@@ -748,7 +748,7 @@ const styles = StyleSheet.create({
   },
   rowTitle: {
     ...fontFace('bold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.ink,
   },
   healthActions: {
@@ -823,14 +823,14 @@ const styles = StyleSheet.create({
   statVal: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: fontSize.t18,
+    fontSize: fontSize.t20,
     color: colors.ink,
   },
   statLbl: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t10,
+    fontSize: 11.5,
     color: colors.muted,
-    opacity: 0.72,
+    opacity: 0.78,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
@@ -843,10 +843,10 @@ const styles = StyleSheet.create({
     borderRadius: radius.r12,
     borderWidth: 1,
     borderColor: colors.hairline,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     backgroundColor: 'transparent',
   },
   modeTileActive: {
@@ -855,14 +855,14 @@ const styles = StyleSheet.create({
   },
   modeTitle: {
     ...fontFace('extrabold'),
-    fontSize: fontSize.t13,
+    fontSize: 14.5,
     color: colors.ink,
   },
   modeSub: {
     ...fontFace('medium'),
-    fontSize: fontSize.t10,
+    fontSize: 12,
     color: colors.muted,
-    opacity: 0.75,
+    opacity: 0.78,
   },
   deleteConfirm: {
     paddingVertical: 12,
@@ -878,18 +878,18 @@ const styles = StyleSheet.create({
   },
   microText: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 13,
+    lineHeight: 19,
     color: colors.muted,
-    opacity: 0.76,
+    opacity: 0.8,
   },
   microTabular: {
     ...fontFace('medium'),
     ...tabularNums,
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 13,
+    lineHeight: 19,
     color: colors.muted,
-    opacity: 0.76,
+    opacity: 0.8,
   },
   pressed: {
     opacity: 0.72,

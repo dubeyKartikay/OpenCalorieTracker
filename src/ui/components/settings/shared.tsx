@@ -2,7 +2,7 @@ import type { PropsWithChildren, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { hapticSelection } from '../../haptics';
-import { colors, fontFace, fontSize, radius, tabularNums } from '../../tokens';
+import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DoopIcon, type DoopIconName } from '../DoopIcons';
 
 /** Dim uppercase instrument subheading (matches mockup `.d-dim`). */
@@ -84,7 +84,7 @@ export function BarePill({
         style,
       ]}
     >
-      {icon ? <DoopIcon name={icon} size={compact ? 11 : 13} color={textColor} /> : null}
+      {icon ? <DoopIcon name={icon} size={compact ? 13 : 15} color={textColor} /> : null}
       <Text
         numberOfLines={1}
         style={[
@@ -96,7 +96,7 @@ export function BarePill({
       >
         {label}
       </Text>
-      {trailingIcon ? <DoopIcon name={trailingIcon} size={compact ? 11 : 12} color={textColor} /> : null}
+      {trailingIcon ? <DoopIcon name={trailingIcon} size={compact ? 13 : 14} color={textColor} /> : null}
     </Pressable>
   );
 }
@@ -137,7 +137,7 @@ export function NudgeButton({
       ]}
     >
       {icon ? (
-        <DoopIcon name={icon} size={13} color={color} />
+        <DoopIcon name={icon} size={16} color={color} />
       ) : (
         <Text style={[styles.nudgeText, { color }]}>{text}</Text>
       )}
@@ -226,11 +226,11 @@ const styles = StyleSheet.create({
   dimLabel: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: fontSize.t10,
-    letterSpacing: 0.9,
+    fontSize: 11.5,
+    letterSpacing: 0.85,
     textTransform: 'uppercase',
     color: colors.muted,
-    opacity: 0.65,
+    opacity: 0.78,
   },
   hairline: {
     height: 1,
@@ -238,9 +238,9 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   pill: {
-    minHeight: 34,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    minHeight: 42,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.hairline,
@@ -248,12 +248,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 6,
   },
   pillCompact: {
-    minHeight: 28,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
   pillFlex: {
     flex: 1,
@@ -273,15 +273,15 @@ const styles = StyleSheet.create({
   pillText: {
     ...fontFace('semibold'),
     ...tabularNums,
-    fontSize: fontSize.t12,
+    fontSize: 13.5,
   },
   pillTextCompact: {
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
   },
   nudge: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderWidth: 1,
     borderColor: colors.hairline,
     backgroundColor: 'transparent',
@@ -297,12 +297,12 @@ const styles = StyleSheet.create({
   },
   nudgeText: {
     ...fontFace('bold'),
-    fontSize: 14,
-    lineHeight: 16,
+    fontSize: 18,
+    lineHeight: 20,
   },
   switchTrack: {
-    width: 40,
-    height: 22,
+    width: 48,
+    height: 28,
     borderRadius: radius.full,
     backgroundColor: colors.track,
     borderWidth: 1,
@@ -315,22 +315,23 @@ const styles = StyleSheet.create({
     borderColor: colors.accent,
   },
   switchThumb: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: colors.muted,
     transform: [{ translateX: 0 }],
   },
   switchThumbOn: {
     backgroundColor: colors.accent,
-    transform: [{ translateX: 18 }],
+    transform: [{ translateX: 20 }],
   },
   flatRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    paddingVertical: 11,
+    minHeight: 50,
+    paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: colors.hairline,
   },
@@ -339,7 +340,7 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     width: '100%',
-    minHeight: 46,
+    minHeight: 50,
     borderRadius: radius.r12,
     backgroundColor: colors.accent,
     flexDirection: 'row',
@@ -353,7 +354,7 @@ const styles = StyleSheet.create({
   },
   primaryBtnLabel: {
     ...fontFace('extrabold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.onAccent,
   },
   primaryBtnLabelDisabled: {

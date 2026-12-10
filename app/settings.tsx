@@ -15,7 +15,7 @@ import {
   UnitsSection,
   type SettingsSection,
 } from '../src/ui/components/settings';
-import { colors, fontFace, fontSize, SCREEN_GUTTER, spacing, useLayoutClass } from '../src/ui/tokens';
+import { colors, fontFace, SCREEN_GUTTER, spacing, useLayoutClass } from '../src/ui/tokens';
 
 export default function Settings() {
   const params = useLocalSearchParams<{ section?: string }>();
@@ -130,10 +130,10 @@ const styles = StyleSheet.create({
   },
   headerTag: {
     ...fontFace('extrabold'),
-    fontSize: fontSize.t10,
-    letterSpacing: 0.9,
+    fontSize: 11.5,
+    letterSpacing: 0.85,
     color: colors.muted,
-    opacity: 0.65,
+    opacity: 0.72,
     textAlign: 'right',
   },
   scroll: {

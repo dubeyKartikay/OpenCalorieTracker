@@ -454,7 +454,7 @@ export function TargetsSection({
                 <DottedValue
                   value={number(parsed, 1)}
                   unit="g"
-                  size={fontSize.t14}
+                  size={fontSize.t16}
                   active={editing === row.key}
                   accessibilityLabel={`Edit ${row.label} target`}
                   onPress={() => openEditor(row.key)}
@@ -556,7 +556,7 @@ export function TargetsSection({
           <DottedValue
             value={number(bio.age)}
             unit="y"
-            size={fontSize.t16}
+            size={fontSize.t18}
             active={editing === 'age'}
             accessibilityLabel="Edit age in years"
             onPress={() => openEditor('age')}
@@ -567,7 +567,7 @@ export function TargetsSection({
           <DottedValue
             value={number(bio.height, 1)}
             unit="cm"
-            size={fontSize.t16}
+            size={fontSize.t18}
             active={editing === 'height'}
             accessibilityLabel="Edit height in cm"
             onPress={() => openEditor('height')}
@@ -578,7 +578,7 @@ export function TargetsSection({
           <DottedValue
             value={number(bio.weight, 1)}
             unit={preferences.weightUnit}
-            size={fontSize.t16}
+            size={fontSize.t18}
             active={editing === 'weight'}
             accessibilityLabel={`Edit weight in ${preferences.weightUnit}`}
             onPress={() => openEditor('weight')}
@@ -681,13 +681,13 @@ const styles = StyleSheet.create({
   },
   heroUnit: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t13,
+    fontSize: fontSize.t14,
     color: colors.muted,
   },
   paceLabel: {
     ...fontFace('bold'),
     ...tabularNums,
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     flexShrink: 1,
     textAlign: 'right',
   },
@@ -725,7 +725,7 @@ const styles = StyleSheet.create({
   },
   rowTitle: {
     ...fontFace('bold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.ink,
   },
   macroControls: {
@@ -734,20 +734,20 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   macroValueSlot: {
-    minWidth: 54,
+    minWidth: 62,
     alignItems: 'center',
   },
   adultRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    minHeight: 36,
+    gap: 10,
+    minHeight: 44,
     marginBottom: 8,
   },
   adultCheck: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     borderWidth: 1.5,
     borderColor: colors.border,
   },
@@ -776,38 +776,38 @@ const styles = StyleSheet.create({
   },
   bioLabel: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t10,
+    fontSize: 11.5,
     color: colors.muted,
-    opacity: 0.72,
+    opacity: 0.78,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   tdeeReadout: {
-    marginTop: 8,
+    marginTop: 10,
     gap: 4,
   },
   tdeeHint: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
-    opacity: 0.74,
-    marginTop: 8,
+    opacity: 0.78,
+    marginTop: 10,
   },
   microText: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
-    opacity: 0.78,
+    opacity: 0.82,
   },
   microTabular: {
     ...fontFace('medium'),
     ...tabularNums,
-    fontSize: fontSize.t11,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: colors.muted,
-    opacity: 0.78,
+    opacity: 0.82,
   },
   saveBlock: {
     marginTop: 16,

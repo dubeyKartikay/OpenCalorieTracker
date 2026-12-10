@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { hapticSelection } from '../../haptics';
-import { colors, fontFace, fontSize, useLayoutClass } from '../../tokens';
+import { colors, fontFace, useLayoutClass } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
 import { useKeyboardHeight } from '../primitives';
 import { SETTINGS_DOCK_ITEMS, type SettingsSection } from './settingsMath';
@@ -45,7 +45,7 @@ export function BottomThumbDock({ active, onSelect }: BottomThumbDockProps) {
               <View style={[styles.activeBar, isActive && styles.activeBarOn]} />
               <DoopIcon
                 name={item.icon}
-                size={19}
+                size={21}
                 color={isActive ? colors.accent : colors.muted}
                 strokeWidth={isActive ? 1.9 : 1.65}
               />
@@ -81,10 +81,10 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: 8,
-    paddingBottom: 2,
-    gap: 3,
-    minHeight: 48,
+    paddingTop: 9,
+    paddingBottom: 3,
+    gap: 4,
+    minHeight: 54,
     position: 'relative',
   },
   tabPressed: {
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
   },
   label: {
     ...fontFace('bold'),
-    fontSize: fontSize.t10,
+    fontSize: 11.5,
     letterSpacing: 0.1,
   },
   labelActive: {

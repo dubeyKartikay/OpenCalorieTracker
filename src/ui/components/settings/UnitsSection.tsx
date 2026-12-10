@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAction, useAppRuntime } from '../../../app/AppRuntimeContext';
 import type { AppPreferences } from '../../../app/controller';
 import { hapticSelection, hapticSuccess } from '../../haptics';
-import { colors, fontFace, fontSize, tabularNums } from '../../tokens';
+import { colors, fontFace, tabularNums } from '../../tokens';
 import { DoopIcon, mealDaypartGlyph } from '../DoopIcons';
 import { ErrorMessage } from '../primitives';
 import { moveListItem, nextMealSlotName, validateMealSections } from './settingsMath';
@@ -179,7 +179,7 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
               {!isLast ? <View style={styles.spineConnector} /> : null}
               <View style={styles.spineLeft}>
                 <View style={styles.well}>
-                  <DoopIcon name={mealDaypartGlyph(meal)} size={15} color={colors.ink} />
+                  <DoopIcon name={mealDaypartGlyph(meal)} size={18} color={colors.ink} />
                 </View>
                 {isEditing ? (
                   <TextInput
@@ -308,7 +308,7 @@ const styles = StyleSheet.create({
   unitWord: {
     ...fontFace('extrabold'),
     ...tabularNums,
-    fontSize: 26,
+    fontSize: 28,
     letterSpacing: -0.6,
   },
   unitOn: {
@@ -316,18 +316,18 @@ const styles = StyleSheet.create({
   },
   unitOff: {
     color: colors.muted,
-    opacity: 0.35,
+    opacity: 0.38,
   },
   unitSlash: {
     ...fontFace('medium'),
-    fontSize: 24,
+    fontSize: 26,
     color: colors.border,
   },
   microText: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.muted,
-    opacity: 0.74,
+    opacity: 0.78,
   },
   leadRow: {
     flexDirection: 'row',
@@ -349,28 +349,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingVertical: 9,
+    paddingVertical: 10,
     position: 'relative',
   },
   spineConnector: {
     position: 'absolute',
-    left: 16,
-    top: 43,
-    bottom: -9,
+    left: 18,
+    top: 48,
+    bottom: -10,
     width: 2,
     backgroundColor: colors.hairline,
   },
   spineLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 11,
+    gap: 12,
     flex: 1,
     minWidth: 0,
   },
   well: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: colors.well,
     alignItems: 'center',
     justifyContent: 'center',
@@ -378,21 +378,21 @@ const styles = StyleSheet.create({
   },
   mealNameBtn: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 40,
     justifyContent: 'center',
   },
   mealName: {
     ...fontFace('bold'),
-    fontSize: fontSize.t14,
+    fontSize: 15.5,
     color: colors.ink,
   },
   mealInput: {
     ...fontFace('bold'),
     flex: 1,
     minWidth: 0,
-    fontSize: fontSize.t14,
+    fontSize: 15.5,
     color: colors.ink,
-    height: 34,
+    height: 40,
     paddingVertical: 0,
     borderBottomWidth: 1.5,
     borderBottomColor: colors.accent,
@@ -400,21 +400,21 @@ const styles = StyleSheet.create({
   spineActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   dirtyActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 12,
+    marginTop: 14,
   },
   cancelPill: {
-    minHeight: 46,
-    paddingHorizontal: 16,
+    minHeight: 50,
+    paddingHorizontal: 18,
   },
   quietLink: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.muted,
   },
   pressed: {

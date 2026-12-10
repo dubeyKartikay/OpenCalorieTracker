@@ -24,13 +24,13 @@ export interface CalorieTickRulerProps {
 }
 
 const TICK_COUNT = 29;
-const RULER_HEIGHT = 70;
-const PAD_X = 12;
-const LABEL_Y = 12;
-const TICKS_TOP = 20;
-const TICKS_BOTTOM = 38;
-const TRACK_Y = 52;
-const THUMB_R = 10;
+const RULER_HEIGHT = 82;
+const PAD_X = 14;
+const LABEL_Y = 14;
+const TICKS_TOP = 24;
+const TICKS_BOTTOM = 44;
+const TRACK_Y = 60;
+const THUMB_R = 12;
 
 const BAND_COLORS = {
   warning: 'rgba(224,175,104,0.62)',
@@ -197,7 +197,7 @@ export function CalorieTickRuler({
             x={floorLabelX}
             y={LABEL_Y}
             fill={colors.warning}
-            fontSize={9.5}
+            fontSize={11}
             fontWeight="800"
             fontFamily={fontFamily.extrabold}
             textAnchor="middle"
@@ -221,7 +221,7 @@ export function CalorieTickRuler({
                 x={tdeeLabelX}
                 y={LABEL_Y}
                 fill={colors.muted}
-                fontSize={9.5}
+                fontSize={11}
                 fontWeight="800"
                 fontFamily={fontFamily.extrabold}
                 textAnchor="middle"

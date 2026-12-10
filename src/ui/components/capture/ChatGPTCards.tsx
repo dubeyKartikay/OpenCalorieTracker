@@ -66,22 +66,22 @@ function OpenAIBridgeCircuit({
       accessibilityLabel={`OpenAI bridge ${statusText.toLowerCase()}`}
       style={styles.circuitWrap}
     >
-      <Svg viewBox="0 0 320 64" width="100%" height={64} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
+      <Svg viewBox="0 0 320 74" width="100%" height={74} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
         {/* Left DOOP node */}
         <Circle
-          cx={30}
-          cy={34}
-          r={21}
+          cx={32}
+          cy={40}
+          r={24}
           fill={colors.well}
           stroke={connected ? colors.accent : colors.border}
-          strokeWidth={1.5}
+          strokeWidth={1.6}
         />
         <SvgText
-          x={30}
-          y={37}
+          x={32}
+          y={44}
           textAnchor="middle"
           fill={colors.ink}
-          fontSize={9.5}
+          fontSize={10.5}
           fontWeight="800"
           fontFamily={fontFamily.extrabold}
         >
@@ -90,22 +90,22 @@ function OpenAIBridgeCircuit({
 
         {/* Bridge line */}
         <Line
-          x1={53}
-          y1={34}
-          x2={267}
-          y2={34}
+          x1={58}
+          y1={40}
+          x2={262}
+          y2={40}
           stroke={lineColor}
-          strokeWidth={2}
+          strokeWidth={2.2}
           {...(connected ? {} : { strokeDasharray: '5 5' })}
         />
 
         {/* Status label above center */}
         <SvgText
           x={160}
-          y={19}
+          y={22}
           textAnchor="middle"
           fill={statusColor}
-          fontSize={9}
+          fontSize={10.5}
           fontWeight="700"
           fontFamily={fontFamily.bold}
         >
@@ -115,36 +115,36 @@ function OpenAIBridgeCircuit({
         {/* Center indicator: pulse dot when live/connecting, red break X when disconnected */}
         {connected ? (
           <>
-            <Circle cx={160} cy={34} r={8.5} fill="rgba(158,206,106,0.2)" />
-            <Circle cx={160} cy={34} r={4.5} fill={colors.success} />
+            <Circle cx={160} cy={40} r={9.5} fill="rgba(158,206,106,0.2)" />
+            <Circle cx={160} cy={40} r={5} fill={colors.success} />
           </>
         ) : connectingOAuth ? (
           <>
-            <Circle cx={160} cy={34} r={8.5} fill="rgba(122,162,247,0.22)" />
-            <Circle cx={160} cy={34} r={4.5} fill={colors.accent} />
+            <Circle cx={160} cy={40} r={9.5} fill="rgba(122,162,247,0.22)" />
+            <Circle cx={160} cy={40} r={5} fill={colors.accent} />
           </>
         ) : (
           <>
-            <Line x1={154} y1={28} x2={166} y2={40} stroke={colors.danger} strokeWidth={2} strokeLinecap="round" />
-            <Line x1={166} y1={28} x2={154} y2={40} stroke={colors.danger} strokeWidth={2} strokeLinecap="round" />
+            <Line x1={153} y1={33} x2={167} y2={47} stroke={colors.danger} strokeWidth={2.2} strokeLinecap="round" />
+            <Line x1={167} y1={33} x2={153} y2={47} stroke={colors.danger} strokeWidth={2.2} strokeLinecap="round" />
           </>
         )}
 
         {/* Right OPENAI node */}
         <Circle
-          cx={290}
-          cy={34}
-          r={21}
+          cx={288}
+          cy={40}
+          r={24}
           fill={connected ? 'rgba(122,162,247,0.16)' : colors.well}
           stroke={connected ? colors.success : colors.border}
-          strokeWidth={1.5}
+          strokeWidth={1.6}
         />
         <SvgText
-          x={290}
-          y={37}
+          x={288}
+          y={44}
           textAnchor="middle"
           fill={connected ? colors.ink : colors.muted}
-          fontSize={9}
+          fontSize={10}
           fontWeight="800"
           fontFamily={fontFamily.extrabold}
         >
@@ -483,18 +483,18 @@ const styles = StyleSheet.create({
   },
   dimLabel: {
     ...fontFace('extrabold'),
-    fontSize: fontSize.t10,
-    letterSpacing: 0.9,
+    fontSize: 11.5,
+    letterSpacing: 0.85,
     textTransform: 'uppercase',
     color: colors.muted,
-    opacity: 0.65,
+    opacity: 0.78,
   },
   maskedKey: {
     ...fontFace('medium'),
     ...tabularNums,
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.muted,
-    opacity: 0.8,
+    opacity: 0.82,
   },
   circuitWrap: {
     width: '100%',
@@ -523,8 +523,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   modelRow: {
-    minHeight: 46,
-    paddingVertical: 10,
+    minHeight: 52,
+    paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: colors.hairline,
     flexDirection: 'row',
@@ -537,7 +537,7 @@ const styles = StyleSheet.create({
   },
   modelLabel: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t14,
+    fontSize: 15,
     color: colors.ink,
     flex: 1,
     minWidth: 0,
@@ -569,28 +569,28 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   barePill: {
-    minHeight: 34,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    minHeight: 42,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.hairline,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 6,
   },
   dangerPill: {
     borderColor: 'rgba(247,118,142,0.45)',
   },
   pillLabel: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t12,
+    fontSize: 13.5,
     color: colors.muted,
   },
   dangerLabel: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t12,
+    fontSize: 13.5,
     color: colors.danger,
   },
   confirmRow: {
@@ -644,28 +644,28 @@ const styles = StyleSheet.create({
   },
   trustTitle: {
     ...fontFace('bold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.ink,
   },
   trustDetail: {
     ...fontFace('medium'),
-    fontSize: fontSize.t12,
+    fontSize: 13,
     color: colors.muted,
-    opacity: 0.78,
-    lineHeight: 17,
+    opacity: 0.8,
+    lineHeight: 19,
   },
   consent: {
-    minHeight: 46,
+    minHeight: 50,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 10,
+    gap: 12,
+    marginTop: 12,
   },
   checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
     borderColor: colors.border,
     backgroundColor: 'transparent',
     alignItems: 'center',
@@ -677,17 +677,17 @@ const styles = StyleSheet.create({
   },
   consentLabel: {
     ...fontFace('semibold'),
-    fontSize: fontSize.t13,
+    fontSize: 14.5,
     color: colors.ink,
     flex: 1,
   },
   primary: {
-    height: 46,
+    height: 50,
     borderRadius: radius.r12,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 8,
+    marginTop: 10,
   },
   primaryDisabled: {
     backgroundColor: 'transparent',
@@ -696,7 +696,7 @@ const styles = StyleSheet.create({
   },
   primaryLabel: {
     ...fontFace('extrabold'),
-    fontSize: fontSize.t13,
+    fontSize: 15,
     color: colors.onAccent,
   },
   primaryLabelDisabled: {
@@ -704,15 +704,15 @@ const styles = StyleSheet.create({
     opacity: 0.65,
   },
   apiKeyToggle: {
-    minHeight: 40,
-    marginTop: 8,
+    minHeight: 46,
+    marginTop: 10,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.hairline,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   keyBlock: {
     marginTop: 12,
@@ -763,19 +763,19 @@ const styles = StyleSheet.create({
   },
   microText: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.muted,
-    opacity: 0.76,
-    lineHeight: 16,
+    opacity: 0.8,
+    lineHeight: 18,
     flexShrink: 1,
   },
   footer: {
     ...fontFace('medium'),
-    fontSize: fontSize.t11,
+    fontSize: 12.5,
     color: colors.muted,
-    opacity: 0.68,
-    lineHeight: 16,
-    marginTop: 16,
+    opacity: 0.74,
+    lineHeight: 18,
+    marginTop: 18,
     textAlign: 'center',
   },
   pressed: {
