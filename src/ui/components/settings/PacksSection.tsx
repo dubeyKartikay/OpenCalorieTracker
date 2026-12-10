@@ -142,11 +142,11 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   return (
     <View>
-      {/* Search Priority Ladder */}
+      {/* Installed Priority Ladder */}
       <View style={styles.headerRow}>
-        <DimLabel>SEARCH PRIORITY LADDER</DimLabel>
+        <DimLabel>INSTALLED</DimLabel>
         <Text style={styles.microTabular}>
-          {`${formatCompactCount(ladderStats.totalFoods)} foods · ${ladderStats.activeCount} active`}
+          {`${formatCompactCount(ladderStats.totalFoods)} · ${ladderStats.activeCount} active`}
         </Text>
       </View>
 
@@ -155,9 +155,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
       ))}
 
       {packs?.length === 0 ? (
-        <Text style={styles.emptyNote}>
-          No food packs installed yet. Browse downloadable packs below or import a local file.
-        </Text>
+        <Text style={styles.emptyNote}>None installed</Text>
       ) : null}
 
       <View style={styles.ladderList}>
@@ -270,19 +268,13 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                       />
                     </>
                   ) : (
-                    <Pressable
-                      accessibilityRole="button"
+                    <NudgeButton
+                      icon="trash"
+                      color={colors.muted}
                       accessibilityLabel={`Remove ${pack.meta.name}`}
                       disabled={busy}
-                      hitSlop={6}
-                      onPress={() => {
-                        hapticSelection();
-                        setConfirmRemoveId(pack.pack_id);
-                      }}
-                      style={({ pressed }) => [pressed && styles.pressed]}
-                    >
-                      <Text style={styles.removeLink}>Remove</Text>
-                    </Pressable>
+                      onPress={() => setConfirmRemoveId(pack.pack_id)}
+                    />
                   )}
                 </View>
               </View>
@@ -320,10 +312,10 @@ export function PacksSection({ preferences }: PacksSectionProps) {
         <BarePill
           label={
             catalogLoading
-              ? 'Checking catalog…'
+              ? 'Loading…'
               : catalog
                 ? 'Refresh'
-                : 'Browse downloadable packs'
+                : 'Browse packs'
           }
           icon="download"
           filled={!catalog}
@@ -332,25 +324,16 @@ export function PacksSection({ preferences }: PacksSectionProps) {
           onPress={() => void loadCatalog()}
         />
         <BarePill
-          label={sourceOpen ? 'Hide source' : 'Manifest source'}
+          label={sourceOpen ? 'Hide' : 'Source'}
           selected={sourceOpen}
           disabled={busy}
           onPress={() => setSourceOpen(open => !open)}
         />
       </View>
 
-      {!catalog && !catalogLoading && !sourceOpen ? (
-        <Text style={styles.microText}>
-          Verified by SHA-256 before mounting · offline once installed.
-        </Text>
-      ) : null}
-
       {/* Custom Manifest Source Drawer */}
       {sourceOpen ? (
         <View style={styles.sourceDrawer}>
-          <Text style={styles.microText}>
-            HTTPS URL serving packs-catalog.v1.json (GitHub Releases, R2, S3, or self-hosted).
-          </Text>
           <TextInput
             accessibilityLabel="Catalog manifest URL"
             value={sourceDraft ?? activeCatalogUrl}
@@ -561,7 +544,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
           }
           style={({ pressed }) => [styles.localImportBtn, busy && styles.disabled, pressed && styles.pressed]}
         >
-          <Text style={styles.localImportAccent}>+ Import .octpack.sqlite</Text>
+          <Text style={styles.localImportAccent}>+ Import file</Text>
         </Pressable>
 
         <Pressable
@@ -575,7 +558,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
           }
           style={({ pressed }) => [styles.localImportBtn, busy && styles.disabled, pressed && styles.pressed]}
         >
-          <Text style={styles.localImportQuiet}>Sample custom pack</Text>
+          <Text style={styles.localImportQuiet}>Sample pack</Text>
         </Pressable>
       </View>
     </View>
@@ -691,14 +674,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  removeLink: {
-    ...fontFace('semibold'),
-    fontSize: 13,
-    color: colors.muted,
-    opacity: 0.8,
-    paddingVertical: 6,
-    paddingHorizontal: 4,
   },
   attribution: {
     ...fontFace('medium'),

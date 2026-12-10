@@ -1,6 +1,6 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
-import { BackHandler, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { usePreferences, useTodayDiary } from '../src/app/AppRuntimeContext';
 import { BackHeader, ErrorMessage, goBackOrReplace, useKeyboardHeight } from '../src/ui/components/primitives';
@@ -10,12 +10,11 @@ import {
   DataSection,
   PacksSection,
   resolveSettingsSection,
-  SETTINGS_DOCK_ITEMS,
   TargetsSection,
   UnitsSection,
   type SettingsSection,
 } from '../src/ui/components/settings';
-import { colors, fontFace, SCREEN_GUTTER, spacing, useLayoutClass } from '../src/ui/tokens';
+import { colors, SCREEN_GUTTER, spacing, useLayoutClass } from '../src/ui/tokens';
 
 export default function Settings() {
   const params = useLocalSearchParams<{ section?: string }>();
@@ -52,8 +51,6 @@ export default function Settings() {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
 
-  const activeDockItem =
-    SETTINGS_DOCK_ITEMS.find(item => item.id === section) ?? SETTINGS_DOCK_ITEMS[0]!;
   const maxWidth = isExpanded ? 760 : 540;
 
   return (
@@ -64,7 +61,6 @@ export default function Settings() {
           <BackHeader
             title="Settings"
             onBack={() => goBackOrReplace('/(tabs)')}
-            right={<Text style={styles.headerTag}>{activeDockItem.headerTag}</Text>}
           />
         </View>
       </View>
@@ -127,14 +123,6 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
     paddingHorizontal: SCREEN_GUTTER,
-  },
-  headerTag: {
-    ...fontFace('extrabold'),
-    fontSize: 11.5,
-    letterSpacing: 0.85,
-    color: colors.muted,
-    opacity: 0.72,
-    textAlign: 'right',
   },
   scroll: {
     flex: 1,

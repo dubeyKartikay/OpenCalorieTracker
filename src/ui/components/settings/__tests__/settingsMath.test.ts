@@ -106,7 +106,7 @@ describe('calorie tick-ruler math', () => {
 
   it('formats live delta & weekly pace readout across modes and units', () => {
     expect(formatDeltaPace(2000, 2500, 'observe', 'kcal', 'kg')).toEqual({
-      text: 'No daily limit',
+      text: '',
       tone: 'muted',
     });
 
@@ -126,11 +126,11 @@ describe('calorie tick-ruler math', () => {
     expect(kjWarning.text).toContain('kJ/d');
 
     expect(formatDeltaPace(1400, null, 'lose', 'kcal', 'kg')).toEqual({
-      text: 'Below 1.5k floor',
+      text: 'Below 1.5k',
       tone: 'warning',
     });
     expect(formatDeltaPace(2100, null, 'maintain', 'kcal', 'kg')).toEqual({
-      text: 'Set TDEE pin below',
+      text: '',
       tone: 'muted',
     });
   });

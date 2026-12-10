@@ -325,25 +325,22 @@ export function DataSection({ preferences }: DataSectionProps) {
 
   return (
     <View>
-      {/* Top 2-pill mode switch: Wires | Backup & Reset */}
+      {/* Top 2-pill mode switch: Wires | Vault */}
       <View style={styles.topRow}>
-        <DimLabel>{subTab === 'wires' ? 'AIR-GAP SCHEMATIC' : 'LOCAL VAULT'}</DimLabel>
-        <View style={styles.pillSwitch}>
-          <BarePill
-            label="Wires"
-            compact
-            selected={subTab === 'wires'}
-            accessibilityRole="tab"
-            onPress={() => setSubTab('wires')}
-          />
-          <BarePill
-            label="Backup & Reset"
-            compact
-            selected={subTab === 'backup'}
-            accessibilityRole="tab"
-            onPress={() => setSubTab('backup')}
-          />
-        </View>
+        <BarePill
+          label="Wires"
+          flex
+          selected={subTab === 'wires'}
+          accessibilityRole="tab"
+          onPress={() => setSubTab('wires')}
+        />
+        <BarePill
+          label="Vault"
+          flex
+          selected={subTab === 'backup'}
+          accessibilityRole="tab"
+          onPress={() => setSubTab('backup')}
+        />
       </View>
 
       {subTab === 'wires' ? (
@@ -357,10 +354,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           />
 
           <FlatRow>
-            <View style={styles.rowCopy}>
-              <Text style={styles.rowTitle}>↑ Write nutrition</Text>
-              <Text style={styles.microText}>Energy · Protein · Carbs · Fat</Text>
-            </View>
+            <Text style={styles.rowTitle}>↑ Write macros</Text>
             <HardwareSwitch
               value={healthWrite}
               disabled={!preferences || action.busy || !available}
@@ -374,10 +368,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           </FlatRow>
 
           <FlatRow>
-            <View style={styles.rowCopy}>
-              <Text style={styles.rowTitle}>↓ Read weight</Text>
-              <Text style={styles.microText}>Import {HEALTH_LABEL} weigh-ins</Text>
-            </View>
+            <Text style={styles.rowTitle}>↓ Read weight</Text>
             <HardwareSwitch
               value={healthRead}
               disabled={!preferences || action.busy || !available}
@@ -391,10 +382,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           </FlatRow>
 
           <FlatRow last>
-            <View style={styles.rowCopy}>
-              <Text style={styles.rowTitle}>Open Food Facts</Text>
-              <Text style={styles.microText}>Unknown barcode digits only</Text>
-            </View>
+            <Text style={styles.rowTitle}>Open Food Facts</Text>
             <HardwareSwitch
               value={barcodeOff}
               disabled={!preferences || action.busy}
@@ -405,34 +393,29 @@ export function DataSection({ preferences }: DataSectionProps) {
             />
           </FlatRow>
 
-          <Hairline marginVertical={12} />
-
-          {/* Health Permissions / Sync Actions or Capability Note */}
+          {/* Health Permissions / Sync Actions when native adapter is available */}
           {available ? (
-            <View style={styles.healthActions}>
-              <BarePill
-                label={healthConnected ? 'Permissions' : `Connect ${HEALTH_LABEL}`}
-                selected={!healthConnected}
-                disabled={action.busy}
-                onPress={handleConnectHealth}
-              />
-              {healthConnected ? (
+            <>
+              <Hairline marginVertical={12} />
+              <View style={styles.healthActions}>
                 <BarePill
-                  label="Sync now"
-                  disabled={
-                    action.busy || !healthRead || !health.value?.permissions.weightRead
-                  }
-                  onPress={handleSyncWeight}
+                  label={healthConnected ? 'Permissions' : `Connect ${HEALTH_LABEL}`}
+                  selected={!healthConnected}
+                  disabled={action.busy}
+                  onPress={handleConnectHealth}
                 />
-              ) : null}
-            </View>
-          ) : (
-            <Text style={styles.microText}>
-              {health.loading
-                ? 'Checking health support…'
-                : (health.value?.capability.description ?? `${HEALTH_LABEL} unavailable on this device.`)}
-            </Text>
-          )}
+                {healthConnected ? (
+                  <BarePill
+                    label="Sync now"
+                    disabled={
+                      action.busy || !healthRead || !health.value?.permissions.weightRead
+                    }
+                    onPress={handleSyncWeight}
+                  />
+                ) : null}
+              </View>
+            </>
+          ) : null}
 
           {healthMessage ? (
             <Text accessibilityLiveRegion="polite" style={[styles.microText, styles.statusNote]}>
@@ -443,10 +426,10 @@ export function DataSection({ preferences }: DataSectionProps) {
         </View>
       ) : (
         <View>
-          {/* Export Snapshot Strip */}
-          <DimLabel style={styles.subLabel}>EXPORT SNAPSHOT · KEYS EXCLUDED</DimLabel>
+          {/* Export Strip */}
+          <DimLabel style={styles.subLabel}>EXPORT</DimLabel>
           <View style={styles.exportRow}>
-            <BarePill label="Full JSON" flex disabled={action.busy} onPress={handleExportJson} />
+            <BarePill label="JSON" flex disabled={action.busy} onPress={handleExportJson} />
             <BarePill
               label="Diary CSV"
               flex
@@ -503,11 +486,12 @@ export function DataSection({ preferences }: DataSectionProps) {
 
           <Hairline marginVertical={16} />
 
-          {/* Import JSON Backup */}
-          <DimLabel style={styles.subLabel}>IMPORT JSON BACKUP</DimLabel>
+          {/* Import JSON */}
+          <DimLabel style={styles.subLabel}>IMPORT</DimLabel>
           <View style={styles.importActions}>
             <BarePill
-              label="Open JSON file"
+              label="File"
+              flex
               disabled={action.busy}
               onPress={() =>
                 void action.run(async () => {
@@ -523,14 +507,15 @@ export function DataSection({ preferences }: DataSectionProps) {
               }
             />
             <BarePill
-              label={pasteOpen ? 'Hide JSON' : 'Paste JSON'}
+              label={pasteOpen ? 'Hide' : 'Paste'}
+              flex
               selected={pasteOpen}
               disabled={action.busy}
               onPress={() => setPasteOpen(open => !open)}
             />
             {json.trim() ? (
               <BarePill
-                label="Validate & preview"
+                label="Preview"
                 selected
                 disabled={action.busy}
                 onPress={() =>
@@ -675,10 +660,7 @@ export function DataSection({ preferences }: DataSectionProps) {
 
           {/* Quiet Red Delete Local Data Row with Inline Confirmation */}
           <FlatRow last>
-            <View style={styles.rowCopy}>
-              <Text style={[styles.rowTitle, { color: colors.danger }]}>Delete local data</Text>
-              <Text style={styles.microText}>Diary, library, goals, photos &amp; settings</Text>
-            </View>
+            <Text style={[styles.rowTitle, { color: colors.danger }]}>Delete local data</Text>
             <BarePill
               label={deleteArmed ? 'Cancel' : 'Wipe'}
               danger={!deleteArmed}
@@ -691,9 +673,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           {deleteArmed ? (
             <View style={styles.deleteConfirm}>
               <Text style={styles.microText}>
-                Removes this device’s diary, library, meals, batches, goals, photos, cached
-                barcodes, sandbox exports, and settings. External files and {HEALTH_LABEL} records
-                are untouched. Cannot be undone.
+                Clears diary, library, goals, photos &amp; settings on this device. Cannot be undone.
               </Text>
               <View style={styles.deleteBtns}>
                 <BarePill
@@ -728,23 +708,12 @@ const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 10,
-  },
-  pillSwitch: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    marginBottom: 14,
   },
   schematicWrap: {
     width: '100%',
     marginBottom: 6,
-  },
-  rowCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
   },
   rowTitle: {
     ...fontFace('bold'),

@@ -154,7 +154,7 @@ export function formatDeltaPace(
   weightUnit: 'kg' | 'lb',
 ): DeltaPaceSummary {
   if (mode === 'observe') {
-    return { text: 'No daily limit', tone: 'muted' };
+    return { text: '', tone: 'muted' };
   }
   if (targetKcal != null && Number.isFinite(targetKcal) && tdeeKcal != null && Number.isFinite(tdeeKcal)) {
     const deltaKcal = targetKcal - tdeeKcal;
@@ -174,12 +174,9 @@ export function formatDeltaPace(
     };
   }
   if (targetKcal != null && Number.isFinite(targetKcal) && targetKcal < RULER_FLOOR_KCAL) {
-    return { text: 'Below 1.5k floor', tone: 'warning' };
+    return { text: 'Below 1.5k', tone: 'warning' };
   }
-  if (tdeeKcal != null && Number.isFinite(tdeeKcal)) {
-    return { text: 'Tap Use or slide ruler', tone: 'muted' };
-  }
-  return { text: 'Set TDEE pin below', tone: 'muted' };
+  return { text: '', tone: 'muted' };
 }
 
 export interface MacroBreakdown {

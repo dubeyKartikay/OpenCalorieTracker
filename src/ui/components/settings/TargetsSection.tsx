@@ -275,10 +275,10 @@ export function TargetsSection({
     pct: string;
     dotColor: string;
   }[] = [
-    { key: 'protein_g', label: 'Protein', pct: macros.totalKcal ? `${macros.proteinPct}%` : '—', dotColor: macroColors.protein },
-    { key: 'carbs_g', label: 'Carbs', pct: macros.totalKcal ? `${macros.carbsPct}%` : '—', dotColor: macroColors.carbs },
-    { key: 'fat_g', label: 'Fat', pct: macros.totalKcal ? `${macros.fatPct}%` : '—', dotColor: macroColors.fat },
-    { key: 'fiber_g', label: 'Fiber', pct: 'daily', dotColor: colors.muted },
+    { key: 'protein_g', label: 'Protein', pct: macros.totalKcal ? `${macros.proteinPct}%` : '', dotColor: macroColors.protein },
+    { key: 'carbs_g', label: 'Carbs', pct: macros.totalKcal ? `${macros.carbsPct}%` : '', dotColor: macroColors.carbs },
+    { key: 'fat_g', label: 'Fat', pct: macros.totalKcal ? `${macros.fatPct}%` : '', dotColor: macroColors.fat },
+    { key: 'fiber_g', label: 'Fiber', pct: '', dotColor: colors.muted },
   ];
 
   const displayedTarget =
@@ -317,7 +317,6 @@ export function TargetsSection({
       {/* Weekly Pace Pills when Lose or Gain */}
       {(mode === 'lose' || mode === 'gain') ? (
         <View style={styles.paceRow}>
-          <Text style={styles.microText}>Pace</Text>
           {WEEKLY_RATES.map(rate => (
             <BarePill
               key={rate}
@@ -363,12 +362,14 @@ export function TargetsSection({
             <Text style={styles.heroUnit}>{preferences.energyUnit}</Text>
           ) : null}
         </Pressable>
-        <Text
-          numberOfLines={1}
-          style={[styles.paceLabel, { color: paceColor }]}
-        >
-          {pace.text}
-        </Text>
+        {pace.text ? (
+          <Text
+            numberOfLines={1}
+            style={[styles.paceLabel, { color: paceColor }]}
+          >
+            {pace.text}
+          </Text>
+        ) : null}
       </View>
 
       {/* Interactive Calorie Tick-Ruler */}
@@ -412,14 +413,13 @@ export function TargetsSection({
       <Hairline marginVertical={14} />
 
       {/* Macro Split */}
-      <View style={styles.sectionHeader}>
-        <DimLabel>MACRO SPLIT</DimLabel>
-        <Text style={styles.microTabular}>
-          {macros.totalKcal != null
-            ? `${macros.proteinPct}P · ${macros.carbsPct}C · ${macros.fatPct}F = ${energy(macros.totalKcal, preferences.energyUnit)}`
-            : `= — ${preferences.energyUnit}`}
-        </Text>
-      </View>
+      {macros.totalKcal != null ? (
+        <View style={styles.macroTotalRow}>
+          <Text style={styles.microTabular}>
+            = {energy(macros.totalKcal, preferences.energyUnit)}
+          </Text>
+        </View>
+      ) : null}
 
       <MacroProportionBar
         proteinG={proteinNum ?? 0}
@@ -438,7 +438,7 @@ export function TargetsSection({
             <View style={styles.macroLeft}>
               <View style={[styles.dot, { backgroundColor: row.dotColor }]} />
               <Text style={styles.rowTitle}>{row.label}</Text>
-              <Text style={styles.microTabular}>{row.pct}</Text>
+              {row.pct ? <Text style={styles.microTabular}>{row.pct}</Text> : null}
             </View>
             <View style={styles.macroControls}>
               <NudgeButton
@@ -476,9 +476,9 @@ export function TargetsSection({
 
       <Hairline marginVertical={14} />
 
-      {/* TDEE Pin · Mifflin–St Jeor */}
+      {/* TDEE · Mifflin–St Jeor */}
       <View style={styles.sectionHeader}>
-        <DimLabel>TDEE PIN · MIFFLIN–ST JEOR</DimLabel>
+        <DimLabel>TDEE</DimLabel>
         {estimate.value?.targetKcal != null ? (
           <BarePill
             label={`Use ${number(energyValue(estimate.value.targetKcal, preferences.energyUnit))}`}
@@ -512,7 +512,7 @@ export function TargetsSection({
           style={styles.adultRow}
         >
           <View style={styles.adultCheck} />
-          <Text style={styles.microText}>I am 18 or older · unlock TDEE pin</Text>
+          <Text style={styles.microText}>18+</Text>
         </Pressable>
       ) : null}
 
@@ -612,8 +612,8 @@ export function TargetsSection({
       {estimate.value ? (
         <View style={styles.tdeeReadout}>
           <Text style={styles.microTabular}>
-            BMR {energy(estimate.value.bmrKcal, preferences.energyUnit)} × {bio.activity} ={' '}
-            {energy(estimate.value.maintenanceKcal, preferences.energyUnit)} TDEE
+            BMR {number(energyValue(estimate.value.bmrKcal, preferences.energyUnit))} × {bio.activity} ={' '}
+            {number(energyValue(estimate.value.maintenanceKcal, preferences.energyUnit))}
           </Text>
           {estimate.value.notices.map(notice => (
             <Text key={notice} style={[styles.microText, { color: colors.warning, opacity: 1 }]}>
@@ -621,19 +621,13 @@ export function TargetsSection({
             </Text>
           ))}
         </View>
-      ) : (
-        <Text style={styles.tdeeHint}>
-          Enter sex, age, height &amp; weight to pin TDEE on the ruler above · 1,500 kcal floor
-        </Text>
-      )}
+      ) : null}
       <ErrorMessage message={estimate.error} />
 
       {/* Dirty State Save Footer */}
       {dirty ? (
         <View style={styles.saveBlock}>
-          <Text style={styles.microText}>
-            Effective from {localDate()}. Earlier days retain their targets.
-          </Text>
+          <Text style={styles.microText}>From {localDate()}</Text>
           <ConsolePrimaryButton
             label="Save targets"
             disabled={action.busy}
@@ -704,6 +698,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
     marginBottom: 8,
+  },
+  macroTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginBottom: 6,
   },
   macroBar: {
     marginBottom: 8,
@@ -785,14 +784,6 @@ const styles = StyleSheet.create({
   tdeeReadout: {
     marginTop: 10,
     gap: 4,
-  },
-  tdeeHint: {
-    ...fontFace('medium'),
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: colors.muted,
-    opacity: 0.78,
-    marginTop: 10,
   },
   microText: {
     ...fontFace('medium'),

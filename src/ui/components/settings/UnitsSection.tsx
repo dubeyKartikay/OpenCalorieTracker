@@ -96,7 +96,6 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
   return (
     <View>
       {/* Oversized Typographic Unit Flip-Switches */}
-      <DimLabel style={styles.sectionGap}>UNITS</DimLabel>
       <View style={styles.unitsGrid}>
         <Pressable
           accessibilityRole="button"
@@ -114,7 +113,6 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
               LB
             </Text>
           </View>
-          <Text style={styles.microText}>Tap to flip weight</Text>
         </Pressable>
 
         <Pressable
@@ -133,14 +131,13 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
               KJ
             </Text>
           </View>
-          <Text style={styles.microText}>Tap to flip energy</Text>
         </Pressable>
       </View>
 
       <Hairline marginVertical={16} />
 
       {/* Lead Metric */}
-      <DimLabel style={styles.sectionGap}>LEAD METRIC</DimLabel>
+      <DimLabel style={styles.sectionGap}>LEAD</DimLabel>
       <View style={styles.leadRow} accessibilityRole="radiogroup" accessibilityLabel="Dashboard lead metric">
         {LEAD_METRICS.map(item => (
           <BarePill
@@ -160,11 +157,11 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
 
       {/* Daypart Meal Spine */}
       <View style={styles.spineHeader}>
-        <DimLabel>{`DAYPART MEAL SPINE (${meals.length})`}</DimLabel>
-        <BarePill
-          label="Add slot"
+        <DimLabel>MEALS</DimLabel>
+        <NudgeButton
           icon="plus"
-          compact
+          color={colors.accent}
+          accessibilityLabel="Add meal slot"
           disabled={action.busy}
           onPress={handleAddSlot}
         />
@@ -322,12 +319,6 @@ const styles = StyleSheet.create({
     ...fontFace('medium'),
     fontSize: 26,
     color: colors.border,
-  },
-  microText: {
-    ...fontFace('medium'),
-    fontSize: 12.5,
-    color: colors.muted,
-    opacity: 0.78,
   },
   leadRow: {
     flexDirection: 'row',

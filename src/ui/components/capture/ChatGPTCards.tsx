@@ -32,12 +32,10 @@ export interface ChatGPTConnectionCardProps {
   busy?: boolean | undefined;
 }
 
-const FOOTER = 'Disconnecting deletes nothing · manual logging always works';
-
-const TRUST_ITEMS: readonly { icon: DoopIconName; title: string; detail: string }[] = [
-  { icon: 'lock', title: 'Direct to OpenAI', detail: 'Tokens stay in encrypted device storage' },
-  { icon: 'sparkle', title: 'Uses your ChatGPT plan', detail: 'Plus, Pro, or Business · set limits on OpenAI' },
-  { icon: 'info', title: 'Meal analysis data', detail: 'Meal input & matching foods only · diary stays local' },
+const TRUST_ITEMS: readonly { icon: DoopIconName; label: string }[] = [
+  { icon: 'lock', label: 'Encrypted on device' },
+  { icon: 'sparkle', label: 'Uses your ChatGPT plan' },
+  { icon: 'info', label: 'Meal input only · diary local' },
 ];
 
 /** Live OpenAI Bridge SVG circuit: DOOP ——— OPENAI. */
@@ -165,13 +163,12 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
 
   return (
     <View style={styles.content}>
-      {/* Live Bridge Header + Circuit */}
-      <View style={styles.bridgeHeader}>
-        <Text style={styles.dimLabel}>OPENAI BRIDGE</Text>
-        {connected && props.maskedKey ? (
+      {/* Live Bridge Circuit */}
+      {connected && props.maskedKey ? (
+        <View style={styles.bridgeHeader}>
           <Text style={styles.maskedKey}>{props.maskedKey}</Text>
-        ) : null}
-      </View>
+        </View>
+      ) : null}
 
       <OpenAIBridgeCircuit mode={props.mode} connectingOAuth={props.connectingOAuth} />
 
@@ -346,20 +343,17 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
         </>
       ) : (
         <>
-          {/* Cardless 3 Hairline Trust Rows */}
+          {/* Cardless 3 Single-Line Trust Rows */}
           <View style={styles.trustList}>
             {TRUST_ITEMS.map((item, index) => (
               <View
-                key={item.title}
+                key={item.label}
                 style={[styles.trustRow, index === TRUST_ITEMS.length - 1 && styles.trustRowLast]}
               >
                 <View style={styles.trustIcon}>
-                  <DoopIcon name={item.icon} size={15} color={colors.accent} />
+                  <DoopIcon name={item.icon} size={16} color={colors.accent} />
                 </View>
-                <View style={styles.trustCopy}>
-                  <Text style={styles.trustTitle}>{item.title}</Text>
-                  <Text style={styles.trustDetail}>{item.detail}</Text>
-                </View>
+                <Text style={styles.trustTitle}>{item.label}</Text>
               </View>
             ))}
           </View>
@@ -367,7 +361,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
           {/* Consent Toggle */}
           <Pressable
             accessibilityRole="checkbox"
-            accessibilityLabel="Use my ChatGPT plan for meal logging"
+            accessibilityLabel="Allow OpenAI meal analysis"
             accessibilityState={{ checked: props.consentChecked, disabled: props.busy }}
             disabled={props.busy}
             onPress={() => {
@@ -377,9 +371,9 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
             style={styles.consent}
           >
             <View style={[styles.checkbox, props.consentChecked && styles.checkboxOn]}>
-              {props.consentChecked ? <DoopIcon name="check" size={13} color={colors.onAccent} /> : null}
+              {props.consentChecked ? <DoopIcon name="check" size={14} color={colors.onAccent} /> : null}
             </View>
-            <Text style={styles.consentLabel}>Use my ChatGPT plan for meal logging</Text>
+            <Text style={styles.consentLabel}>Allow meal analysis</Text>
           </Pressable>
 
           {/* Primary OAuth Button */}
@@ -415,8 +409,8 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
             }}
             style={({ pressed }) => [styles.apiKeyToggle, pressed && styles.pressed]}
           >
-            <DoopIcon name="key" size={13} color={colors.muted} />
-            <Text style={styles.pillLabel}>Use an API key instead</Text>
+            <DoopIcon name="key" size={15} color={colors.muted} />
+            <Text style={styles.pillLabel}>API key</Text>
           </Pressable>
         </>
       )}
@@ -453,7 +447,6 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
               <Text style={[styles.pillLabel, key.trim() ? { color: colors.onAccent } : null]}>Save</Text>
             </Pressable>
           </View>
-          <Text style={styles.microText}>Billed to the key’s owner · stays on this device</Text>
         </View>
       ) : null}
 
@@ -464,8 +457,6 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
           </Text>
         </View>
       ) : null}
-
-      <Text style={styles.footer}>{FOOTER}</Text>
     </View>
   );
 }
@@ -638,21 +629,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  trustCopy: {
-    flex: 1,
-    gap: 1,
-  },
   trustTitle: {
-    ...fontFace('bold'),
-    fontSize: 15,
+    ...fontFace('semibold'),
+    fontSize: 14.5,
     color: colors.ink,
-  },
-  trustDetail: {
-    ...fontFace('medium'),
-    fontSize: 13,
-    color: colors.muted,
-    opacity: 0.8,
-    lineHeight: 19,
+    flex: 1,
   },
   consent: {
     minHeight: 50,
@@ -768,15 +749,6 @@ const styles = StyleSheet.create({
     opacity: 0.8,
     lineHeight: 18,
     flexShrink: 1,
-  },
-  footer: {
-    ...fontFace('medium'),
-    fontSize: 12.5,
-    color: colors.muted,
-    opacity: 0.74,
-    lineHeight: 18,
-    marginTop: 18,
-    textAlign: 'center',
   },
   pressed: {
     opacity: 0.7,
