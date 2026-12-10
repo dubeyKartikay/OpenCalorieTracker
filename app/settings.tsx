@@ -45,7 +45,7 @@ function FoodDatabases({ preferences }: { preferences: AppPreferences | undefine
   const [catalogState, setCatalogState] = useState<{ url: string; data: RemotePackCatalog } | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogFilter, setCatalogFilter] = useState<'recommended' | 'all' | 'regional' | 'restaurants'>('recommended');
+  const [catalogFilter, setCatalogFilter] = useState<'recommended' | 'all' | 'regional' | 'restaurants'>('all');
   const [catalogQuery, setCatalogQuery] = useState('');
   const [sourceOpen, setSourceOpen] = useState(false);
   const activeCatalogUrl = preferences?.packCatalogUrl ?? runtime.remotePacks.defaultCatalogUrl;
@@ -185,11 +185,11 @@ function FoodDatabases({ preferences }: { preferences: AppPreferences | undefine
       {catalog && <>
         <Muted>{catalog.name} · {catalog.packs.length} packs available</Muted>
         <View style={ui.wrap}>
-          {([['recommended', 'Recommended'], ['all', `All (${catalog.packs.length})`], ['regional', 'Regional'], ['restaurants', 'Restaurants']] as const).map(([key, label]) => (
+          {([['all', `All (${catalog.packs.length})`], ['recommended', 'Recommended'], ['regional', 'Cuisines'], ['restaurants', 'Restaurants']] as const).map(([key, label]) => (
             <Pill key={key} label={label} selected={catalogFilter === key} onPress={() => setCatalogFilter(key)} />
           ))}
         </View>
-        <Input label="Filter downloadable packs" placeholder="Search India, Italian, restaurants…" value={catalogQuery} onChangeText={setCatalogQuery} autoCapitalize="none" autoCorrect={false} />
+        <Input label="Filter downloadable packs" placeholder="Search All-in-One, Indian, Italian, restaurants…" value={catalogQuery} onChangeText={setCatalogQuery} autoCapitalize="none" autoCorrect={false} />
         {visibleRemotePacks.length === 0 && <Muted>No packs match that filter.</Muted>}
         {visibleRemotePacks.map(entry => {
           const status = classifyRemotePackStatus(entry, packs ?? []);
@@ -201,7 +201,7 @@ function FoodDatabases({ preferences }: { preferences: AppPreferences | undefine
                 <Label>{entry.name}</Label>
                 <Muted>{entry.food_count.toLocaleString('en-US')} foods · {formatByteSize(entry.size_bytes)} · v{entry.version}{entry.region ? ` · ${entry.region}` : ''}</Muted>
               </View>
-              {status === 'installed' && !active && <Badge label="Installed" />}
+              {status === 'installed' && !active ? <Badge label="Installed" /> : entry.recommended && !active ? <Badge label="Recommended" /> : null}
             </View>
             {!!entry.description && <Muted>{entry.description}</Muted>}
             {active ? <View style={{ gap: 6 }}>

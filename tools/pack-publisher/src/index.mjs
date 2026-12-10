@@ -193,10 +193,13 @@ export async function buildReleaseBundle(options) {
     }
 
     const tags = [...new Set((spec.tags ?? []).map(t => String(t).trim()).filter(Boolean))];
+    const description = typeof spec.description === 'string'
+      ? spec.description.replaceAll('{food_count}', meta.food_count.toLocaleString('en-US'))
+      : null;
     catalogPacks.push({
       pack_id: meta.pack_id,
       name: meta.name,
-      description: spec.description ?? null,
+      description,
       version: meta.version,
       kind: meta.kind,
       region: meta.region ?? null,
