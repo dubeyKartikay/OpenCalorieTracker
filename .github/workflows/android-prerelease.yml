@@ -1,0 +1,69 @@
+name: Android prerelease
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+
+      - name: Generate Android project
+        run: |
+          npm ci
+          npx --no-install expo prebuild --platform android --no-install
+
+      - name: Build and verify release APK
+        working-directory: android
+        run: |
+          bash ./gradlew --no-daemon app:assembleRelease
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./app.json').expo.version")"
+          tag="v${version}-pre-alpha.${GITHUB_RUN_NUMBER}"
+          apk="OpenCalorieTracker-${tag}.apk"
+
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+
+          # Reuse a draft if a previous attempt stopped during upload.
+          if is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"; then
+            if [[ "$is_draft" == 'false' ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --prerelease --latest=false \
+              --target "$GITHUB_SHA" --title "$tag" --notes "Android APK built from $GITHUB_SHA."
+          fi
+
+          gh release upload "$tag" "$apk" "$apk.sha256" --clobber
+          gh release edit "$tag" --draft=false --prerelease --latest=false
