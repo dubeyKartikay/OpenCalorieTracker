@@ -1,34 +1,178 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { usePathname, useSegments } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
 import { localDate, shiftDate } from './controller';
-import type { AppController } from './controller';
+import type { AppController, AppPreferences } from './controller';
 import type { MealCaptureStage } from '../ai';
 import type { MealTemplate, OfflinePhotoDraft, Quantity, WaterLog } from '../domain';
 import type { HealthCapability, HealthPermissionsState } from '../health';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
+import { LaunchBrand } from '../ui/components/LaunchBrand';
+import { getLaunchBrandHeight } from '../ui/components/launchBrandState';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' || Platform.OS !== 'web' ? useLayoutEffect : useEffect;
+
+interface LaunchBrandContextValue {
+  acquire: () => () => void;
+  releaseStartupHandoff: () => void;
+}
 
 const RuntimeContext = createContext<AppRuntime | null>(null);
+const LaunchBrandContext = createContext<LaunchBrandContextValue | null>(null);
+const cachedPreferences = new WeakMap<AppController, AppPreferences>();
+
+export function cachePreferences(controller: AppController, preferences: AppPreferences) {
+  cachedPreferences.set(controller, preferences);
+}
+
 export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
+  const { height } = useWindowDimensions();
+  const pathname = usePathname();
+  const segments = useSegments();
   const [runtime, setRuntime] = useState<AppRuntime | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [brandHolders, setBrandHolders] = useState(0);
+  const [pendingOnboardingHandoff, setPendingOnboardingHandoff] = useState(false);
+
+  const acquireLaunchBrand = useCallback(() => {
+    setBrandHolders(count => count + 1);
+    return () => setBrandHolders(count => Math.max(0, count - 1));
+  }, []);
+
+  const releaseStartupHandoff = useCallback(() => {
+    setPendingOnboardingHandoff(false);
+  }, []);
+
+  const launchBrandContextValue = useMemo<LaunchBrandContextValue>(
+    () => ({ acquire: acquireLaunchBrand, releaseStartupHandoff }),
+    [acquireLaunchBrand, releaseStartupHandoff],
+  );
+
   useEffect(() => {
     let active = true;
     let opened: AppRuntime | null = null;
-    bootstrap().then(value => { opened = value; if (active) setRuntime(value); else void value.controller.close(); })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
-    return () => { active = false; if (opened) void opened.controller.close(); };
+    const closeOpened = () => {
+      if (!opened) return;
+      const toClose = opened;
+      opened = null;
+      void toClose.controller.close().catch(() => {});
+    };
+
+    bootstrap()
+      .then(async value => {
+        opened = value;
+        if (!active) {
+          closeOpened();
+          return;
+        }
+        const initialPreferences = await value.controller.getPreferences();
+        if (!active) {
+          closeOpened();
+          return;
+        }
+        cachedPreferences.set(value.controller, initialPreferences);
+        if (!initialPreferences.onboardingCompleted) {
+          setPendingOnboardingHandoff(true);
+        }
+        setRuntime(value);
+      })
+      .catch(reason => {
+        closeOpened();
+        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+      });
+    return () => {
+      active = false;
+      closeOpened();
+    };
   }, [attempt]);
-  if (!runtime) return <View style={{ flex: 1, backgroundColor: colors.ground, justifyContent: 'center', padding: spacing.s24, gap: spacing.s16 }}>
-    <Text style={{ color: colors.ink, fontSize: 24, fontWeight: '700' }}>OpenCalorieTracker</Text>
-    {error ? <><Text accessibilityRole="alert" style={{ color: colors.muted, lineHeight: 24 }}>{error}</Text>
-      <Pressable accessibilityRole="button" onPress={() => { setError(null); setAttempt(value => value + 1); }} style={{ minHeight: MIN_TOUCH_TARGET, justifyContent: 'center' }}><Text style={{ color: colors.accent }}>Retry storage initialization</Text></Pressable></>
-      : <><ActivityIndicator color={colors.accent} /><Text style={{ color: colors.muted }}>Opening your local diary…</Text></>}
-  </View>;
-  return <RuntimeContext.Provider value={runtime}>{children}</RuntimeContext.Provider>;
+
+  const handleRetry = useCallback(() => {
+    setError(null);
+    setAttempt(value => value + 1);
+  }, []);
+
+  const brandHeight = getLaunchBrandHeight(height);
+  const firstSegment = segments[0];
+  const isOnboardingStartupPath =
+    firstSegment === '(tabs)' ||
+    firstSegment === 'onboarding' ||
+    pathname === '/' ||
+    pathname === '/index' ||
+    pathname === '/history' ||
+    pathname === '/progress' ||
+    pathname === '/library' ||
+    pathname === '/onboarding';
+  const brandVisible = !runtime || (pendingOnboardingHandoff && isOnboardingStartupPath) || brandHolders > 0;
+
+  return (
+    <View style={runtimeStyles.root}>
+      {runtime ? (
+        <RuntimeContext.Provider value={runtime}>
+          <LaunchBrandContext.Provider value={launchBrandContextValue}>
+            {children}
+          </LaunchBrandContext.Provider>
+        </RuntimeContext.Provider>
+      ) : (
+        <SafeAreaView style={runtimeStyles.loadingScreen}>
+          <View style={{ height: brandHeight }} />
+          <ScrollView
+            style={runtimeStyles.loadingScroll}
+            contentContainerStyle={runtimeStyles.loading}
+            showsVerticalScrollIndicator={false}
+          >
+            {error ? (
+              <>
+                <Text accessibilityRole="alert" style={runtimeStyles.errorText}>{error}</Text>
+                <Pressable accessibilityRole="button" onPress={handleRetry} style={runtimeStyles.retryButton}>
+                  <Text style={runtimeStyles.retryText}>Retry storage initialization</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Text accessibilityLiveRegion="polite" style={runtimeStyles.statusText}>
+                Opening your local diary…
+              </Text>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      )}
+      <LaunchBrand visible={brandVisible} />
+    </View>
+  );
 }
+
+/** Keeps the shared launch brand overlay visible while `active` is true, without resizing screens. */
+export function useLaunchBrand(active: boolean) {
+  const brand = useContext(LaunchBrandContext);
+  useIsomorphicLayoutEffect(() => {
+    if (!active || !brand) return;
+    return brand.acquire();
+  }, [active, brand]);
+}
+
+/** Releases the startup-to-onboarding brand hold once the active route has mounted and taken ownership. */
+export function useReleaseLaunchBrandHandoff(ready = true) {
+  const brand = useContext(LaunchBrandContext);
+  useIsomorphicLayoutEffect(() => {
+    if (!ready || !brand) return;
+    brand.releaseStartupHandoff();
+  }, [brand, ready]);
+}
+
+const runtimeStyles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.ground },
+  loadingScreen: { flex: 1, backgroundColor: colors.ground },
+  loadingScroll: { flex: 1 },
+  loading: { flexGrow: 1, justifyContent: 'center', padding: spacing.s24, gap: spacing.s16 },
+  errorText: { color: colors.muted, lineHeight: 24 },
+  retryButton: { minHeight: MIN_TOUCH_TARGET, paddingVertical: spacing.s8, justifyContent: 'center' },
+  retryText: { color: colors.accent },
+  statusText: { color: colors.muted, textAlign: 'center' },
+});
 export function useAppRuntime() {
   const runtime = useContext(RuntimeContext);
   if (!runtime) throw new Error('AppRuntimeProvider is required');
@@ -93,8 +237,21 @@ export function useHealthStatus() {
   }, [controller, revision]));
 }
 export function usePreferences() {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.getPreferences(); }, [controller, revision]));
+  const { controller } = useAppRuntime();
+  const revision = controller.getRevision();
+  const cached = cachedPreferences.get(controller);
+  const resource = useAsyncResource(
+    useCallback(async () => {
+      void revision;
+      const value = await controller.getPreferences();
+      cachedPreferences.set(controller, value);
+      return value;
+    }, [controller, revision]),
+  );
+  if (resource.value === undefined && cached !== undefined) {
+    return { ...resource, value: cached };
+  }
+  return resource;
 }
 export function useTodaySuggestions(limit = 3) {
   const { controller } = useAppRuntime(); const revision = controller.getRevision();
