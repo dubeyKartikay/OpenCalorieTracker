@@ -2,7 +2,7 @@
   "expo": {
     "name": "OpenCalorieTracker",
     "slug": "open-calorie-tracker",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "scheme": "opencalorietracker",
     "orientation": "default",
     "icon": "./assets/icon.png",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "org.opencalorietracker.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#1a1b26"

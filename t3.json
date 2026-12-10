@@ -1,0 +1,9 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Send latest Android APK to Pixel 7a",
+      "command": "node scripts/taildrop-latest-apk.mjs"
+    }
+  ]
+}
