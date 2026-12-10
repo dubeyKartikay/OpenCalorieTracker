@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { colors } from '../tokens/colors';
 
@@ -65,7 +66,14 @@ export type DoopIconName =
   | 'more'
   | 'user'
   | 'database'
-  | 'ringMark';
+  | 'ringMark'
+  | 'sliders'
+  | 'shield'
+  | 'download'
+  | 'arrowUp'
+  | 'arrowDown'
+  | 'merge'
+  | 'swap';
 
 export interface DoopIconProps {
   name: DoopIconName;
@@ -91,7 +99,7 @@ export function DoopIcon({
   };
 
   return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" accessible={false}>
+    <Svg width={size} height={size} viewBox="0 0 24 24" {...(Platform.OS === 'web' ? {} : { accessible: false })}>
       {name === 'today' && (
         <>
           <Rect x={4} y={5} width={16} height={15} rx={3} {...common} strokeWidth={strokeWidth ?? 1.7} />
@@ -417,6 +425,30 @@ export function DoopIcon({
           <Circle cx={12} cy={12} r={9} {...common} strokeWidth={strokeWidth ?? 1.8} />
           <Circle cx={12} cy={12} r={5} {...common} strokeWidth={strokeWidth ?? 1.8} />
         </>
+      )}
+      {name === 'sliders' && (
+        <Path d="M4 7h16M4 17h16M9 4v6M15 14v6" {...common} strokeWidth={strokeWidth ?? 1.7} />
+      )}
+      {name === 'shield' && (
+        <Path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z" {...common} strokeWidth={strokeWidth ?? 1.7} />
+      )}
+      {name === 'download' && (
+        <Path d="M12 4v11m-4-4 4 4 4-4M5 19h14" {...common} strokeWidth={strokeWidth ?? 1.7} />
+      )}
+      {name === 'arrowUp' && (
+        <Path d="M12 18V6m-5 5 5-5 5 5" {...common} strokeWidth={strokeWidth ?? 1.75} />
+      )}
+      {name === 'arrowDown' && (
+        <Path d="M12 6v12m-5-5 5 5 5-5" {...common} strokeWidth={strokeWidth ?? 1.75} />
+      )}
+      {name === 'merge' && (
+        <>
+          <Circle cx={9.5} cy={12} r={5} {...common} strokeWidth={strokeWidth ?? 1.7} />
+          <Circle cx={14.5} cy={12} r={5} {...common} strokeWidth={strokeWidth ?? 1.7} />
+        </>
+      )}
+      {name === 'swap' && (
+        <Path d="M7 8h11m-3-3 3 3-3 3M17 16H6m3-3-3 3 3 3" {...common} strokeWidth={strokeWidth ?? 1.7} />
       )}
       {name === 'today' && null}
       {/* Keep Line imported cleanly if unused in paths */}
