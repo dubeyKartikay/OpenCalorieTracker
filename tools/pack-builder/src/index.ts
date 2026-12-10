@@ -5,6 +5,7 @@ export type { ValidationReport, NutrientCoverage } from './validator.ts';
 export { jsonDataset, csvDataset, usdaDataset, readMeta, detectPrepState } from './adapters.ts';
 export { normalizeGtin14, expandUpce, checkDigit } from './barcode.ts';
 export { parseCsv, readCsv } from './csv.ts';
-export { SCHEMA_VERSION, SCHEMA_SQL } from './schema.ts';
+export { SCHEMA_VERSION, SCHEMA_SQL, FTS_RANK_EXPRESSION } from './schema.ts';
 export { foodSchema, metaSchema, OPTIONAL_NUTRIENTS, REQUIRED_NUTRIENTS } from './model.ts';
 export type { Dataset, Food, FoodInput, PackMeta, PackMetaInput } from './model.ts';
+export { computeServingKcal, computeSearchPriority, extractLatinVocabTokens, foldLatinDiacritics, hinglishPhoneticKey, isSpamAlias, normalizeExactKey, normalizeBrandNameKey } from './vocab.ts';

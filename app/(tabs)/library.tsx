@@ -34,10 +34,14 @@ export default function Library() {
   const meal = requestedMeal || meals[0] || 'Breakfast';
   const chooserMeals = mealsForDay(meals, [], [meal]);
   const [query, setQuery] = useState(params.q ?? '');
+  const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
   const [lastParamQ, setLastParamQ] = useState(params.q);
   if (params.q !== lastParamQ) {
     setLastParamQ(params.q);
-    if (params.q !== undefined) setQuery(params.q);
+    if (params.q !== undefined) {
+      setQuery(params.q);
+      setExactQueryOverride(null);
+    }
   }
   const [focused, setFocused] = useState(false);
   const [filter, setFilter] = useState<string>(params.filter ?? 'All');
@@ -86,7 +90,8 @@ export default function Library() {
   const { isExpanded } = useLayoutClass();
   const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
   const searchKind = filter === 'Meals' ? 'meal' : filter === 'Foods' ? 'food' : 'all';
-  const search = usePaginatedFoodSearch(query, { kind: searchKind });
+  const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === query.trim();
+  const search = usePaginatedFoodSearch(query, { kind: searchKind, disableTypoCorrection });
   const resting = useAsyncResource(useCallback(async () => {
     void revision;
     const [foodsRes, savedRes, recentRes, pinnedRowRes, pinnedFoodsRowRes] = await Promise.allSettled([
@@ -261,6 +266,21 @@ export default function Library() {
       }} />}
       <ErrorMessage message={search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
       {typing ? <>
+        {!initialSearchLoading && search.correctedQuery && !disableTypoCorrection && (
+          <View style={styles.correctionRow}>
+            <Text style={styles.correctionText} numberOfLines={1}>
+              Showing results for <Text style={styles.correctionTerm}>{search.correctedQuery}</Text>
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Search literally for ${trimmedQuery}`}
+              onPress={() => setExactQueryOverride(trimmedQuery)}
+              style={styles.correctionAction}
+            >
+              <Text style={styles.correctionActionText}>Search exact</Text>
+            </Pressable>
+          </View>
+        )}
         <View
           pointerEvents={staleQuery ? 'none' : 'auto'}
           style={staleQuery && (yours.length > 0 || database.length > 0) ? styles.resultsDimmed : undefined}
@@ -369,6 +389,11 @@ const styles = StyleSheet.create({
   mealOption: { width: '48%', height: 44, borderRadius: radius.r8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   optionText: { ...fontFace('semibold'), fontSize: 11, color: colors.ink },
   emptyNote: { marginTop: 12 },
+  correctionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10, paddingHorizontal: 2 },
+  correctionText: { flex: 1, color: colors.muted, ...fontFace(), fontSize: 13 },
+  correctionTerm: { color: colors.ink, ...fontFace('semibold') },
+  correctionAction: { paddingVertical: 4, paddingHorizontal: 8 },
+  correctionActionText: { color: colors.accent, ...fontFace('semibold'), fontSize: 13 },
   resultsDimmed: { opacity: 0.45 },
   create: { marginTop: 20 },
   newMealLink: { minHeight: 44, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colors.hairline },

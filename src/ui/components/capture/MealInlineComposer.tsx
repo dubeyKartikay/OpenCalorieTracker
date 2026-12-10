@@ -71,7 +71,9 @@ export function useMealInlineComposer({
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
     [description, fieldMeal, photo, unit],
   );
-  const search = usePaginatedFoodSearch(liveQuery);
+  const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
+  const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === liveQuery;
+  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection });
   const resetSearch = search.reset;
   const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
   const searchPending = Boolean(liveQuery) && (staleQuery || (search.loading && !search.loadingMore));
@@ -298,6 +300,8 @@ export function useMealInlineComposer({
     liveQuery,
     calorieQuery,
     isCalorieSearch,
+    disableTypoCorrection,
+    setExactQueryOverride,
     search,
     staleQuery,
     searchPending,
@@ -841,6 +845,8 @@ export function MealComposerField({
     liveQuery,
     calorieQuery,
     isCalorieSearch,
+    disableTypoCorrection,
+    setExactQueryOverride,
     search,
     staleQuery,
     searchPending,
@@ -950,6 +956,22 @@ export function MealComposerField({
         )
       ) : (
         <>
+          {!searchPending && search.correctedQuery && !disableTypoCorrection ? (
+            <View style={styles.correctionRow}>
+              <Text style={styles.correctionText} numberOfLines={1}>
+                Showing results for <Text style={styles.correctionTerm}>{search.correctedQuery}</Text>
+              </Text>
+              <Pressable
+                disabled={blocked}
+                accessibilityRole="button"
+                accessibilityLabel={`Search literally for ${liveQuery}`}
+                onPress={() => setExactQueryOverride(liveQuery)}
+                style={styles.correctionAction}
+              >
+                <Text style={styles.correctionActionText}>Search exact</Text>
+              </Pressable>
+            </View>
+          ) : null}
           <View
             pointerEvents={staleQuery ? 'none' : 'auto'}
             style={staleQuery && hasMatches ? styles.resultsDimmed : undefined}
@@ -1331,4 +1353,9 @@ const styles = StyleSheet.create({
   resultEnergy: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], color: colors.ink, fontSize: 14 },
   resultTrailing: { width: 18, alignItems: 'center', justifyContent: 'center', opacity: 0.55 },
   fieldOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 8 },
+  correctionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 4, paddingBottom: 4 },
+  correctionText: { flex: 1, color: colors.muted, ...fontFace(), fontSize: 12 },
+  correctionTerm: { color: colors.ink, ...fontFace('semibold') },
+  correctionAction: { paddingVertical: 2, paddingHorizontal: 6 },
+  correctionActionText: { color: colors.accent, ...fontFace('semibold'), fontSize: 12 },
 });

@@ -1,55 +1,198 @@
 import { foodRecordSchema, normalizeBarcode, nutrientKeys, packMetaSchema } from '../domain';
-import type { FoodRecord, FoodUnit, NormalizedBarcode, PackMeta } from '../domain';
+import type { FoodRecord, FoodUnit, NormalizedBarcode, PackMeta, PrepState } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { calorieMatchTier, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
-import { matchTierNormalized, normalizeSearchText, preferredPreparation, queryTokens } from './ranker';
-import type { FoodSourceAdapter, SearchCandidate, SearchOptions } from './types';
+import {
+  classifyQueryTokens,
+  MergedVocabIndex,
+  normalizeSearchText,
+  queryTokens,
+  type ExpandedToken,
+  type VocabEntry,
+} from './fuzzyVocab';
+import { matchesNutrientIntent, parseNutrientIntentQuery, type NutrientIntentQuery } from './intentQuery';
+import { evaluateFoodMatch, preferredPreparation } from './ranker';
+import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatchedVia, SearchOptions } from './types';
+
+export const SUPPORTED_PACK_SCHEMA_VERSION = 2;
 
 export async function validatePackDatabase(db: SqlDatabase): Promise<PackMeta> {
-  const required = ['pack_meta', 'foods', 'food_aliases', 'food_units', 'food_barcodes', 'foods_fts'];
+  const required = ['pack_meta', 'foods', 'food_aliases', 'food_units', 'food_barcodes', 'foods_vocab', 'foods_fts'];
   const tables = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table'");
-  for (const name of required) if (!tables.some((table) => table.name === name)) throw new Error(`Invalid pack: missing table ${name}`);
-  // Select only contract metadata; pack-builder also stores built_at and food_count.
-  const metas = await db.getAllAsync<PackMeta>('SELECT pack_id,name,version,kind,region,license,attribution_text,attribution_url,schema_version FROM pack_meta');
+  for (const name of required) {
+    if (!tables.some((table) => table.name === name)) throw new Error(`Invalid pack: missing table ${name}`);
+  }
+  const metas = await db.getAllAsync<PackMeta>(
+    'SELECT pack_id,name,version,kind,region,license,attribution_text,attribution_url,schema_version FROM pack_meta',
+  );
   if (metas.length !== 1) throw new Error('Invalid pack: expected one metadata row');
   const meta = packMetaSchema.parse(metas[0]);
-  if (meta.schema_version !== 1) throw new Error(`Unsupported pack schema version: ${meta.schema_version}`);
+  if (meta.schema_version !== SUPPORTED_PACK_SCHEMA_VERSION) {
+    throw new Error(`Unsupported pack schema version: ${meta.schema_version}`);
+  }
   const fts = await db.getFirstAsync<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='foods_fts'");
   if (!fts || !/USING\s+fts5\s*\(/i.test(fts.sql)) throw new Error('Invalid pack: foods_fts must use FTS5');
-  await db.getAllAsync("SELECT food_id,bm25(foods_fts) FROM foods_fts WHERE foods_fts MATCH ? LIMIT 1", '"octpackvalidationprobe"*');
-  // Verify the exact columns and ordering queries needed by the reader before mounting.
-  await db.getAllAsync(`SELECT id,name,brand,category,prep_state,basis,serving_g,serving_ml,${nutrientKeys.join(',')} FROM foods ORDER BY id LIMIT 0`);
-  await db.getAllAsync('SELECT id,food_id,alias,lang FROM food_aliases ORDER BY id LIMIT 0');
+  await db.getAllAsync(
+    'SELECT food_id, rank FROM foods_fts WHERE foods_fts MATCH ? ORDER BY rank LIMIT 1',
+    '"octpackvalidationprobe"*',
+  );
+  await db.getAllAsync(
+    `SELECT id,name,brand,category,prep_state,basis,serving_g,serving_ml,serving_kcal,search_priority,name_norm,brand_name_norm,${nutrientKeys.join(',')} FROM foods ORDER BY id LIMIT 0`,
+  );
+  await db.getAllAsync('SELECT id,food_id,alias,lang,alias_norm FROM food_aliases ORDER BY id LIMIT 0');
   await db.getAllAsync('SELECT id,food_id,label,grams,ml FROM food_units ORDER BY id LIMIT 0');
   await db.getAllAsync('SELECT id,food_id,raw_code,symbology,gtin14 FROM food_barcodes ORDER BY id LIMIT 0');
+  await db.getAllAsync('SELECT term,doc_count,phonetic FROM foods_vocab LIMIT 0');
   return meta;
 }
 
-/** Tokenize user text, quote every token, then add only our own prefix/OR operators. */
+function escapeFtsTerm(term: string): string {
+  return `"${term.replace(/"/g, '""')}"`;
+}
+
+/** Tokenize user text, quote every token, and build a safe conjunctive FTS5 query. */
 export function sanitizeFtsQuery(query: string): string {
-  return [...new Set(queryTokens(query))].map((token) => `"${token.replace(/"/g, '""')}"*`).join(' OR ');
+  const tokens = [...new Set(queryTokens(query))];
+  return tokens
+    .map((token, idx) => `${escapeFtsTerm(token)}${idx === tokens.length - 1 && token.length >= 2 ? '*' : ''}`)
+    .join(' AND ');
+}
+
+export function buildFtsMatchClause(expandedTokens: readonly ExpandedToken[], joiner: 'AND' | 'OR' = 'AND'): string {
+  const groups: string[] = [];
+  for (const token of expandedTokens) {
+    const parts = token.variants
+      .filter((v) => v.term.length > 0)
+      .map((v) => `${escapeFtsTerm(v.term)}${v.prefix ? '*' : ''}`);
+    if (parts.length === 0) continue;
+    groups.push(parts.length === 1 ? parts[0]! : `(${parts.join(' OR ')})`);
+  }
+  return groups.join(` ${joiner} `);
+}
+
+export interface PackSearchPlan {
+  rawQuery: string;
+  needle: string;
+  requiredTokens: readonly ExpandedToken[];
+  softTokens: readonly string[];
+  ftsClause: string;
+  /** Optional compound split/join alternatives merged alongside `ftsClause` without replacing literal tokens. */
+  alternateQueries?: readonly { ftsClause: string; requiredTokens: readonly ExpandedToken[] }[];
+  prep: PrepState | undefined;
+  vocabVersion: number;
+  isShortPrefix: boolean;
+  isRelaxedFallback: boolean;
+  minRequiredMatches: number;
+  intent: NutrientIntentQuery | null;
 }
 
 interface ScoredFtsHit {
   id: string;
+  nameNorm: string;
+  brandNorm: string;
   bm25Rank: number;
+  matchClass: SearchMatchClass;
   tier: SearchCandidate['matchTier'];
+  editDistance: number;
+  matchedVia: SearchMatchedVia;
+  withinPackScore: number;
   matchedAlias: string | null;
   prepStateMatch: boolean;
+  isDuplicateName: boolean;
+  hasSameNamePeer: boolean;
+  /** Nutrient tie-break fields when `plan.intent` is active so per-source ordering matches registry merge order. */
+  proteinG: number;
+  carbsG: number;
+  sugarG: number | null;
+  fiberG: number | null;
+  servingKcal: number;
 }
 
-const FTS_RANK_CACHE_MAX = 16;
+const FTS_RANK_CACHE_MAX = 24;
 const SQL_IN_BATCH_SIZE = 200;
+const BASE_CANDIDATE_WINDOW = 300;
+const MAX_CANDIDATE_WINDOW = 2400;
+
+function computeCandidateWindow(limit: number): number {
+  const target = Math.max(BASE_CANDIDATE_WINDOW, limit * 2);
+  return Math.ceil(target / BASE_CANDIDATE_WINDOW) * BASE_CANDIDATE_WINDOW;
+}
+
+function buildIntentSqlFilter(intent: NutrientIntentQuery, aliasPrefix = ''): { clause: string; params: number[] } {
+  const col = (name: string) => (aliasPrefix ? `${aliasPrefix}.${name}` : name);
+  const where: string[] = [];
+  const params: number[] = [];
+  if (intent.minProteinG !== undefined) { where.push(`${col('protein_g')} >= ?`); params.push(intent.minProteinG); }
+  if (intent.maxCarbsG !== undefined) { where.push(`${col('carbs_g')} <= ?`); params.push(intent.maxCarbsG); }
+  if (intent.maxSugarG !== undefined) { where.push(`${col('sugar_g')} IS NOT NULL AND ${col('sugar_g')} <= ?`); params.push(intent.maxSugarG); }
+  if (intent.minFiberG !== undefined) { where.push(`${col('fiber_g')} IS NOT NULL AND ${col('fiber_g')} >= ?`); params.push(intent.minFiberG); }
+  if (intent.maxServingKcal !== undefined) {
+    where.push(`${col('serving_kcal')} ${intent.maxServingKcalExclusive ? '<' : '<='} ?`);
+    params.push(intent.maxServingKcal);
+  }
+  return { clause: where.join(' AND '), params };
+}
+
+function compareScoredByIntent(a: ScoredFtsHit, b: ScoredFtsHit, sortBy: NutrientIntentQuery['sortBy']): number {
+  switch (sortBy) {
+    case 'protein_desc':
+      return b.proteinG - a.proteinG || a.servingKcal - b.servingKcal;
+    case 'carbs_asc':
+      return a.carbsG - b.carbsG || b.proteinG - a.proteinG;
+    case 'serving_kcal_asc':
+      return a.servingKcal - b.servingKcal || b.proteinG - a.proteinG;
+    case 'fiber_desc':
+      return (b.fiberG ?? -1) - (a.fiberG ?? -1) || a.servingKcal - b.servingKcal;
+    case 'sugar_asc':
+      return (a.sugarG ?? Number.POSITIVE_INFINITY) - (b.sugarG ?? Number.POSITIVE_INFINITY) || a.servingKcal - b.servingKcal;
+  }
+}
 
 export class SqlitePackAdapter implements FoodSourceAdapter {
   readonly bucket = 'database' as const;
   readonly sourceId: string;
-  private readonly ftsRankCache = new Map<string, ScoredFtsHit[]>();
+  private readonly ftsRankCache = new Map<string, { hits: ScoredFtsHit[]; rawHitCount: number }>();
   private hasAliasesCache: boolean | null = null;
+  private vocabCache: VocabEntry[] | null = null;
+  private localVocabIndex: MergedVocabIndex | null = null;
 
-  constructor(private readonly db: SqlDatabase, private readonly meta: PackMeta, public priority = 100) { this.sourceId = meta.pack_id; }
-  static async create(db: SqlDatabase, priority = 100): Promise<SqlitePackAdapter> { return new SqlitePackAdapter(db, await validatePackDatabase(db), priority); }
-  async getMeta(): Promise<PackMeta> { return { ...this.meta }; }
+  constructor(private readonly db: SqlDatabase, private readonly meta: PackMeta, public priority = 100) {
+    this.sourceId = meta.pack_id;
+  }
+
+  static async create(db: SqlDatabase, priority = 100): Promise<SqlitePackAdapter> {
+    return new SqlitePackAdapter(db, await validatePackDatabase(db), priority);
+  }
+
+  async getMeta(): Promise<PackMeta> {
+    return { ...this.meta };
+  }
+
+  /** Reads the prebuilt compact `foods_vocab` table (100% query_only safe, cached in memory). */
+  async loadVocab(): Promise<VocabEntry[]> {
+    if (this.vocabCache !== null) return this.vocabCache;
+    const rows = await this.db.getAllAsync<{ term: unknown; doc_count: unknown; phonetic: unknown }>(
+      'SELECT term, doc_count, phonetic FROM foods_vocab',
+    );
+    const entries: VocabEntry[] = [];
+    for (const row of rows) {
+      if (typeof row.term !== 'string' || typeof row.doc_count !== 'number') continue;
+      entries.push({
+        term: row.term,
+        docCount: row.doc_count,
+        phonetic: typeof row.phonetic === 'string' ? row.phonetic : '',
+      });
+    }
+    this.vocabCache = entries;
+    return entries;
+  }
+
+  private async getLocalVocabIndex(): Promise<MergedVocabIndex> {
+    if (this.localVocabIndex) return this.localVocabIndex;
+    const entries = await this.loadVocab();
+    this.localVocabIndex = new MergedVocabIndex(entries, 1);
+    return this.localVocabIndex;
+  }
 
   /** Pure in-memory schema validation, separated from SQL reads so I/O failures propagate cleanly. */
   private parseFoodRow(row: Record<string, unknown>, units: FoodUnit[]): FoodRecord {
@@ -66,7 +209,6 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return this.parseFoodRow(row, units);
   }
 
-  /** Batch-loads `foods` and `food_units` rows via SQL `IN (...)`; SQL/I/O errors propagate to the caller. */
   private async fetchRowsAndUnitsByIds(ids: readonly string[]): Promise<{
     rowsById: Map<string, Record<string, unknown>>;
     unitsById: Map<string, FoodUnit[]>;
@@ -100,75 +242,35 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return { rowsById, unitsById };
   }
 
-  private async packHasAliases(): Promise<boolean> {
-    if (this.hasAliasesCache !== null) return this.hasAliasesCache;
-    const row = await this.db.getFirstAsync<{ found: number }>('SELECT 1 AS found FROM food_aliases LIMIT 1');
-    this.hasAliasesCache = row !== null;
-    return this.hasAliasesCache;
+  private async fetchUnitsByIds(ids: readonly string[]): Promise<Map<string, FoodUnit[]>> {
+    const unitsById = new Map<string, FoodUnit[]>();
+    for (let start = 0; start < ids.length; start += SQL_IN_BATCH_SIZE) {
+      const slice = ids.slice(start, start + SQL_IN_BATCH_SIZE);
+      const placeholders = slice.map(() => '?').join(',');
+      const unitRows = await this.db.getAllAsync<FoodUnit & { food_id: string }>(
+        `SELECT food_id, label, grams, ml FROM food_units WHERE food_id IN (${placeholders}) ORDER BY food_id, id`,
+        ...slice,
+      );
+      for (const unitRow of unitRows) {
+        if (typeof unitRow.food_id !== 'string') continue;
+        const unit: FoodUnit = { label: unitRow.label, grams: unitRow.grams, ml: unitRow.ml };
+        const list = unitsById.get(unitRow.food_id);
+        if (list) list.push(unit);
+        else unitsById.set(unitRow.food_id, [unit]);
+      }
+    }
+    return unitsById;
   }
 
-  private cacheScoredHits(cacheKey: string, hits: ScoredFtsHit[]): void {
-    if (this.ftsRankCache.has(cacheKey)) {
-      this.ftsRankCache.delete(cacheKey);
-    } else if (this.ftsRankCache.size >= FTS_RANK_CACHE_MAX) {
-      const oldestKey = this.ftsRankCache.keys().next().value;
-      if (oldestKey !== undefined) this.ftsRankCache.delete(oldestKey);
-    }
-    this.ftsRankCache.set(cacheKey, hits);
-  }
-
-  private async loadScoredFtsHits(
-    fts: string,
-    query: string,
-    prep: ReturnType<typeof preferredPreparation>,
-  ): Promise<ScoredFtsHit[]> {
-    const needle = normalizeSearchText(query);
-    const cacheKey = `${fts}\0${needle}\0${prep ?? ''}`;
-    const cached = this.ftsRankCache.get(cacheKey);
-    if (cached) {
-      // Refresh LRU position.
-      this.ftsRankCache.delete(cacheKey);
-      this.ftsRankCache.set(cacheKey, cached);
-      return cached;
-    }
-
-    const rawMatchedRows = await this.db.getAllAsync<{
-      id: unknown;
-      name: unknown;
-      prep_state: unknown;
-      within_score: number;
-    }>(
-      `SELECT foods.id, foods.name, foods.prep_state, bm25(foods_fts) AS within_score
-        FROM foods_fts JOIN foods ON foods.id=foods_fts.food_id
-        WHERE foods_fts MATCH ?
-        ORDER BY within_score, foods.id`,
-      fts,
-    );
-    if (rawMatchedRows.length === 0) {
-      this.cacheScoredHits(cacheKey, []);
-      return [];
-    }
-
-    const seenFoodIds = new Set<string>();
-    const matchedRows: { id: string; name: string; prep_state: string | null }[] = [];
-    for (const row of rawMatchedRows) {
-      if (typeof row.id !== 'string' || seenFoodIds.has(row.id)) continue;
-      seenFoodIds.add(row.id);
-      matchedRows.push({
-        id: row.id,
-        name: typeof row.name === 'string' ? row.name : '',
-        prep_state: typeof row.prep_state === 'string' ? row.prep_state : null,
-      });
-    }
-
+  private async fetchAliasesByIds(ids: readonly string[]): Promise<Map<string, string[]>> {
     const aliasesByFoodId = new Map<string, string[]>();
-    if (await this.packHasAliases()) {
+    if (ids.length === 0 || !(await this.packHasAliases())) return aliasesByFoodId;
+    for (let start = 0; start < ids.length; start += SQL_IN_BATCH_SIZE) {
+      const slice = ids.slice(start, start + SQL_IN_BATCH_SIZE);
+      const placeholders = slice.map(() => '?').join(',');
       const aliasRows = await this.db.getAllAsync<{ food_id: unknown; alias: unknown }>(
-        `SELECT fa.food_id, fa.alias
-          FROM food_aliases fa
-          WHERE fa.food_id IN (SELECT DISTINCT food_id FROM foods_fts WHERE foods_fts MATCH ?)
-          ORDER BY fa.food_id, fa.id`,
-        fts,
+        `SELECT food_id, alias FROM food_aliases WHERE food_id IN (${placeholders}) ORDER BY food_id, id`,
+        ...slice,
       );
       for (const row of aliasRows) {
         if (typeof row.food_id !== 'string' || typeof row.alias !== 'string') continue;
@@ -177,41 +279,368 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
         else aliasesByFoodId.set(row.food_id, [row.alias]);
       }
     }
+    return aliasesByFoodId;
+  }
 
-    const needleTokens = needle ? needle.split(' ') : [];
-    const scored: ScoredFtsHit[] = matchedRows.map((row, bm25Rank) => {
-      const nameTier = matchTierNormalized(row.name, needle, needleTokens);
-      const aliases = aliasesByFoodId.get(row.id);
-      let bestAlias: { alias: string; tier: SearchCandidate['matchTier'] } | undefined;
-      if (aliases) {
-        for (const alias of aliases) {
-          const tier = matchTierNormalized(alias, needle, needleTokens);
-          if (!bestAlias || tier < bestAlias.tier) {
-            bestAlias = { alias, tier };
-            if (tier === 0) break;
+  private async packHasAliases(): Promise<boolean> {
+    if (this.hasAliasesCache !== null) return this.hasAliasesCache;
+    const row = await this.db.getFirstAsync<{ found: number }>('SELECT 1 AS found FROM food_aliases LIMIT 1');
+    this.hasAliasesCache = row !== null;
+    return this.hasAliasesCache;
+  }
+
+  private cacheScoredHits(cacheKey: string, value: { hits: ScoredFtsHit[]; rawHitCount: number }): void {
+    if (this.ftsRankCache.has(cacheKey)) {
+      this.ftsRankCache.delete(cacheKey);
+    } else if (this.ftsRankCache.size >= FTS_RANK_CACHE_MAX) {
+      const oldestKey = this.ftsRankCache.keys().next().value;
+      if (oldestKey !== undefined) this.ftsRankCache.delete(oldestKey);
+    }
+    this.ftsRankCache.set(cacheKey, value);
+  }
+
+  private async loadScoredHits(plan: PackSearchPlan, windowSize: number): Promise<{ hits: ScoredFtsHit[]; rawHitCount: number }> {
+    const intentKey = plan.intent
+      ? `${plan.intent.sortBy}:${plan.intent.minProteinG ?? ''}:${plan.intent.maxCarbsG ?? ''}:${plan.intent.maxSugarG ?? ''}:${plan.intent.minFiberG ?? ''}:${plan.intent.maxServingKcal ?? ''}`
+      : '';
+    const altKey = plan.alternateQueries?.map((a) => a.ftsClause).join('\u0001') ?? '';
+    const cacheKey = `${plan.ftsClause}\0${altKey}\0${plan.needle}\0${plan.prep ?? ''}\0${plan.isRelaxedFallback ? '1' : '0'}\0${plan.minRequiredMatches}\0${plan.vocabVersion}\0${intentKey}\0${windowSize}`;
+    const cached = this.ftsRankCache.get(cacheKey);
+    if (cached) {
+      this.ftsRankCache.delete(cacheKey);
+      this.ftsRankCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    interface MinimalFoodRow {
+      id: unknown;
+      name: unknown;
+      brand: unknown;
+      category: unknown;
+      prep_state: unknown;
+      search_priority: unknown;
+      protein_g: unknown;
+      carbs_g: unknown;
+      sugar_g: unknown;
+      fiber_g: unknown;
+      serving_kcal: unknown;
+    }
+
+    const intentSql = plan.intent ? buildIntentSqlFilter(plan.intent, 'f') : { clause: '', params: [] as number[] };
+    const intentAndClause = intentSql.clause ? ` AND ${intentSql.clause}` : '';
+
+    // Step 1: Bounded FTS5 retrieval. When nutrient intent is active, apply nutrient SQL predicates
+    // BEFORE LIMIT so high-ranking non-matching rows never hide valid nutrient-matching rows.
+    const runFtsQuery = (clause: string): Promise<MinimalFoodRow[]> => {
+      if (plan.intent) {
+        let intentOrder = 'f.search_priority DESC';
+        switch (plan.intent.sortBy) {
+          case 'protein_desc': intentOrder = 'f.protein_g DESC, f.serving_kcal ASC'; break;
+          case 'carbs_asc': intentOrder = 'f.carbs_g ASC, f.protein_g DESC'; break;
+          case 'serving_kcal_asc': intentOrder = 'f.serving_kcal ASC, f.protein_g DESC'; break;
+          case 'fiber_desc': intentOrder = 'COALESCE(f.fiber_g, -1) DESC, f.serving_kcal ASC'; break;
+          case 'sugar_asc': intentOrder = 'COALESCE(f.sugar_g, 1e9) ASC, f.serving_kcal ASC'; break;
+        }
+        return this.db.getAllAsync<MinimalFoodRow>(
+          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+                  f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
+           FROM foods_fts s
+           JOIN foods f ON f.id = s.food_id
+           WHERE foods_fts MATCH ?${intentAndClause}
+           ORDER BY s.rank, ${intentOrder}, f.id
+           LIMIT ?`,
+          clause,
+          ...intentSql.params,
+          windowSize,
+        );
+      }
+      if (plan.isShortPrefix) {
+        return this.db.getAllAsync<MinimalFoodRow>(
+          `WITH hits AS (
+             SELECT food_id
+             FROM foods_fts
+             WHERE foods_fts MATCH ?
+             LIMIT ?
+           )
+           SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+                  f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
+           FROM hits h
+           JOIN foods f ON f.id = h.food_id`,
+          clause,
+          windowSize,
+        );
+      }
+      return this.db.getAllAsync<MinimalFoodRow>(
+        `WITH hits AS (
+           SELECT food_id, rank AS within_score
+           FROM foods_fts
+           WHERE foods_fts MATCH ?
+           ORDER BY rank
+           LIMIT ?
+         )
+         SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+                f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
+         FROM hits h
+         JOIN foods f ON f.id = h.food_id
+         ORDER BY h.within_score, f.id`,
+        clause,
+        windowSize,
+      );
+    };
+
+    const mainPromise = runFtsQuery(plan.ftsClause);
+    const altPromises = (plan.alternateQueries ?? []).map((alt) => runFtsQuery(alt.ftsClause));
+
+    // Exact-match pinning via indexed normalized keys (independent of FTS window; handles both brand+name and name+brand order).
+    const shouldPinExact = !plan.isRelaxedFallback && plan.needle.length > 0;
+    const needleWords = plan.needle ? plan.needle.split(' ') : [];
+    const reversedNeedle = needleWords.length === 2 ? `${needleWords[1]} ${needleWords[0]}` : plan.needle;
+    const exactFoodPinPromise = shouldPinExact
+      ? this.db.getAllAsync<MinimalFoodRow>(
+          `SELECT id, name, brand, category, prep_state, search_priority,
+                  protein_g, carbs_g, sugar_g, fiber_g, serving_kcal
+           FROM foods f
+           WHERE (f.name_norm = ? OR f.brand_name_norm = ? OR f.brand_name_norm = ?)${intentAndClause}
+           ORDER BY f.search_priority DESC, f.id
+           LIMIT 64`,
+          plan.needle,
+          plan.needle,
+          reversedNeedle,
+          ...intentSql.params,
+        )
+      : Promise.resolve([] as MinimalFoodRow[]);
+
+    const exactAliasPinPromise = shouldPinExact && (await this.packHasAliases())
+      ? this.db.getAllAsync<MinimalFoodRow>(
+          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+                  f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
+           FROM food_aliases a
+           JOIN foods f ON f.id = a.food_id
+           WHERE a.alias_norm = ?${intentAndClause}
+           ORDER BY f.search_priority DESC, f.id
+           LIMIT 64`,
+          plan.needle,
+          ...intentSql.params,
+        )
+      : Promise.resolve([] as MinimalFoodRow[]);
+
+    const [rawMatchedRows, exactFoodPins, exactAliasPins, ...altRowBatches] = await Promise.all([
+      mainPromise,
+      exactFoodPinPromise,
+      exactAliasPinPromise,
+      ...altPromises,
+    ]);
+
+    const seenFoodIds = new Set<string>();
+    const matchedRows: {
+      id: string;
+      name: string;
+      brand: string | null;
+      category: string | null;
+      prep_state: string | null;
+      search_priority: number;
+      protein_g: number;
+      carbs_g: number;
+      sugar_g: number | null;
+      fiber_g: number | null;
+      serving_kcal: number;
+    }[] = [];
+
+    const pushRow = (row: MinimalFoodRow) => {
+      if (typeof row.id !== 'string' || seenFoodIds.has(row.id)) return;
+      seenFoodIds.add(row.id);
+      matchedRows.push({
+        id: row.id,
+        name: typeof row.name === 'string' ? row.name : '',
+        brand: typeof row.brand === 'string' ? row.brand : null,
+        category: typeof row.category === 'string' ? row.category : null,
+        prep_state: typeof row.prep_state === 'string' ? row.prep_state : null,
+        search_priority: typeof row.search_priority === 'number' && Number.isFinite(row.search_priority)
+          ? row.search_priority
+          : 0.5,
+        protein_g: typeof row.protein_g === 'number' && Number.isFinite(row.protein_g) ? row.protein_g : 0,
+        carbs_g: typeof row.carbs_g === 'number' && Number.isFinite(row.carbs_g) ? row.carbs_g : 0,
+        sugar_g: typeof row.sugar_g === 'number' && Number.isFinite(row.sugar_g) ? row.sugar_g : null,
+        fiber_g: typeof row.fiber_g === 'number' && Number.isFinite(row.fiber_g) ? row.fiber_g : null,
+        serving_kcal: typeof row.serving_kcal === 'number' && Number.isFinite(row.serving_kcal) ? row.serving_kcal : 0,
+      });
+    };
+
+    for (const row of rawMatchedRows) pushRow(row);
+    for (const batch of altRowBatches) {
+      for (const row of batch) pushRow(row);
+    }
+    for (const row of exactFoodPins) pushRow(row);
+    for (const row of exactAliasPins) pushRow(row);
+
+    const maxBranchHits = Math.max(rawMatchedRows.length, ...altRowBatches.map((b) => b.length));
+    if (matchedRows.length === 0) {
+      const empty = { hits: [], rawHitCount: maxBranchHits };
+      this.cacheScoredHits(cacheKey, empty);
+      return empty;
+    }
+
+    // Step 2: Fetch aliases ONLY for the capped candidate IDs (never re-run FTS MATCH).
+    const aliasesByFoodId = await this.fetchAliasesByIds(matchedRows.map((row) => row.id));
+
+    const total = matchedRows.length;
+    const scored: ScoredFtsHit[] = [];
+    for (let bm25Rank = 0; bm25Rank < matchedRows.length; bm25Rank++) {
+      const row = matchedRows[bm25Rank]!;
+      const rowInput = {
+        name: row.name,
+        brand: row.brand,
+        category: row.category,
+        aliases: aliasesByFoodId.get(row.id) ?? [],
+      };
+      let evaluated = evaluateFoodMatch(rowInput, {
+        needle: plan.needle,
+        requiredTokens: plan.requiredTokens,
+        softTokens: plan.softTokens,
+        isRelaxedFallback: plan.isRelaxedFallback,
+      });
+      // If compound join/split alternatives were queried, allow them as secondary (never outranking exact literal matches).
+      if (plan.alternateQueries && plan.alternateQueries.length > 0 && evaluated.matchedRequiredCount < plan.requiredTokens.length) {
+        for (const alt of plan.alternateQueries) {
+          const altEval = evaluateFoodMatch(rowInput, {
+            needle: alt.requiredTokens.map((t) => t.original).join(' '),
+            requiredTokens: alt.requiredTokens,
+            softTokens: plan.softTokens,
+            isRelaxedFallback: plan.isRelaxedFallback,
+          });
+          if (altEval.matchedRequiredCount >= alt.requiredTokens.length && altEval.matchClass < evaluated.matchClass) {
+            // Keep compound rewrites at least class 3 so literal exact/prefix matches always win.
+            const cappedClass = (altEval.matchClass < 3 ? 3 : altEval.matchClass) as SearchMatchClass;
+            evaluated = {
+              ...altEval,
+              matchClass: cappedClass,
+              matchTier: cappedClass <= 1 ? 0 : cappedClass === 2 ? 1 : cappedClass <= 5 ? 2 : 3,
+              matchedRequiredCount: Math.max(evaluated.matchedRequiredCount, plan.requiredTokens.length),
+            };
           }
         }
       }
-      const tier = Math.min(nameTier, bestAlias?.tier ?? 3) as SearchCandidate['matchTier'];
-      const matchedAlias = bestAlias && bestAlias.tier <= nameTier ? bestAlias.alias : null;
-      const prepStateMatch = prep !== undefined && row.prep_state === prep;
-      return {
-        id: row.id,
-        bm25Rank,
-        tier,
-        matchedAlias,
-        prepStateMatch,
-      };
-    });
+      // Enforce minimum token coverage (rejects script-split mismatches on strict path & single-word junk on multi-word fallback).
+      if (plan.requiredTokens.length > 0 && evaluated.matchedRequiredCount < plan.minRequiredMatches) {
+        continue;
+      }
 
-    scored.sort((a, b) =>
-      a.tier - b.tier ||
-      Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
-      a.bm25Rank - b.bm25Rank ||
-      a.id.localeCompare(b.id),
+      const bm25Percentile = ((total - bm25Rank) / Math.max(1, total)) * 8;
+      const withinPackScore = evaluated.coverageScore + row.search_priority * 6 + bm25Percentile;
+      const prepStateMatch = plan.prep !== undefined && row.prep_state === plan.prep;
+
+      scored.push({
+        id: row.id,
+        nameNorm: normalizeSearchText(row.name),
+        brandNorm: row.brand ? normalizeSearchText(row.brand) : '',
+        bm25Rank,
+        matchClass: evaluated.matchClass,
+        tier: evaluated.matchTier,
+        editDistance: evaluated.editDistance,
+        matchedVia: evaluated.matchedVia,
+        withinPackScore,
+        matchedAlias: evaluated.matchedAlias,
+        prepStateMatch,
+        isDuplicateName: false,
+        hasSameNamePeer: false,
+        proteinG: row.protein_g,
+        carbsG: row.carbs_g,
+        sugarG: row.sugar_g,
+        fiberG: row.fiber_g,
+        servingKcal: row.serving_kcal,
+      });
+    }
+
+    scored.sort(
+      (a, b) =>
+        a.matchClass - b.matchClass ||
+        Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
+        (plan.intent ? compareScoredByIntent(a, b, plan.intent.sortBy) : 0) ||
+        b.withinPackScore - a.withinPackScore ||
+        a.bm25Rank - b.bm25Rank ||
+        a.id.localeCompare(b.id),
     );
-    this.cacheScoredHits(cacheKey, scored);
-    return scored;
+
+    // Demote same-name duplicates within the pack BEFORE truncating to `limit`,
+    // so distinct dishes aren't crowded out of page 1 and Show More never reorders earlier hits.
+    const firstByKey = new Map<string, number>();
+    const primary: ScoredFtsHit[] = [];
+    const demoted: ScoredFtsHit[] = [];
+    for (const hit of scored) {
+      const key = `${hit.nameNorm}\0${hit.brandNorm}`;
+      const existingIdx = hit.nameNorm ? firstByKey.get(key) : undefined;
+      if (existingIdx !== undefined) {
+        const first = primary[existingIdx]!;
+        if (first.editDistance === 0 && hit.editDistance === 0 && first.tier === hit.tier) {
+          first.hasSameNamePeer = true;
+        }
+        demoted.push({ ...hit, isDuplicateName: true });
+      } else {
+        if (hit.nameNorm) firstByKey.set(key, primary.length);
+        primary.push(hit);
+      }
+    }
+    const finalScored = demoted.length > 0 ? [...primary, ...demoted] : primary;
+
+    const result = { hits: finalScored, rawHitCount: maxBranchHits };
+    this.cacheScoredHits(cacheKey, result);
+    return result;
+  }
+
+  /**
+   * Fast popularity-ordered sample foods (zero FTS; used for Today suggestions).
+   * Paginates past malformed or ineligible pantry/drink rows when `mealOnly` is enabled.
+   */
+  async listSampleFoods(limit: number, options: { mealOnly?: boolean } = {}): Promise<FoodRecord[]> {
+    if (!Number.isInteger(limit) || limit < 1) return [];
+    const whereClause = options.mealOnly
+      ? `WHERE kcal >= 40
+         AND lower(coalesce(category, '')) NOT GLOB '*oil*'
+         AND lower(coalesce(category, '')) NOT GLOB '*fat*'
+         AND lower(coalesce(category, '')) NOT GLOB '*condiment*'
+         AND lower(coalesce(category, '')) NOT GLOB '*spice*'
+         AND lower(coalesce(category, '')) NOT GLOB '*beverage*'
+         AND lower(coalesce(category, '')) NOT GLOB '*drink*'
+         AND lower(coalesce(category, '')) NOT GLOB '*water*'`
+      : '';
+
+    const chunkSize = Math.max(limit * 2, 24);
+    const foods: FoodRecord[] = [];
+    const seenIds = new Set<string>();
+    let offset = 0;
+
+    while (foods.length < limit) {
+      const rows = await this.db.getAllAsync<Record<string, unknown>>(
+        `SELECT * FROM foods ${whereClause} ORDER BY rowid LIMIT ? OFFSET ?`,
+        chunkSize,
+        offset,
+      );
+      if (rows.length === 0) break;
+      const validIds = rows.filter((r) => typeof r.id === 'string' && !seenIds.has(r.id)).map((r) => String(r.id));
+      const unitsById = validIds.length > 0 ? await this.fetchUnitsByIds(validIds) : new Map<string, FoodUnit[]>();
+      for (const row of rows) {
+        if (foods.length >= limit) break;
+        if (typeof row.id !== 'string' || seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+        try {
+          const parsed = this.parseFoodRow(row, unitsById.get(row.id) ?? []);
+          if (
+            options.mealOnly &&
+            ((parsed.nutrients.kcal ?? 0) < 40 ||
+              /oil|fat|condiment|spice|beverage|drink|water/i.test(parsed.category ?? '') ||
+              /\b(oil|butter|ghee|salt|water|coffee|tea)\b/i.test(parsed.name))
+          ) {
+            continue;
+          }
+          foods.push(parsed);
+        } catch {
+          // Isolate malformed rows and continue paginating.
+        }
+      }
+      if (rows.length < chunkSize) break;
+      offset += rows.length;
+    }
+    return foods;
   }
 
   async getById(id: string): Promise<FoodRecord | null> {
@@ -219,10 +648,142 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return row ? this.hydrate(row) : null;
   }
 
+  /** Executes a standalone nutrient-intent query against indexed v2 nutrient columns with exhaustion-safe pagination. */
+  async searchNutrientIntentOnly(intent: NutrientIntentQuery, limit: number): Promise<SearchCandidate[]> {
+    const { clause, params } = buildIntentSqlFilter(intent);
+    const whereSql = clause ? `WHERE ${clause}` : '';
+
+    let orderSql = 'ORDER BY search_priority DESC, id ASC';
+    switch (intent.sortBy) {
+      case 'protein_desc':
+        orderSql = 'ORDER BY protein_g DESC, serving_kcal ASC, id ASC';
+        break;
+      case 'carbs_asc':
+        orderSql = 'ORDER BY carbs_g ASC, protein_g DESC, id ASC';
+        break;
+      case 'serving_kcal_asc':
+        orderSql = 'ORDER BY serving_kcal ASC, protein_g DESC, id ASC';
+        break;
+      case 'fiber_desc':
+        orderSql = 'ORDER BY fiber_g DESC, serving_kcal ASC, id ASC';
+        break;
+      case 'sugar_asc':
+        orderSql = 'ORDER BY sugar_g ASC, serving_kcal ASC, id ASC';
+        break;
+    }
+
+    const chunkSize = Math.max(limit, 32);
+    const collected: SearchCandidate[] = [];
+    const seenIds = new Set<string>();
+    let offset = 0;
+
+    while (collected.length < limit) {
+      const rows = await this.db.getAllAsync<Record<string, unknown>>(
+        `SELECT * FROM foods ${whereSql} ${orderSql} LIMIT ? OFFSET ?`,
+        ...params,
+        chunkSize,
+        offset,
+      );
+      if (rows.length === 0) break;
+
+      const batchRows: { id: string; row: Record<string, unknown> }[] = [];
+      for (const row of rows) {
+        if (typeof row.id !== 'string' || seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+        batchRows.push({ id: row.id, row });
+      }
+
+      const unitsById = batchRows.length > 0
+        ? await this.fetchUnitsByIds(batchRows.map((entry) => entry.id))
+        : new Map<string, FoodUnit[]>();
+
+      for (const { id, row } of batchRows) {
+        if (collected.length >= limit) break;
+        try {
+          const food = this.parseFoodRow(row, unitsById.get(id) ?? []);
+          if (!matchesNutrientIntent(food, intent)) continue;
+          collected.push({
+            food,
+            bucket: this.bucket,
+            sourceLabel: this.meta.name,
+            packPriority: this.priority,
+            matchTier: 0,
+            matchClass: 0,
+            editDistance: 0,
+            matchedVia: 'intent',
+            withinPackScore: 100 - collected.length,
+            prepStateMatch: false,
+            withinPackRank: collected.length,
+            matchedAlias: null,
+          });
+        } catch {
+          // Isolate malformed rows so valid matches still paginate cleanly.
+        }
+      }
+      if (rows.length < chunkSize) break;
+      offset += rows.length;
+    }
+    return collected;
+  }
+
+  /** Runs a pre-built query plan (used by `FoodSourceRegistry` with the merged vocabulary). */
+  async searchPrepared(plan: PackSearchPlan, limit: number): Promise<SearchCandidate[]> {
+    if (!plan.ftsClause) return [];
+    let windowSize = computeCandidateWindow(limit);
+
+    while (true) {
+      const { hits: scored, rawHitCount } = await this.loadScoredHits(plan, windowSize);
+      const collected: SearchCandidate[] = [];
+      let cursor = 0;
+
+      while (collected.length < limit && cursor < scored.length) {
+        const needed = limit - collected.length;
+        const batchSize = Math.max(needed, 16);
+        const batch = scored.slice(cursor, cursor + batchSize);
+        cursor += batch.length;
+        const { rowsById, unitsById } = await this.fetchRowsAndUnitsByIds(batch.map((item) => item.id));
+        for (const item of batch) {
+          if (collected.length >= limit) break;
+          const fullRow = rowsById.get(item.id);
+          if (!fullRow) continue;
+          try {
+            const food = this.parseFoodRow(fullRow, unitsById.get(item.id) ?? []);
+            if (plan.intent && !matchesNutrientIntent(food, plan.intent)) continue;
+            collected.push({
+              food,
+              bucket: this.bucket,
+              sourceLabel: this.meta.name,
+              packPriority: this.priority,
+              matchTier: item.tier,
+              matchClass: item.matchClass,
+              editDistance: item.editDistance,
+              matchedVia: item.matchedVia,
+              withinPackScore: item.withinPackScore,
+              ...(item.isDuplicateName ? { isDuplicateName: true } : {}),
+              ...(item.hasSameNamePeer ? { hasSameNamePeer: true } : {}),
+              prepStateMatch: item.prepStateMatch,
+              withinPackRank: item.bm25Rank,
+              matchedAlias: item.matchedAlias,
+            });
+          } catch {
+            // Isolate individual malformed rows so valid matches still paginate cleanly.
+          }
+        }
+      }
+
+      // If we filled `limit`, or the FTS source itself wasn't saturated, or we hit the max safety cap, return.
+      if (collected.length >= limit || rawHitCount < windowSize || windowSize >= MAX_CANDIDATE_WINDOW) {
+        return collected;
+      }
+      windowSize = Math.min(MAX_CANDIDATE_WINDOW, windowSize * 2);
+    }
+  }
+
   async search(query: string, options: SearchOptions = {}): Promise<SearchCandidate[]> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
     if (options.kind === 'meal') return [];
+
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
       const orderSql = calorieQuery.isRange
@@ -238,15 +799,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
 
       while (collected.length < limit) {
         const rows = await this.db.getAllAsync<Record<string, unknown>>(
-          `SELECT * FROM (
-            SELECT foods.*,
-              CASE
-                WHEN basis = 'per_serving' THEN kcal
-                WHEN basis = 'per_100ml' THEN kcal * (CASE WHEN serving_ml > 0 THEN serving_ml ELSE 100.0 END) / 100.0
-                ELSE kcal * (CASE WHEN serving_g > 0 THEN serving_g ELSE 100.0 END) / 100.0
-              END AS serving_kcal
-            FROM foods
-          ) WHERE serving_kcal BETWEEN ? AND ? ${orderSql} LIMIT ? OFFSET ?`,
+          `SELECT * FROM foods WHERE serving_kcal BETWEEN ? AND ? ${orderSql} LIMIT ? OFFSET ?`,
           ...baseParams,
           chunkSize,
           offset,
@@ -260,39 +813,27 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
           batchRows.push({ id: row.id, row });
         }
 
-        // Load units outside schema validation catch so SQL/I/O failures surface to the registry.
-        const unitsById = new Map<string, FoodUnit[]>();
-        if (batchRows.length > 0) {
-          const ids = batchRows.map((entry) => entry.id);
-          for (let start = 0; start < ids.length; start += SQL_IN_BATCH_SIZE) {
-            const slice = ids.slice(start, start + SQL_IN_BATCH_SIZE);
-            const placeholders = slice.map(() => '?').join(',');
-            const unitRows = await this.db.getAllAsync<FoodUnit & { food_id: string }>(
-              `SELECT food_id, label, grams, ml FROM food_units WHERE food_id IN (${placeholders}) ORDER BY food_id, id`,
-              ...slice,
-            );
-            for (const unitRow of unitRows) {
-              if (typeof unitRow.food_id !== 'string') continue;
-              const unit: FoodUnit = { label: unitRow.label, grams: unitRow.grams, ml: unitRow.ml };
-              const list = unitsById.get(unitRow.food_id);
-              if (list) list.push(unit);
-              else unitsById.set(unitRow.food_id, [unit]);
-            }
-          }
-        }
+        const unitsById = batchRows.length > 0
+          ? await this.fetchUnitsByIds(batchRows.map((entry) => entry.id))
+          : new Map<string, FoodUnit[]>();
 
         for (const { id, row } of batchRows) {
           try {
             const food = this.parseFoodRow(row, unitsById.get(id) ?? []);
+            const tier = calorieMatchTier(defaultServingKcal(food), calorieQuery);
             collected.push({
               food,
               bucket: this.bucket,
               sourceLabel: this.meta.name,
               packPriority: this.priority,
-              matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
-              matchedAlias: null,
+              matchTier: tier,
+              matchClass: tier === 0 ? 0 : tier === 1 ? 2 : tier === 2 ? 4 : 8,
+              editDistance: 0,
+              matchedVia: 'calorie',
+              withinPackScore: 100 - collected.length,
               prepStateMatch: false,
               withinPackRank: collected.length,
+              matchedAlias: null,
             });
             if (collected.length >= limit) break;
           } catch {
@@ -305,55 +846,73 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       return collected;
     }
 
-    const fts = sanitizeFtsQuery(query);
-    if (!fts) return [];
-
-    const prep = preferredPreparation(query, options.preferredPrepState);
-    const scored = await this.loadScoredFtsHits(fts, query, prep);
-    if (scored.length === 0) return [];
-
-    const collected: SearchCandidate[] = [];
-    let cursor = 0;
-    while (collected.length < limit && cursor < scored.length) {
-      const needed = limit - collected.length;
-      const batch = scored.slice(cursor, cursor + Math.max(needed, 16));
-      cursor += batch.length;
-      const { rowsById, unitsById } = await this.fetchRowsAndUnitsByIds(batch.map((item) => item.id));
-      for (const item of batch) {
-        if (collected.length >= limit) break;
-        const fullRow = rowsById.get(item.id);
-        if (!fullRow) continue;
-        try {
-          const food = this.parseFoodRow(fullRow, unitsById.get(item.id) ?? []);
-          collected.push({
-            food,
-            bucket: this.bucket,
-            sourceLabel: this.meta.name,
-            packPriority: this.priority,
-            matchTier: item.tier,
-            matchedAlias: item.matchedAlias,
-            prepStateMatch: item.prepStateMatch,
-            withinPackRank: item.bm25Rank,
-          });
-        } catch {
-          // Isolate individual malformed rows so valid matches still paginate cleanly.
-        }
-      }
+    const intent = options.exactMeals ? null : parseNutrientIntentQuery(query, options.energyUnit);
+    if (intent && !intent.residualQuery) {
+      return this.searchNutrientIntentOnly(intent, limit);
     }
-    return collected;
+
+    const effectiveQuery = intent?.residualQuery || query;
+    const classified = classifyQueryTokens(effectiveQuery);
+    if (classified.required.length === 0) return [];
+
+    const allowFuzzy = !options.disableTypoCorrection && !options.exactMeals;
+    const isShortPrefix = classified.required.length === 1 && classified.required[0]!.length <= 2;
+    const vocab = allowFuzzy && !isShortPrefix ? await this.getLocalVocabIndex() : new MergedVocabIndex([], 0);
+    const expanded = classified.required.map((token, idx) =>
+      vocab.expandToken(token, {
+        isLast: idx === classified.required.length - 1,
+        allowFuzzy,
+      }),
+    );
+
+    const ftsClause = isShortPrefix
+      ? `({name} : ^${escapeFtsTerm(classified.required[0]!)}* OR {brand} : ^${escapeFtsTerm(classified.required[0]!)}*)`
+      : buildFtsMatchClause(expanded, 'AND');
+
+    const plan: PackSearchPlan = {
+      rawQuery: effectiveQuery,
+      needle: normalizeSearchText(effectiveQuery),
+      requiredTokens: expanded,
+      softTokens: classified.soft,
+      ftsClause,
+      prep: preferredPreparation(effectiveQuery, options.preferredPrepState),
+      vocabVersion: vocab.version,
+      isShortPrefix,
+      isRelaxedFallback: false,
+      minRequiredMatches: expanded.length,
+      intent,
+    };
+
+    const hits = await this.searchPrepared(plan, limit);
+    if (hits.length > 0 || expanded.length <= 1 || isShortPrefix) return hits;
+
+    const minFallbackMatches = expanded.length <= 2 ? 1 : Math.max(2, Math.ceil(expanded.length * 0.6));
+    const relaxedClause = buildFtsMatchClause(expanded, 'OR');
+    if (!relaxedClause || relaxedClause === ftsClause) return [];
+    return this.searchPrepared(
+      { ...plan, ftsClause: relaxedClause, isRelaxedFallback: true, minRequiredMatches: minFallbackMatches },
+      limit,
+    );
   }
+
   async lookupBarcode(code: NormalizedBarcode): Promise<FoodRecord | null> {
     const rows = await this.db.getAllAsync<{ food_id: string; raw_code: string; symbology: string; gtin14: string | null }>(
-      'SELECT food_id,raw_code,symbology,gtin14 FROM food_barcodes WHERE gtin14=? OR raw_code=? ORDER BY id', code.gtin14, code.rawCode);
+      'SELECT food_id,raw_code,symbology,gtin14 FROM food_barcodes WHERE gtin14=? OR raw_code=? ORDER BY id',
+      code.gtin14,
+      code.rawCode,
+    );
     for (const row of rows) {
       if (row.gtin14 === code.gtin14) return this.getById(row.food_id);
-      // Legacy raw-only rows still need symbology disambiguation (UPC-E != EAN-8).
-      // Normalize spelling variants such as UPC-E/upc_e rather than comparing strings.
       try {
         if (normalizeBarcode(row.raw_code, row.symbology).gtin14 === code.gtin14) return this.getById(row.food_id);
-      } catch { /* A malformed raw-only pack row cannot resolve this valid scan. */ }
+      } catch {
+        /* A malformed raw-only pack row cannot resolve this valid scan. */
+      }
     }
     return null;
   }
-  async close(): Promise<void> { await this.db.closeAsync(); }
+
+  async close(): Promise<void> {
+    await this.db.closeAsync();
+  }
 }

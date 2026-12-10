@@ -1,4 +1,5 @@
 import { parseCalorieQuery, type EnergyUnit } from '../../catalog/calorieQuery';
+import { parseNutrientIntentQuery } from '../../catalog/intentQuery';
 import type { SearchKind } from '../../catalog/types';
 import type { Quantity } from '../../domain';
 
@@ -37,11 +38,12 @@ export function isStaleQueryResults(
   return debouncing || resolvedKey !== normalized;
 }
 
-/** True when the catalog search will run in calorie-matching mode for this query. */
+/** True when the catalog search will run in calorie-matching or calorie-ceiling mode for this query. */
 export function isCalorieSearchQuery(liveQuery: string, energyUnit: EnergyUnit): boolean {
   const normalized = liveQuery.trim();
   if (!normalized) return false;
-  return parseCalorieQuery(normalized, energyUnit) !== null;
+  if (parseCalorieQuery(normalized, energyUnit) !== null) return true;
+  return parseNutrientIntentQuery(normalized, energyUnit)?.maxServingKcal !== undefined;
 }
 
 /**
@@ -273,18 +275,20 @@ export interface PaginatedSearchState {
   failedRequest: FailedPageRequest | null;
 }
 
-export function makeSearchScopeKey(query: string, kind: SearchKind = 'all'): string {
+export function makeSearchScopeKey(query: string, kind: SearchKind = 'all', exactOnly = false): string {
   const normalized = query.trim();
   if (!normalized) return '';
-  return kind === 'all' ? normalized : `${normalized}\0${kind}`;
+  const base = kind === 'all' ? normalized : `${normalized}\0${kind}`;
+  return exactOnly ? `${base}\0exact` : base;
 }
 
 export function createPaginatedSearchState(
   query: string,
   kind: SearchKind = 'all',
   config?: SearchDisclosureConfig,
+  exactOnly = false,
 ): PaginatedSearchState {
-  const scopeKey = makeSearchScopeKey(query, kind);
+  const scopeKey = makeSearchScopeKey(query, kind, exactOnly);
   return {
     scopeKey,
     disclosure: createInitialDisclosureState(scopeKey, config),
@@ -303,10 +307,11 @@ export function syncPaginatedSearchScope(
   query: string,
   kind: SearchKind = 'all',
   config?: SearchDisclosureConfig,
+  exactOnly = false,
 ): PaginatedSearchState {
-  const nextScopeKey = makeSearchScopeKey(query, kind);
+  const nextScopeKey = makeSearchScopeKey(query, kind, exactOnly);
   if (state.scopeKey === nextScopeKey) return state;
-  return createPaginatedSearchState(query, kind, config);
+  return createPaginatedSearchState(query, kind, config, exactOnly);
 }
 
 /**
@@ -364,10 +369,11 @@ export function planShowMoreTransition(
     hasMoreFromSource?: boolean | undefined;
     needsMoreFromSource?: boolean | undefined;
     config?: SearchDisclosureConfig | undefined;
+    exactOnly?: boolean | undefined;
   },
 ): { state: PaginatedSearchState; fetchTargetLimit: number | null } {
   const cfg = normalizeSearchDisclosureConfig(options?.config);
-  const current = syncPaginatedSearchScope(state, activeQuery, kind, cfg);
+  const current = syncPaginatedSearchScope(state, activeQuery, kind, cfg, Boolean(options?.exactOnly));
   if (current.pendingRequest !== null) {
     return { state: current, fetchTargetLimit: null };
   }

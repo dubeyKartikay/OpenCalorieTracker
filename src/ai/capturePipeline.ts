@@ -34,10 +34,24 @@ async function search(catalog: MealCaptureCatalog, query: string, prep?: FoodRec
   const result = await catalog.search(query, { limit: 6, exactMeals: true, ...(prep ? { preferredPrepState: prep } : {}) });
   return [...result.yours, ...result.database].slice(0, 6);
 }
-/** Only corpus-independent tiers count as evidence; BM25 scores cannot be compared across packs. */
-function strongMatch(candidates: SearchCandidate[]): boolean {
+function isConflictingPrep(requested: FoodRecord['prep_state'] | undefined, actual: FoodRecord['prep_state']): boolean {
+  if (!requested || requested === 'unknown' || actual === 'unknown') return false;
+  if (requested === 'raw') return actual !== 'raw';
+  return actual === 'raw';
+}
+
+/** Only exact (zero-edit), unambiguous, prep-compatible tiers count as evidence; BM25 scores cannot be compared across packs. */
+function strongMatch(candidates: SearchCandidate[], requestedPrep?: FoodRecord['prep_state']): boolean {
   const [first, second] = candidates;
   if (!first) return false;
+  if ((first.editDistance ?? 0) > 0) return false;
+  // Never auto-pick if another zero-edit peer shares the same name+brand+tier (even if demoted past slice 6).
+  if (first.hasSameNamePeer) return false;
+  if (candidates.some((c, idx) => idx > 0 && c.isDuplicateName && (c.editDistance ?? 0) === 0 && c.matchTier === first.matchTier)) {
+    return false;
+  }
+  // Never auto-pick a conflicting preparation state (e.g. cooked vs raw) for either Yours or Database items.
+  if (isConflictingPrep(requestedPrep, first.food.prep_state)) return false;
   if (first.bucket === 'yours' && first.matchTier === 0) return !(second?.bucket === 'yours' && second.matchTier === 0);
   return first.matchTier <= 1 && (!second || first.matchTier < second.matchTier);
 }
@@ -177,7 +191,9 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
   onStage?.('matching');
   const candidates = await Promise.all(extracted.items.map(item => search(catalog, item.query, item.prep_state)));
   if (signal?.aborted) throw new AIError('timeout');
-  const ambiguous = candidates.flatMap((list, item_index) => list.length && !strongMatch(list) ? [{ item_index, candidates: list }] : []);
+  const ambiguous = candidates.flatMap((list, item_index) =>
+    list.length && !strongMatch(list, extracted.items[item_index]?.prep_state) ? [{ item_index, candidates: list }] : [],
+  );
   const choices = new Map<number, number | null>();
   if (ambiguous.length) {
     const selection = await complete(provider, {

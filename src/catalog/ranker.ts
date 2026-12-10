@@ -1,65 +1,469 @@
-import type { PrepState } from '../domain';
+import type { FoodUnit, PrepState } from '../domain';
 import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery, type EnergyUnit } from './calorieQuery';
-import type { SearchCandidate } from './types';
+import {
+  classifyQueryTokens,
+  foldLatinDiacritics,
+  lightStem,
+  normalizeSearchText,
+  queryTokens,
+  type ExpandedToken,
+} from './fuzzyVocab';
+import { compareByNutrientIntent, parseNutrientIntentQuery } from './intentQuery';
+import type { SearchCandidate, SearchMatchClass, SearchMatchedVia } from './types';
 
-const ASCII_ONLY = /^[\x00-\x7F]*$/;
-const ASCII_TOKEN_RE = /[a-z0-9]+/g;
+export { foldLatinDiacritics, normalizeSearchText, queryTokens };
 
-export function normalizeSearchText(value: string): string {
-  if (typeof value !== 'string' || value.length === 0) return '';
-  if (ASCII_ONLY.test(value)) {
-    return value.toLowerCase().match(ASCII_TOKEN_RE)?.join(' ') ?? '';
-  }
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+export function matchClassToTier(matchClass: SearchMatchClass): SearchCandidate['matchTier'] {
+  if (matchClass <= 1) return 0;
+  if (matchClass === 2) return 1;
+  if (matchClass <= 5) return 2;
+  return 3;
 }
-export function queryTokens(query: string): string[] { return normalizeSearchText(query).split(' ').filter(Boolean); }
+
+/**
+ * Word-boundary aware tier check (preserved for backward-compatible callers/tests):
+ * - 0: exact normalized string match
+ * - 1: word-boundary phrase prefix ("egg" matches "egg salad", NOT "eggplant")
+ * - 2: every query token matches a word (or prefix of a word)
+ * - 3: partial / unmatched
+ */
 export function matchTierNormalized(name: string, needle: string, needleTokens: readonly string[]): SearchCandidate['matchTier'] {
   if (!needle) return 3;
   const normalized = normalizeSearchText(name);
   if (normalized === needle) return 0;
-  if (normalized.startsWith(needle)) return 1;
+  if (normalized.startsWith(`${needle} `)) return 1;
   const words = normalized ? normalized.split(' ') : [];
-  if (needleTokens.every((token) => words.some((word) => word.startsWith(token)))) return 2;
+  if (needleTokens.length === 1 && normalized.startsWith(needle)) {
+    return 2;
+  }
+  if (needleTokens.every((token) => words.some((word) => word === token || word.startsWith(token)))) return 2;
   return 3;
 }
+
 export function matchTier(name: string, query: string): SearchCandidate['matchTier'] {
   const needle = normalizeSearchText(query);
   if (!needle) return 3;
   return matchTierNormalized(name, needle, needle.split(' '));
 }
+
 export function preferredPreparation(query: string, explicit?: PrepState): PrepState | undefined {
   return explicit ?? (queryTokens(query).find((token) => ['raw', 'cooked', 'prepared'].includes(token)) as PrepState | undefined);
 }
+
+export interface ScoredMatch {
+  matchClass: SearchMatchClass;
+  matchTier: SearchCandidate['matchTier'];
+  editDistance: number;
+  matchedVia: SearchMatchedVia;
+  matchedAlias: string | null;
+  matchedRequiredCount: number;
+  coverageScore: number;
+}
+
+function evaluateFieldTokens(
+  words: readonly string[],
+  expandedTokens: readonly ExpandedToken[],
+): {
+  matchedCount: number;
+  exactWordCount: number;
+  stemOrSynCount: number;
+  prefixCount: number;
+  maxEditDist: number;
+  totalEditDist: number;
+  usedFuzzy: boolean;
+  usedSynonym: boolean;
+} {
+  let matchedCount = 0;
+  let exactWordCount = 0;
+  let stemOrSynCount = 0;
+  let prefixCount = 0;
+  let maxEditDist = 0;
+  let totalEditDist = 0;
+  let usedFuzzy = false;
+  let usedSynonym = false;
+
+  for (const exp of expandedTokens) {
+    let bestRank = 99;
+    let bestDist = 99;
+    let bestVia: 'exact' | 'stem' | 'synonym' | 'phonetic' | 'fuzzy' = 'fuzzy';
+
+    for (const v of exp.variants) {
+      let hit = false;
+      let rank = 99;
+      if (words.includes(v.term)) {
+        hit = true;
+        if (v.via === 'exact') rank = 0;
+        else if (v.via === 'stem') rank = 1;
+        else if (v.via === 'synonym') rank = 3;
+        else if (v.editDistance <= 1) rank = 4;
+        else rank = 5;
+      } else if (v.prefix && words.some((w) => w.startsWith(v.term))) {
+        hit = true;
+        rank = 2;
+      }
+      if (hit && (rank < bestRank || (rank === bestRank && v.editDistance < bestDist))) {
+        bestRank = rank;
+        bestDist = v.editDistance;
+        bestVia = v.via;
+      }
+    }
+
+    if (bestRank < 99) {
+      matchedCount++;
+      if (bestRank === 0) exactWordCount++;
+      else if (bestRank === 1 || bestRank === 3) stemOrSynCount++;
+      else if (bestRank === 2) prefixCount++;
+      if (bestDist > maxEditDist) maxEditDist = bestDist;
+      totalEditDist += bestDist;
+      if (bestVia === 'fuzzy' || bestVia === 'phonetic') usedFuzzy = true;
+      if (bestVia === 'synonym') usedSynonym = true;
+    }
+  }
+
+  return {
+    matchedCount,
+    exactWordCount,
+    stemOrSynCount,
+    prefixCount,
+    maxEditDist,
+    totalEditDist,
+    usedFuzzy,
+    usedSynonym,
+  };
+}
+
+/**
+ * Evaluates a food row (name, brand, category, aliases) against a prepared query plan
+ * and returns a pack-independent `SearchMatchClass` (0..8), editDistance, matched token count,
+ * and within-pack coverage score.
+ */
+export function evaluateFoodMatch(
+  input: {
+    name: string;
+    brand: string | null;
+    category: string | null;
+    aliases?: readonly string[];
+  },
+  query: {
+    needle: string;
+    requiredTokens: readonly ExpandedToken[];
+    softTokens: readonly string[];
+    isRelaxedFallback?: boolean;
+  },
+): ScoredMatch {
+  const { needle, requiredTokens, softTokens, isRelaxedFallback } = query;
+  const reqCount = requiredTokens.length;
+
+  const nameNorm = normalizeSearchText(input.name);
+  const brandNorm = input.brand ? normalizeSearchText(input.brand) : '';
+  const catNorm = input.category ? normalizeSearchText(input.category) : '';
+  const combinedNorm = brandNorm ? `${brandNorm} ${nameNorm}` : nameNorm;
+  const reverseCombinedNorm = brandNorm ? `${nameNorm} ${brandNorm}` : nameNorm;
+
+  const nameWords = nameNorm ? nameNorm.split(' ') : [];
+  const brandWords = brandNorm ? brandNorm.split(' ') : [];
+  const fullWords = brandWords.length > 0 ? [...nameWords, ...brandWords] : nameWords;
+
+  let softBonus = 0;
+  if (softTokens.length > 0) {
+    for (const s of softTokens) {
+      if (fullWords.includes(s)) softBonus += 1.5;
+    }
+  }
+
+  const extraWords = Math.max(0, nameWords.length - Math.max(1, reqCount));
+  const conciseness = Math.max(0, 12 - extraWords * 2.0) + softBonus;
+
+  // Require an ACTUAL stem transformation on a single-token query without soft tokens ("rotis" -> "roti"),
+  // never firing when soft tokens stripped the query (e.g. "raw rice" must NOT give cooked "Rice" class 1).
+  const singleToken = reqCount === 1 ? requiredTokens[0]!.original : '';
+  const stemmedSingle = singleToken ? lightStem(singleToken) : '';
+  const hasRealStem = reqCount === 1 && softTokens.length === 0 && stemmedSingle !== singleToken && needle === singleToken;
+
+  const fullEval = evaluateFieldTokens(fullWords, requiredTokens);
+  const nameEval = evaluateFieldTokens(nameWords, requiredTokens);
+  const usedBrand = brandWords.length > 0 && fullEval.matchedCount > nameEval.matchedCount;
+
+  let bestClass: SearchMatchClass = 8;
+  let editDistance = 0;
+  let matchedVia: SearchMatchedVia = usedBrand ? 'brand' : 'name';
+  let matchedAlias: string | null = null;
+  let maxMatchedRequired = fullEval.matchedCount;
+
+  if (needle && (nameNorm === needle || combinedNorm === needle || reverseCombinedNorm === needle)) {
+    bestClass = 0;
+    matchedVia = nameNorm === needle ? 'name' : 'brand';
+    maxMatchedRequired = reqCount;
+  } else if (hasRealStem && nameNorm === stemmedSingle) {
+    bestClass = 1;
+    matchedVia = 'name';
+    maxMatchedRequired = reqCount;
+  } else if (
+    needle &&
+    (nameNorm.startsWith(`${needle} `) || combinedNorm.startsWith(`${needle} `) || reverseCombinedNorm.startsWith(`${needle} `))
+  ) {
+    bestClass = 2;
+    matchedVia = nameNorm.startsWith(`${needle} `) ? 'name' : 'brand';
+    maxMatchedRequired = reqCount;
+  } else if (reqCount > 0 && fullEval.matchedCount === reqCount) {
+    if (!fullEval.usedFuzzy && !fullEval.usedSynonym) {
+      if (fullEval.prefixCount === 0) {
+        bestClass = 3;
+        matchedVia = usedBrand ? 'brand' : 'name';
+      } else {
+        bestClass = 4;
+        matchedVia = usedBrand ? 'brand' : 'name';
+      }
+    } else if (!fullEval.usedFuzzy && fullEval.usedSynonym) {
+      bestClass = 5;
+      matchedVia = 'synonym';
+    } else if (fullEval.maxEditDist <= 1) {
+      bestClass = 6;
+      editDistance = Math.max(1, fullEval.maxEditDist);
+      matchedVia = 'fuzzy';
+    } else {
+      bestClass = 7;
+      editDistance = fullEval.maxEditDist;
+      matchedVia = 'fuzzy';
+    }
+  }
+
+  // Check aliases (exact alias -> class 1; non-exact alias/fuzzy -> class 5..7).
+  if (input.aliases && input.aliases.length > 0) {
+    for (const alias of input.aliases) {
+      const aliasNorm = normalizeSearchText(alias);
+      if (!aliasNorm) continue;
+      if (needle && aliasNorm === needle) {
+        maxMatchedRequired = reqCount;
+        if (1 < bestClass) {
+          bestClass = 1;
+          editDistance = 0;
+          matchedVia = 'alias';
+          matchedAlias = alias;
+        } else if (bestClass === 1 && matchedAlias === null && matchedVia !== 'name') {
+          matchedAlias = alias;
+        }
+        break;
+      }
+      const aliasWords = aliasNorm.split(' ');
+      const aliasEval = evaluateFieldTokens(aliasWords, requiredTokens);
+      if (aliasEval.matchedCount > maxMatchedRequired) maxMatchedRequired = aliasEval.matchedCount;
+      if (bestClass > 5 && reqCount > 0 && aliasEval.matchedCount === reqCount) {
+        const aliasClass: SearchMatchClass = !aliasEval.usedFuzzy
+          ? 5
+          : aliasEval.maxEditDist <= 1
+            ? 6
+            : 7;
+        if (aliasClass < bestClass) {
+          bestClass = aliasClass;
+          editDistance = aliasEval.usedFuzzy ? Math.max(1, aliasEval.maxEditDist) : 0;
+          matchedVia = aliasEval.usedFuzzy ? 'fuzzy' : 'alias';
+          matchedAlias = alias;
+        }
+      }
+    }
+  }
+
+  // Check category match if still weak (e.g. "indian dessert", "beverage", "salad").
+  if (bestClass > 5 && catNorm && reqCount > 0) {
+    const combinedWithCat = [...fullWords, ...catNorm.split(' ')];
+    const catEval = evaluateFieldTokens(combinedWithCat, requiredTokens);
+    if (catEval.matchedCount > maxMatchedRequired) maxMatchedRequired = catEval.matchedCount;
+    if (catEval.matchedCount === reqCount && !catEval.usedFuzzy) {
+      bestClass = 5;
+      editDistance = 0;
+      matchedVia = 'category';
+    }
+  }
+
+  if (isRelaxedFallback && bestClass < 8 && maxMatchedRequired < reqCount) {
+    bestClass = 8;
+  }
+
+  // Reward matching the exact corrected phrase / prefix / word order within the same matchClass.
+  const correctedNeedle = requiredTokens.map((t) => t.correction ?? t.original).join(' ');
+  let phraseOrderBonus = 0;
+  if (correctedNeedle) {
+    if (nameNorm === correctedNeedle || combinedNorm === correctedNeedle) phraseOrderBonus = 10;
+    else if (nameNorm.startsWith(`${correctedNeedle} `) || combinedNorm.startsWith(`${correctedNeedle} `)) phraseOrderBonus = 5;
+    else if (requiredTokens.length >= 2) {
+      let prevIdx = -1;
+      let ordered = true;
+      for (const exp of requiredTokens) {
+        const idx = nameWords.findIndex((w, pos) => pos > prevIdx && exp.variants.some((v) => w === v.term || (v.prefix && w.startsWith(v.term))));
+        if (idx === -1) { ordered = false; break; }
+        prevIdx = idx;
+      }
+      if (ordered) phraseOrderBonus = 2;
+    }
+  }
+
+  const aliasPenalty = matchedVia === 'alias' && matchedAlias && matchedAlias.length > 40 ? -4 : 0;
+  const wordCoverageRatio = reqCount > 0 ? maxMatchedRequired / reqCount : 0;
+  const coverageScore = conciseness + wordCoverageRatio * 10 + phraseOrderBonus + aliasPenalty - fullEval.totalEditDist * 3;
+
+  return {
+    matchClass: bestClass,
+    matchTier: matchClassToTier(bestClass),
+    editDistance,
+    matchedVia,
+    matchedAlias,
+    matchedRequiredCount: maxMatchedRequired,
+    coverageScore,
+  };
+}
+
+function effectiveMatchClass(candidate: SearchCandidate): SearchMatchClass {
+  if (candidate.matchClass !== undefined) return candidate.matchClass;
+  if (candidate.matchTier === 0) return candidate.matchedAlias ? 1 : 0;
+  if (candidate.matchTier === 1) return 2;
+  if (candidate.matchTier === 2) return 3;
+  return 8;
+}
+
 export function rankCandidates(
   candidates: readonly SearchCandidate[],
   query: string,
   preferredPrepState?: PrepState,
-  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean },
+  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean; allowIntentMatch?: boolean },
 ): SearchCandidate[] {
   const calorieQuery = options?.allowCalorieMatch === false ? null : parseCalorieQuery(query, options?.energyUnit);
   if (calorieQuery) {
-    return candidates.map((candidate) => ({
-      ...candidate,
-      matchTier: calorieMatchTier(defaultServingKcal(candidate.food), calorieQuery),
-      prepStateMatch: false,
-    })).sort((a, b) =>
-      Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
-      compareCalorieFoods(a.food, b.food, calorieQuery) ||
-      a.packPriority - b.packPriority || a.withinPackRank - b.withinPackRank ||
-      (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') || a.food.id.localeCompare(b.food.id));
+    return candidates
+      .map((candidate) => ({
+        ...candidate,
+        matchTier: calorieMatchTier(defaultServingKcal(candidate.food), calorieQuery),
+        prepStateMatch: false,
+      }))
+      .sort(
+        (a, b) =>
+          Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
+          compareCalorieFoods(a.food, b.food, calorieQuery) ||
+          a.packPriority - b.packPriority ||
+          (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') ||
+          a.withinPackRank - b.withinPackRank ||
+          a.food.id.localeCompare(b.food.id),
+      );
   }
-  const prep = preferredPreparation(query, preferredPrepState);
-  return candidates.map((candidate) => ({
-    ...candidate,
-    matchTier: Math.min(matchTier(candidate.food.name, query), candidate.matchedAlias === null ? 3 : matchTier(candidate.matchedAlias, query)) as SearchCandidate['matchTier'],
-    prepStateMatch: prep !== undefined && candidate.food.prep_state === prep,
-  })).sort((a, b) =>
-    Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
-    a.matchTier - b.matchTier || Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
-    a.packPriority - b.packPriority || a.withinPackRank - b.withinPackRank ||
-    (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') || a.food.id.localeCompare(b.food.id));
+
+  const intentQuery = options?.allowIntentMatch === false ? null : parseNutrientIntentQuery(query, options?.energyUnit);
+  if (intentQuery && !intentQuery.residualQuery) {
+    return [...candidates].sort(
+      (a, b) =>
+        Number(a.bucket === 'database') - Number(b.bucket === 'database') ||
+        compareByNutrientIntent(a.food, b.food, intentQuery.sortBy) ||
+        a.packPriority - b.packPriority ||
+        (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '') ||
+        a.withinPackRank - b.withinPackRank ||
+        a.food.id.localeCompare(b.food.id),
+    );
+  }
+
+  const effectiveQuery = intentQuery?.residualQuery || query;
+  const prep = preferredPreparation(effectiveQuery, preferredPrepState);
+  const { required, soft } = classifyQueryTokens(effectiveQuery);
+  const needle = normalizeSearchText(effectiveQuery);
+  const fallbackExpanded: ExpandedToken[] = required.map((token, idx) => ({
+    original: token,
+    variants: [{ term: token, editDistance: 0, via: 'exact', prefix: idx === required.length - 1 && token.length >= 1 }],
+    correction: null,
+  }));
+
+  return candidates
+    .map((candidate) => {
+      if (candidate.matchClass !== undefined) {
+        return {
+          ...candidate,
+          prepStateMatch: prep !== undefined ? candidate.food.prep_state === prep : candidate.prepStateMatch,
+        };
+      }
+      const scored = evaluateFoodMatch(
+        {
+          name: candidate.food.name,
+          brand: candidate.food.brand,
+          category: candidate.food.category,
+          ...(candidate.matchedAlias ? { aliases: [candidate.matchedAlias] } : {}),
+        },
+        { needle, requiredTokens: fallbackExpanded, softTokens: soft },
+      );
+      return {
+        ...candidate,
+        matchClass: scored.matchClass,
+        matchTier: scored.matchTier,
+        editDistance: scored.editDistance,
+        matchedVia: scored.matchedVia,
+        prepStateMatch: prep !== undefined && candidate.food.prep_state === prep,
+      };
+    })
+    .sort((a, b) => {
+      // Strictly total, mathematically transitive lexicographic ordering:
+      // 1. Yours before Database
+      const bucketDiff = Number(a.bucket === 'database') - Number(b.bucket === 'database');
+      if (bucketDiff !== 0) return bucketDiff;
+      // 2. Non-demoted before same-name demoted duplicates
+      const dupDiff = Number(Boolean(a.isDuplicateName)) - Number(Boolean(b.isDuplicateName));
+      if (dupDiff !== 0) return dupDiff;
+      // 3. Pack-independent matchClass (never cross-pack BM25)
+      const classDiff = effectiveMatchClass(a) - effectiveMatchClass(b);
+      if (classDiff !== 0) return classDiff;
+      // 4. Preferred prep state
+      const prepDiff = Number(b.prepStateMatch) - Number(a.prepStateMatch);
+      if (prepDiff !== 0) return prepDiff;
+      // 5. Nutrient intent sort (when combined with text, e.g. "high protein chowder")
+      if (intentQuery) {
+        const intentDiff = compareByNutrientIntent(a.food, b.food, intentQuery.sortBy);
+        if (intentDiff !== 0) return intentDiff;
+      }
+      // 6. Pack priority
+      const prioDiff = a.packPriority - b.packPriority;
+      if (prioDiff !== 0) return prioDiff;
+      // 7. Pack ID grouping (guarantees transitivity before comparing pack-local scores)
+      const packDiff = (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '');
+      if (packDiff !== 0) return packDiff;
+      // 8. Pack-local score (only compares rows within the exact same pack)
+      const scoreA = a.withinPackScore ?? 0;
+      const scoreB = b.withinPackScore ?? 0;
+      if (scoreA !== scoreB) return scoreB - scoreA;
+      // 9. Deterministic tie-breakers
+      return a.withinPackRank - b.withinPackRank || a.food.id.localeCompare(b.food.id);
+    });
 }
 
-export function mergeFoodUnits(base: import('../domain').FoodUnit[], personal: import('../domain').FoodUnit[]): import('../domain').FoodUnit[] {
+/**
+ * Demotes same-name duplicates (same normalized name + brand) that appear after
+ * the highest-ranked representative, without hiding distinct-nutrition variants.
+ * Also marks the primary representative with `hasSameNamePeer: true` when another
+ * zero-edit peer shares its matchTier so AI `strongMatch` never auto-picks ambiguously.
+ */
+export function demoteDuplicateNames(candidates: readonly SearchCandidate[]): SearchCandidate[] {
+  const firstByKey = new Map<string, number>();
+  const primary: SearchCandidate[] = [];
+  const demoted: SearchCandidate[] = [];
+
+  for (const candidate of candidates) {
+    const nameKey = normalizeSearchText(candidate.food.name);
+    const brandKey = candidate.food.brand ? normalizeSearchText(candidate.food.brand) : '';
+    const key = `${nameKey}\0${brandKey}`;
+    const existingIdx = nameKey ? firstByKey.get(key) : undefined;
+    if (existingIdx !== undefined) {
+      const first = primary[existingIdx]!;
+      if (
+        (first.editDistance ?? 0) === 0 &&
+        (candidate.editDistance ?? 0) === 0 &&
+        first.matchTier === candidate.matchTier &&
+        !first.hasSameNamePeer
+      ) {
+        primary[existingIdx] = { ...first, hasSameNamePeer: true };
+      }
+      demoted.push({ ...candidate, isDuplicateName: true });
+    } else {
+      if (nameKey) firstByKey.set(key, primary.length);
+      primary.push(candidate.isDuplicateName ? { ...candidate, isDuplicateName: false } : candidate);
+    }
+  }
+  return demoted.length > 0 ? [...primary, ...demoted] : primary;
+}
+
+export function mergeFoodUnits(base: FoodUnit[], personal: FoodUnit[]): FoodUnit[] {
   return [...new Map([...base, ...personal].map((unit) => [unit.label, unit])).values()];
 }

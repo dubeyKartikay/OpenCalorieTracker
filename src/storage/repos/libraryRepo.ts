@@ -94,6 +94,25 @@ export class LibraryRepo {
   }
   async listLearnedPortions(key: string): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions WHERE food_key=? ORDER BY use_count DESC,last_used_at DESC,unit,amount', key); }
   async listAllLearnedPortions(): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions ORDER BY use_count DESC,last_used_at DESC,unit,amount'); }
+  async listLearnedPortionStatsForKeys(keys: readonly string[]): Promise<Map<string, { useCount: number; lastUsedAt: string }>> {
+    const uniqueKeys = [...new Set(keys)];
+    const map = new Map<string, { useCount: number; lastUsedAt: string }>();
+    if (uniqueKeys.length === 0) return map;
+    const chunkSize = 200;
+    for (let offset = 0; offset < uniqueKeys.length; offset += chunkSize) {
+      const chunk = uniqueKeys.slice(offset, offset + chunkSize);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = await this.db.getAllAsync<{ food_key: string; use_count: number; last_used_at: string }>(
+        `SELECT food_key, SUM(use_count) AS use_count, MAX(last_used_at) AS last_used_at
+         FROM learned_portions WHERE food_key IN (${placeholders}) GROUP BY food_key`,
+        ...chunk,
+      );
+      for (const row of rows) {
+        map.set(row.food_key, { useCount: Number(row.use_count) || 0, lastUsedAt: row.last_used_at });
+      }
+    }
+    return map;
+  }
   async deleteLearnedPortion(key: string, quantity: Quantity): Promise<void> { await this.db.runAsync('DELETE FROM learned_portions WHERE food_key=? AND unit=? AND amount=?', key, quantity.unit, quantity.amount); }
 }
 export const createLibraryRepo = (db: SqlDatabase) => new LibraryRepo(db);

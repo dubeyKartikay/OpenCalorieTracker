@@ -763,6 +763,7 @@ export interface UsePaginatedFoodSearchOptions {
   debounceMs?: number | undefined;
   kind?: SearchKind | undefined;
   config?: SearchDisclosureConfig | undefined;
+  disableTypoCorrection?: boolean | undefined;
 }
 
 export interface ShowMoreRequest {
@@ -793,8 +794,9 @@ export function usePaginatedFoodSearch(
 ) {
   const { controller } = useAppRuntime();
   const revision = controller.getRevision();
-  const debounceMs = options?.debounceMs ?? 180;
+  const debounceMs = options?.debounceMs ?? 100;
   const kind: SearchKind = options?.kind ?? 'all';
+  const disableTypoCorrection = Boolean(options?.disableTypoCorrection);
   const yoursInitial = options?.config?.yoursInitial;
   const yoursStep = options?.config?.yoursStep;
   const databaseInitial = options?.config?.databaseInitial;
@@ -807,14 +809,14 @@ export function usePaginatedFoodSearch(
   const normalized = query.trim();
   const debounced = useDebouncedValue(normalized, debounceMs);
   const debouncing = normalized !== debounced;
-  const activeScopeKey = makeSearchScopeKey(normalized, kind);
-  const debouncedScopeKey = makeSearchScopeKey(debounced, kind);
+  const activeScopeKey = makeSearchScopeKey(normalized, kind, disableTypoCorrection);
+  const debouncedScopeKey = makeSearchScopeKey(debounced, kind, disableTypoCorrection);
 
   const [pagination, setPagination] = useState<PaginatedSearchState>(
-    () => createPaginatedSearchState(normalized, kind, config),
+    () => createPaginatedSearchState(normalized, kind, config, disableTypoCorrection),
   );
   const [lastRevision, setLastRevision] = useState(revision);
-  let syncedPagination = syncPaginatedSearchScope(pagination, normalized, kind, config);
+  let syncedPagination = syncPaginatedSearchScope(pagination, normalized, kind, config, disableTypoCorrection);
   if (revision !== lastRevision) {
     setLastRevision(revision);
     syncedPagination = clearPendingShowMore(syncedPagination);
@@ -888,7 +890,11 @@ export function usePaginatedFoodSearch(
     }
 
     controller
-      .search(debounced, { limit: fetchLimit, ...(kind !== 'all' ? { kind } : {}) })
+      .search(debounced, {
+        limit: fetchLimit,
+        ...(kind !== 'all' ? { kind } : {}),
+        ...(disableTypoCorrection ? { disableTypoCorrection: true } : {}),
+      })
       .then(result => {
         if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
         committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: fetchLimit };
@@ -906,7 +912,7 @@ export function usePaginatedFoodSearch(
       });
 
     return () => { active = false; };
-  }, [config.fetchStep, controller, debounced, debouncedScopeKey, kind, revision]);
+  }, [config.fetchStep, controller, debounced, debouncedScopeKey, disableTypoCorrection, kind, revision]);
 
   const resolvedEmpty = !debounced;
   const isMainRefreshing = !resolvedEmpty
@@ -924,6 +930,7 @@ export function usePaginatedFoodSearch(
         hasMoreFromSource: request.hasMoreFromSource,
         needsMoreFromSource: request.needsMoreFromSource,
         config,
+        exactOnly: disableTypoCorrection,
       },
     );
     // Do not start a source-backed page fetch while a main/revision refresh is settling.
@@ -937,7 +944,11 @@ export function usePaginatedFoodSearch(
     const requestScopeKey = debouncedScopeKey;
     const requestRevision = revision;
     controller
-      .search(debounced, { limit: fetchTargetLimit, ...(kind !== 'all' ? { kind } : {}) })
+      .search(debounced, {
+        limit: fetchTargetLimit,
+        ...(kind !== 'all' ? { kind } : {}),
+        ...(disableTypoCorrection ? { disableTypoCorrection: true } : {}),
+      })
       .then(result => {
         if (
           !mountedRef.current
@@ -964,7 +975,7 @@ export function usePaginatedFoodSearch(
         const message = reason instanceof Error ? reason.message : String(reason);
         setPagination(prev => failShowMore(prev, requestScopeKey, message));
       });
-  }, [config, controller, debounced, debouncedScopeKey, debouncing, isMainRefreshing, kind, normalized, revision]);
+  }, [config, controller, debounced, debouncedScopeKey, debouncing, disableTypoCorrection, isMainRefreshing, kind, normalized, revision]);
 
   const reset = useCallback(() => {
     loadMoreRunIdRef.current += 1;
@@ -1001,6 +1012,7 @@ export function usePaginatedFoodSearch(
     database: effectiveValue?.database ?? EMPTY_SEARCH_CANDIDATES,
     hasMoreYours: effectiveValue?.hasMoreYours ?? false,
     hasMoreDatabase: effectiveValue?.hasMoreDatabase ?? false,
+    correctedQuery: effectiveValue?.correctedQuery ?? null,
     disclosure: syncedPagination.disclosure,
     config,
     showMore,

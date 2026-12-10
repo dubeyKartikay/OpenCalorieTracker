@@ -114,9 +114,9 @@ describe('pack validation, safe FTS5 and hydration', () => {
     await expect(validatePackDatabase(empty)).rejects.toThrow('missing table');
     const db = scope.open();
     await buildFixturePack(db, meta(), [{ food: food() }]);
-    await db.execAsync('UPDATE pack_meta SET schema_version=2');
+    await db.execAsync('UPDATE pack_meta SET schema_version=99');
     await expect(validatePackDatabase(db)).rejects.toThrow('Unsupported');
-    await db.execAsync("UPDATE pack_meta SET schema_version=1,attribution_url='bad'");
+    await db.execAsync("UPDATE pack_meta SET schema_version=2,attribution_url='bad'");
     await expect(validatePackDatabase(db)).rejects.toThrow();
     await db.execAsync('UPDATE pack_meta SET attribution_url=NULL; DROP TABLE foods_fts; CREATE TABLE foods_fts(food_id,name,brand,aliases)');
     await expect(validatePackDatabase(db)).rejects.toThrow('FTS5');
