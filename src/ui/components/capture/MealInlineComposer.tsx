@@ -875,6 +875,7 @@ export function MealComposerField({
     enabled: Boolean(liveQuery),
     energyUnit: unit,
     meals: mealSections,
+    includePins: false,
   });
   const resultsScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const resultsScrollOffsetRef = useRef(0);
@@ -991,6 +992,7 @@ export function MealComposerField({
               meal={meal}
               date={date}
               shared={sharedContext}
+              allowSwipeToPin={false}
               expandedKey={expandedFoodKey}
               preferDefaultPortion={isCalorieSearch}
               resetPortionOnCollapse
