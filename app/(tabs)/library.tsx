@@ -210,6 +210,7 @@ export default function Library() {
         date={targetDate}
         searchResult={typing}
         shared={sharedContext}
+        allowSwipeToPin
         expanded={expanded === key}
         onEnsureVisible={ensureVisible}
         onClose={() => closeRowKey(key)}
@@ -300,6 +301,7 @@ export default function Library() {
             meal={meal}
             date={targetDate}
             shared={sharedContext}
+            allowSwipeToPin
             expandedKey={activeSearchExpanded}
             preferDefaultPortion={isCalorieSearch}
             disabled={staleQuery}
