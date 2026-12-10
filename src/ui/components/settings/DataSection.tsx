@@ -27,24 +27,32 @@ interface WireRowConfig {
 
 /** Full-width SVG Air-Gap Schematic whose knife-switches visually snap closed or lift open. */
 function AirGapSchematic({
-  healthWrite,
-  healthRead,
+  healthWriteActive,
+  healthReadActive,
+  healthPendingPermission,
   healthAvailable,
   barcodeOff,
-  aiConnected,
+  aiLive,
+  aiConsentOff,
 }: {
-  healthWrite: boolean;
-  healthRead: boolean;
+  healthWriteActive: boolean;
+  healthReadActive: boolean;
+  healthPendingPermission: boolean;
   healthAvailable: boolean;
   barcodeOff: boolean;
-  aiConnected: boolean;
+  aiLive: boolean;
+  aiConsentOff: boolean;
 }) {
-  const healthActive = healthAvailable && (healthWrite || healthRead);
+  const healthActive = healthAvailable && (healthWriteActive || healthReadActive);
   const healthSub = !healthAvailable
     ? 'Unavailable'
     : healthActive
-      ? [healthWrite ? '↑ Macros' : null, healthRead ? '↓ Weight' : null].filter(Boolean).join(' · ')
-      : 'Disconnected';
+      ? [healthWriteActive ? '↑ Macros' : null, healthReadActive ? '↓ Weight' : null]
+          .filter(Boolean)
+          .join(' · ')
+      : healthPendingPermission
+        ? 'Permission needed'
+        : 'Disconnected';
 
   const wires: readonly WireRowConfig[] = [
     {
@@ -63,10 +71,14 @@ function AirGapSchematic({
     },
     {
       y: 146,
-      active: aiConnected,
+      active: aiLive,
       activeColor: colors.accent,
       title: 'OpenAI',
-      subtitle: aiConnected ? 'Meal input · on tap' : 'Open (off)',
+      subtitle: aiLive
+        ? 'Meal input & matches · on tap'
+        : aiConsentOff
+          ? 'Open (consent off)'
+          : 'Open (off)',
     },
   ];
 
@@ -235,8 +247,12 @@ export function DataSection({ preferences }: DataSectionProps) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [preview, setPreview] = useState<ReturnType<typeof controller.previewRestore> | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
-  const [savedPath, setSavedPath] = useState('');
-  const [lastExport, setLastExport] = useState<{ contents: string; filename: string } | null>(null);
+  const [replaceArmed, setReplaceArmed] = useState(false);
+  const [completedExport, setCompletedExport] = useState<{
+    contents: string;
+    filename: string;
+    savedPath: string;
+  } | null>(null);
   const [backupMessage, setBackupMessage] = useState('');
   const [csv, setCsv] = useState('');
 
@@ -245,13 +261,19 @@ export function DataSection({ preferences }: DataSectionProps) {
   const [deleted, setDeleted] = useState(false);
 
   const available = health.value?.capability.available === true;
-  const healthConnected = !!(
-    health.value?.permissions.nutritionWrite || health.value?.permissions.weightRead
-  );
+  const healthWriteGranted = Boolean(health.value?.permissions.nutritionWrite);
+  const healthReadGranted = Boolean(health.value?.permissions.weightRead);
+  const healthConnected = healthWriteGranted || healthReadGranted;
   const healthWrite = preferences?.healthNutritionWriteEnabled ?? false;
   const healthRead = preferences?.healthWeightReadEnabled ?? false;
+  const healthWriteActive = available && healthWrite && healthWriteGranted;
+  const healthReadActive = available && healthRead && healthReadGranted;
+  const healthPendingPermission =
+    available && ((healthWrite && !healthWriteGranted) || (healthRead && !healthReadGranted));
   const barcodeOff = preferences?.allowLiveOffLookup ?? false;
-  const aiConnected = ai.value != null && ai.value.mode !== 'disconnected';
+  const aiHasCredentials = ai.value != null && ai.value.mode !== 'disconnected';
+  const aiLive = aiHasCredentials && Boolean(ai.value?.consentAccepted);
+  const aiConsentOff = aiHasCredentials && !ai.value?.consentAccepted;
 
   const handleConnectHealth = () => {
     const scopes: HealthPermissionScope[] = [];
@@ -279,6 +301,8 @@ export function DataSection({ preferences }: DataSectionProps) {
   const updateJson = (text: string) => {
     setJson(text);
     setPreview(null);
+    setRestoreMode('merge');
+    setReplaceArmed(false);
     setBackupMessage('');
   };
 
@@ -286,10 +310,10 @@ export function DataSection({ preferences }: DataSectionProps) {
     void action.run(async () => {
       const filename = 'open-calorie-tracker-backup-v2.json';
       const exported = await controller.exportJson();
+      const savedPath = await runtime.saveBackup(exported, filename);
       updateJson(exported);
-      setLastExport({ contents: exported, filename });
       setCsv('');
-      setSavedPath(await runtime.saveBackup(exported, filename));
+      setCompletedExport({ contents: exported, filename, savedPath });
       hapticSuccess();
     });
   };
@@ -301,9 +325,9 @@ export function DataSection({ preferences }: DataSectionProps) {
         kind === 'diary'
           ? await controller.exportDiaryCsv()
           : await controller.exportWeightCsv();
+      const savedPath = await runtime.saveBackup(contents, filename);
       setCsv(contents);
-      setLastExport({ contents, filename });
-      setSavedPath(await runtime.saveBackup(contents, filename));
+      setCompletedExport({ contents, filename, savedPath });
       hapticSuccess();
     });
   };
@@ -316,9 +340,10 @@ export function DataSection({ preferences }: DataSectionProps) {
       setDeleted(true);
       setJson('');
       setPreview(null);
+      setRestoreMode('merge');
+      setReplaceArmed(false);
       setCsv('');
-      setSavedPath('');
-      setLastExport(null);
+      setCompletedExport(null);
       setBackupMessage('');
     });
   };
@@ -346,11 +371,13 @@ export function DataSection({ preferences }: DataSectionProps) {
       {subTab === 'wires' ? (
         <View>
           <AirGapSchematic
-            healthWrite={healthWrite}
-            healthRead={healthRead}
+            healthWriteActive={healthWriteActive}
+            healthReadActive={healthReadActive}
+            healthPendingPermission={healthPendingPermission}
             healthAvailable={available}
             barcodeOff={barcodeOff}
-            aiConnected={aiConnected}
+            aiLive={aiLive}
+            aiConsentOff={aiConsentOff}
           />
 
           <FlatRow>
@@ -444,13 +471,13 @@ export function DataSection({ preferences }: DataSectionProps) {
             />
           </View>
 
-          {savedPath ? (
+          {completedExport?.savedPath ? (
             <Text selectable style={[styles.microTabular, styles.savedPath]}>
-              Saved: {savedPath}
+              Saved: {completedExport.savedPath}
             </Text>
           ) : null}
 
-          {lastExport && runtime.shareBackup ? (
+          {completedExport && runtime.shareBackup ? (
             <View style={styles.shareRow}>
               <BarePill
                 label={Platform.OS === 'android' ? 'Save copy to folder' : 'Share export file'}
@@ -459,9 +486,9 @@ export function DataSection({ preferences }: DataSectionProps) {
                 onPress={() =>
                   void action.run(async () => {
                     const dest = await runtime.shareBackup!(
-                      lastExport.contents,
-                      lastExport.filename,
-                      savedPath || undefined,
+                      completedExport.contents,
+                      completedExport.filename,
+                      completedExport.savedPath || undefined,
                     );
                     if (dest) {
                       setBackupMessage(
@@ -573,10 +600,12 @@ export function DataSection({ preferences }: DataSectionProps) {
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityState={{ checked: restoreMode === 'merge' }}
+                  aria-checked={restoreMode === 'merge'}
                   disabled={action.busy}
                   onPress={() => {
                     hapticSelection();
                     setRestoreMode('merge');
+                    setReplaceArmed(false);
                   }}
                   style={({ pressed }) => [
                     styles.modeTile,
@@ -603,26 +632,28 @@ export function DataSection({ preferences }: DataSectionProps) {
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityState={{ checked: restoreMode === 'replace' }}
+                  aria-checked={restoreMode === 'replace'}
                   disabled={action.busy}
                   onPress={() => {
                     hapticSelection();
                     setRestoreMode('replace');
+                    setReplaceArmed(false);
                   }}
                   style={({ pressed }) => [
                     styles.modeTile,
-                    restoreMode === 'replace' && styles.modeTileActive,
+                    restoreMode === 'replace' && styles.modeTileDanger,
                     pressed && styles.pressed,
                   ]}
                 >
                   <DoopIcon
                     name="swap"
                     size={18}
-                    color={restoreMode === 'replace' ? colors.accent : colors.muted}
+                    color={restoreMode === 'replace' ? colors.danger : colors.muted}
                   />
                   <Text
                     style={[
                       styles.modeTitle,
-                      restoreMode === 'replace' && { color: colors.accent },
+                      restoreMode === 'replace' && { color: colors.danger },
                     ]}
                   >
                     Replace
@@ -631,22 +662,64 @@ export function DataSection({ preferences }: DataSectionProps) {
                 </Pressable>
               </View>
 
-              <ConsolePrimaryButton
-                label={`Restore backup · ${restoreMode === 'merge' ? 'Merge' : 'Replace'}`}
-                disabled={action.busy}
-                onPress={() =>
-                  void action.run(async () => {
-                    const outcome = await controller.restoreJson(json, restoreMode);
-                    setPreview(null);
-                    hapticSuccess();
-                    setBackupMessage(
-                      outcome.packErrors.length
-                        ? `Backup restored, but some food packs could not remount: ${outcome.packErrors.join('; ')}`
-                        : 'Backup restored.',
-                    );
-                  })
-                }
-              />
+              {restoreMode === 'replace' ? (
+                <Text style={[styles.microText, { color: colors.warning, opacity: 1 }]}>
+                  Replace clears current diary, library, goals, local settings, and third-party food packs before restoring this backup.
+                </Text>
+              ) : null}
+
+              {restoreMode === 'replace' && replaceArmed ? (
+                <View style={styles.deleteBtns}>
+                  <BarePill
+                    label="Cancel"
+                    disabled={action.busy}
+                    onPress={() => setReplaceArmed(false)}
+                  />
+                  <BarePill
+                    label="Confirm replace"
+                    danger
+                    disabled={action.busy}
+                    onPress={() =>
+                      void action.run(async () => {
+                        const outcome = await controller.restoreJson(json, 'replace');
+                        setPreview(null);
+                        setRestoreMode('merge');
+                        setReplaceArmed(false);
+                        hapticSuccess();
+                        setBackupMessage(
+                          outcome.packErrors.length
+                            ? `Backup restored, but some food packs could not remount: ${outcome.packErrors.join('; ')}`
+                            : 'Backup restored.',
+                        );
+                      })
+                    }
+                  />
+                </View>
+              ) : (
+                <ConsolePrimaryButton
+                  label={`Restore backup · ${restoreMode === 'merge' ? 'Merge' : 'Replace'}`}
+                  disabled={action.busy}
+                  onPress={() => {
+                    if (restoreMode === 'replace') {
+                      hapticWarning();
+                      setReplaceArmed(true);
+                      return;
+                    }
+                    void action.run(async () => {
+                      const outcome = await controller.restoreJson(json, 'merge');
+                      setPreview(null);
+                      setRestoreMode('merge');
+                      setReplaceArmed(false);
+                      hapticSuccess();
+                      setBackupMessage(
+                        outcome.packErrors.length
+                          ? `Backup restored, but some food packs could not remount: ${outcome.packErrors.join('; ')}`
+                          : 'Backup restored.',
+                      );
+                    });
+                  }}
+                />
+              )}
             </View>
           ) : null}
 
@@ -821,6 +894,10 @@ const styles = StyleSheet.create({
   modeTileActive: {
     borderColor: colors.accent,
     backgroundColor: 'rgba(122,162,247,0.12)',
+  },
+  modeTileDanger: {
+    borderColor: colors.danger,
+    backgroundColor: 'rgba(247,118,142,0.12)',
   },
   modeTitle: {
     ...fontFace('extrabold'),

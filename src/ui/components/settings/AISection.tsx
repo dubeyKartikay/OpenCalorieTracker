@@ -5,8 +5,8 @@ import { BarePill, ConsolePrimaryButton } from './shared';
 import { useChatGPTController } from './useChatGPTController';
 
 /** AI (ChatGPT) instrument shared between Settings' AI dock tab and `/chatgpt`. */
-export function AISection() {
-  const ai = useChatGPTController();
+export function AISection({ active = true }: { active?: boolean | undefined }) {
+  const ai = useChatGPTController({ active });
   const value = ai.status.value;
 
   return (

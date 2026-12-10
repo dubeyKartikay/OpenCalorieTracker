@@ -9,8 +9,10 @@ import { MacroProportionBar, NumericEditor } from '../doop';
 import { DottedValue, energy, energyValue, ErrorMessage, number, toCanonicalKcal } from '../primitives';
 import { CalorieTickRuler } from './CalorieTickRuler';
 import {
+  computeGuidedBounds,
   computeMacroBreakdown,
   deriveGoalModeFromTarget,
+  describeManualPolicyNotice,
   formatDeltaPace,
   KG_TO_LB,
   nudgeMacroGrams,
@@ -28,6 +30,12 @@ type BioFieldKey = 'age' | 'height' | 'weight';
 type EditFieldKey = GoalFieldKey | BioFieldKey;
 type EquationCoefficient = 5 | -161 | -78;
 
+const MANUAL_MODES: readonly { id: Exclude<GoalPeriod['mode'], 'observe'>; label: string }[] = [
+  { id: 'lose', label: 'Lose' },
+  { id: 'maintain', label: 'Maintain' },
+  { id: 'gain', label: 'Gain' },
+];
+
 const GENDER_OPTIONS: readonly { coefficient: EquationCoefficient; label: string }[] = [
   { coefficient: 5, label: 'Male' },
   { coefficient: -161, label: 'Female' },
@@ -41,11 +49,18 @@ const ACTIVITY_LEVELS: readonly { factor: number; label: string }[] = [
   { factor: 1.725, label: 'High' },
 ];
 
-function parsePositive(raw: string): number | null {
+function parseNonNegative(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const val = Number(trimmed);
   return Number.isFinite(val) && val >= 0 ? val : null;
+}
+
+function parsePositiveStrict(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const val = Number(trimmed);
+  return Number.isFinite(val) && val > 0 ? val : null;
 }
 
 /** Targets instrument: unified goal & calorie slider, macro split, and Mifflin–St Jeor TDEE pin. */
@@ -59,6 +74,9 @@ export function TargetsSection({
 
   const [lastGoalId, setLastGoalId] = useState(goal?.id ?? null);
   const [mode, setMode] = useState<GoalPeriod['mode']>(goal?.mode ?? 'observe');
+  const [lastActiveMode, setLastActiveMode] = useState<Exclude<GoalPeriod['mode'], 'observe'>>(
+    goal && goal.mode !== 'observe' ? goal.mode : 'maintain',
+  );
   const [fields, setFields] = useState<Record<GoalFieldKey, string>>({
     target_kcal: goal?.target_kcal?.toString() ?? '',
     protein_g: goal?.protein_g?.toString() ?? '',
@@ -72,7 +90,9 @@ export function TargetsSection({
 
   if ((goal?.id ?? null) !== lastGoalId) {
     setLastGoalId(goal?.id ?? null);
-    setMode(goal?.mode ?? 'observe');
+    const nextMode = goal?.mode ?? 'observe';
+    setMode(nextMode);
+    if (nextMode !== 'observe') setLastActiveMode(nextMode);
     setFields({
       target_kcal: goal?.target_kcal?.toString() ?? '',
       protein_g: goal?.protein_g?.toString() ?? '',
@@ -83,24 +103,24 @@ export function TargetsSection({
     setDirty(false);
   }
 
-  // Mifflin–St Jeor TDEE pin inputs
+  // Mifflin–St Jeor TDEE pin inputs (weight stored canonically in kg so kg/lb switches preserve drafts)
   const [adult, setAdult] = useState(preferences.ageConfirmed18Plus);
   const [coefficient, setCoefficient] = useState<EquationCoefficient | null>(null);
   const [bio, setBio] = useState<{
     age: number | null;
     height: number | null;
-    weight: number | null;
+    weightKg: number | null;
     activity: number;
   }>({
     age: null,
     height: null,
-    weight: null,
+    weightKg: null,
     activity: 1.55,
   });
 
-  // Always compute pure maintenance TDEE anchor so the unified slider drives deficit/surplus cleanly
+  // Compute maintenance TDEE & documented policy bounds (1,500 kcal floor + 1% body weight/wk cap)
   const estimate = useMemo<{ value: TargetEstimate | null; error: string | null }>(() => {
-    if (!adult || coefficient === null || bio.age === null || bio.height === null || bio.weight === null) {
+    if (!adult || coefficient === null || bio.age === null || bio.height === null || bio.weightKg === null) {
       return { value: null, error: null };
     }
     try {
@@ -109,7 +129,7 @@ export function TargetsSection({
           adultConfirmed: true,
           ageYears: bio.age,
           heightCm: bio.height,
-          weightKg: bio.weight / (preferences.weightUnit === 'lb' ? KG_TO_LB : 1),
+          weightKg: bio.weightKg,
           equationCoefficient: coefficient,
           activityFactor: bio.activity,
           activityAssumption: 'User selected activity multiplier',
@@ -121,27 +141,49 @@ export function TargetsSection({
     } catch (err) {
       return { value: null, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [adult, bio, coefficient, controller, preferences.weightUnit]);
+  }, [adult, bio, coefficient, controller]);
 
-  const targetKcalNum = parsePositive(fields.target_kcal);
-  const proteinNum = parsePositive(fields.protein_g);
-  const carbsNum = parsePositive(fields.carbs_g);
-  const fatNum = parsePositive(fields.fat_g);
+  const targetKcalNum = parsePositiveStrict(fields.target_kcal);
+  const proteinNum = parseNonNegative(fields.protein_g);
+  const carbsNum = parseNonNegative(fields.carbs_g);
+  const fatNum = parseNonNegative(fields.fat_g);
 
   const tdeeKcal = estimate.value ? Math.round(estimate.value.maintenanceKcal) : null;
+  const guidedBounds = useMemo(
+    () => computeGuidedBounds(tdeeKcal, estimate.value?.breakdown.policy ?? null),
+    [estimate.value, tdeeKcal],
+  );
+  const guidedUseKcal =
+    estimate.value?.targetKcal != null ? Math.round(estimate.value.targetKcal) : null;
+
   const isObserve = mode === 'observe';
   const effectiveMode = deriveGoalModeFromTarget(targetKcalNum, tdeeKcal, mode, isObserve);
-  const rulerValueKcal = targetKcalNum ?? tdeeKcal ?? 2000;
+  const anchorKcal = guidedUseKcal ?? tdeeKcal ?? 2000;
 
   const pace = useMemo(
     () => formatDeltaPace(targetKcalNum, tdeeKcal, effectiveMode, preferences.energyUnit),
     [effectiveMode, preferences.energyUnit, targetKcalNum, tdeeKcal],
   );
 
+  const manualNotice = useMemo(
+    () =>
+      isObserve
+        ? null
+        : describeManualPolicyNotice(targetKcalNum, tdeeKcal, estimate.value?.breakdown.policy ?? null),
+    [estimate.value, isObserve, targetKcalNum, tdeeKcal],
+  );
+
   const macros = useMemo(
     () => computeMacroBreakdown(proteinNum, carbsNum, fatNum),
     [proteinNum, carbsNum, fatNum],
   );
+
+  const displayBioWeight =
+    bio.weightKg == null
+      ? null
+      : preferences.weightUnit === 'lb'
+        ? bio.weightKg * KG_TO_LB
+        : bio.weightKg;
 
   const makeGoal = (targetOverride = fields.target_kcal, modeOverride = effectiveMode) => ({
     mode: modeOverride,
@@ -158,9 +200,13 @@ export function TargetsSection({
       return;
     }
     setEditing(key);
-    if (key === 'age' || key === 'height' || key === 'weight') {
+    if (key === 'age' || key === 'height') {
       const current = bio[key];
       setEntry(current == null ? '' : String(Math.round(current * 10) / 10));
+      return;
+    }
+    if (key === 'weight') {
+      setEntry(displayBioWeight == null ? '' : String(Math.round(displayBioWeight * 10) / 10));
       return;
     }
     const raw = fields[key];
@@ -175,20 +221,40 @@ export function TargetsSection({
   const confirmEditor = () => {
     if (!editing) return;
     const raw = entry.trim();
-    if (editing === 'age' || editing === 'height' || editing === 'weight') {
+    if (editing === 'age' || editing === 'height') {
       const parsed = raw && raw !== '.' ? Number(raw) : null;
       setBio(prev => ({ ...prev, [editing]: parsed != null && Number.isFinite(parsed) ? parsed : null }));
       setEditing(null);
       return;
     }
-    const nextValue =
-      raw && raw !== '.'
-        ? String(editing === 'target_kcal' ? Math.round(toCanonicalKcal(Number(raw), preferences.energyUnit)) : Number(raw))
-        : '';
+    if (editing === 'weight') {
+      const parsed = raw && raw !== '.' ? Number(raw) : null;
+      const canonicalKg =
+        parsed != null && Number.isFinite(parsed)
+          ? preferences.weightUnit === 'lb'
+            ? parsed / KG_TO_LB
+            : parsed
+          : null;
+      setBio(prev => ({ ...prev, weightKg: canonicalKg }));
+      setEditing(null);
+      return;
+    }
+    let nextValue = '';
+    if (raw && raw !== '.') {
+      if (editing === 'target_kcal') {
+        // Preserve canonical kJ precision rather than truncating to integer kcal (avoids 1-2 kJ -> 0 and 8,001 kJ drift)
+        const canonicalKcal = toCanonicalKcal(Number(raw), preferences.energyUnit);
+        nextValue = String(Math.round(canonicalKcal * 1000) / 1000);
+      } else {
+        nextValue = String(Number(raw));
+      }
+    }
     setFields(prev => ({ ...prev, [editing]: nextValue }));
     if (editing === 'target_kcal') {
-      const parsedKcal = parsePositive(nextValue);
-      setMode(deriveGoalModeFromTarget(parsedKcal, tdeeKcal, mode, false));
+      const parsedKcal = parsePositiveStrict(nextValue);
+      const nextMode = deriveGoalModeFromTarget(parsedKcal, tdeeKcal, lastActiveMode, false);
+      setMode(nextMode);
+      if (nextMode !== 'observe') setLastActiveMode(nextMode);
     }
     setEditing(null);
     setDirty(true);
@@ -196,8 +262,13 @@ export function TargetsSection({
 
   const clearEditor = () => {
     if (!editing) return;
-    if (editing === 'age' || editing === 'height' || editing === 'weight') {
+    if (editing === 'age' || editing === 'height') {
       setBio(prev => ({ ...prev, [editing]: null }));
+      setEditing(null);
+      return;
+    }
+    if (editing === 'weight') {
+      setBio(prev => ({ ...prev, weightKg: null }));
       setEditing(null);
       return;
     }
@@ -208,12 +279,15 @@ export function TargetsSection({
 
   const toggleObserve = () => {
     if (isObserve) {
-      const nextKcal = targetKcalNum ?? tdeeKcal ?? 2000;
+      const nextKcal = targetKcalNum ?? anchorKcal;
       if (!fields.target_kcal.trim()) {
         setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
       }
-      setMode(deriveGoalModeFromTarget(nextKcal, tdeeKcal, 'maintain', false));
+      const nextMode = deriveGoalModeFromTarget(nextKcal, tdeeKcal, lastActiveMode, false);
+      setMode(nextMode);
+      if (nextMode !== 'observe') setLastActiveMode(nextMode);
     } else {
+      if (effectiveMode !== 'observe') setLastActiveMode(effectiveMode);
       setMode('observe');
       if (editing === 'target_kcal') setEditing(null);
     }
@@ -238,7 +312,7 @@ export function TargetsSection({
           hint: 'Daily energy target',
           allowDecimal: false,
           maxDecimals: 0,
-          confirmDisabled: parsed != null && (!Number.isFinite(parsed) || parsed < 0),
+          confirmDisabled: parsed != null && (!Number.isFinite(parsed) || parsed <= 0),
         };
       case 'protein_g':
       case 'carbs_g':
@@ -306,7 +380,7 @@ export function TargetsSection({
 
   const handleSaveTargets = () =>
     void action.run(async () => {
-      if (!isObserve && !fields.target_kcal.trim()) {
+      if (!isObserve && targetKcalNum == null) {
         throw new Error('Enter an energy target or toggle Off');
       }
       await controller.saveGoal(makeGoal());
@@ -370,19 +444,50 @@ export function TargetsSection({
       {/* Unified Goal & Calorie Tick-Ruler */}
       {!isObserve ? (
         <CalorieTickRuler
-          valueKcal={rulerValueKcal}
+          valueKcal={targetKcalNum}
+          anchorKcal={anchorKcal}
           tdeeKcal={tdeeKcal}
+          guidedBounds={guidedBounds}
           energyUnit={preferences.energyUnit}
           weightUnit={preferences.weightUnit}
           disabled={action.busy}
           onDragStateChange={onRulerDragStateChange}
           onChangeKcal={nextKcal => {
             setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
-            setMode(deriveGoalModeFromTarget(nextKcal, tdeeKcal, mode, false));
+            const nextMode = deriveGoalModeFromTarget(nextKcal, tdeeKcal, lastActiveMode, false);
+            setMode(nextMode);
+            if (nextMode !== 'observe') setLastActiveMode(nextMode);
             setDirty(true);
             if (editing === 'target_kcal') setEditing(null);
           }}
         />
+      ) : null}
+
+      {/* Manual goal mode pills only when TDEE is unset so users without biometrics can pick Lose/Maintain/Gain */}
+      {!isObserve && tdeeKcal == null ? (
+        <View style={styles.manualModeRow} accessibilityRole="radiogroup" accessibilityLabel="Goal mode">
+          {MANUAL_MODES.map(item => (
+            <BarePill
+              key={item.id}
+              label={item.label}
+              compact
+              flex
+              selected={effectiveMode === item.id}
+              accessibilityRole="radio"
+              disabled={action.busy}
+              onPress={() => {
+                setMode(item.id);
+                setLastActiveMode(item.id);
+                setDirty(true);
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {/* Neutral policy notice when a manual override sits below 1,500 kcal or above the 1%/wk cap */}
+      {manualNotice ? (
+        <Text style={[styles.microText, styles.policyNotice]}>{manualNotice}</Text>
       ) : null}
 
       {/* Inline NumericEditor when editing calories or macros */}
@@ -429,7 +534,7 @@ export function TargetsSection({
 
       {macroRows.map((row, index) => {
         const raw = fields[row.key];
-        const parsed = parsePositive(raw);
+        const parsed = parseNonNegative(raw);
         return (
           <FlatRow key={row.key} last={index === macroRows.length - 1} style={styles.macroRow}>
             <View style={styles.macroLeft}>
@@ -476,16 +581,18 @@ export function TargetsSection({
       {/* TDEE · Mifflin–St Jeor */}
       <View style={styles.sectionHeader}>
         <DimLabel>TDEE</DimLabel>
-        {tdeeKcal != null && (isObserve || targetKcalNum !== tdeeKcal) ? (
+        {guidedUseKcal != null && (isObserve || targetKcalNum !== guidedUseKcal) ? (
           <BarePill
-            label={`Use ${number(energyValue(tdeeKcal, preferences.energyUnit))}`}
-            accessibilityLabel="Set target to maintenance TDEE"
+            label={`Use ${number(energyValue(guidedUseKcal, preferences.energyUnit))}`}
+            accessibilityLabel="Set target to guided maintenance estimate"
             compact
             selected
             disabled={action.busy}
             onPress={() => {
-              setFields(prev => ({ ...prev, target_kcal: String(tdeeKcal) }));
-              setMode('maintain');
+              setFields(prev => ({ ...prev, target_kcal: String(guidedUseKcal) }));
+              const nextMode = deriveGoalModeFromTarget(guidedUseKcal, tdeeKcal, 'maintain', false);
+              setMode(nextMode);
+              if (nextMode !== 'observe') setLastActiveMode(nextMode);
               setDirty(true);
             }}
           />
@@ -574,7 +681,7 @@ export function TargetsSection({
         <View style={styles.bioCol}>
           <Text style={styles.bioLabel}>Weight</Text>
           <DottedValue
-            value={number(bio.weight, 1)}
+            value={number(displayBioWeight, 1)}
             unit={preferences.weightUnit}
             size={fontSize.t18}
             active={editing === 'weight'}
@@ -676,6 +783,17 @@ const styles = StyleSheet.create({
     fontSize: 13,
     flexShrink: 1,
     textAlign: 'right',
+  },
+  manualModeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  policyNotice: {
+    color: colors.warning,
+    opacity: 1,
+    marginTop: 8,
   },
   editorBand: {
     marginTop: 12,

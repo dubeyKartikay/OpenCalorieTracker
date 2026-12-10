@@ -651,6 +651,7 @@ const styles = StyleSheet.create({
   },
   packMetaRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
@@ -663,7 +664,8 @@ const styles = StyleSheet.create({
     minHeight: 32,
     paddingHorizontal: 11,
     justifyContent: 'center',
-    maxWidth: '62%',
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   licenseText: {
     ...fontFace('semibold'),

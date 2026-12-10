@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
 import Svg, { Circle, Line, Rect, Text as SvgText } from 'react-native-svg';
@@ -16,8 +16,13 @@ import {
 } from './settingsMath';
 
 export interface CalorieTickRulerProps {
-  valueKcal: number;
+  /** Current committed/draft calorie target, or `null` when cleared/unset. */
+  valueKcal: number | null;
+  /** Visual resting anchor when `valueKcal` is `null` (e.g. TDEE or 2,000 kcal). */
+  anchorKcal: number;
   tdeeKcal: number | null;
+  /** Optional policy clamp enforced during guided slider interaction (floor + 1%/wk cap). */
+  guidedBounds?: { minKcal: number; maxKcal: number } | null | undefined;
   energyUnit: 'kcal' | 'kJ';
   weightUnit: 'kg' | 'lb';
   disabled?: boolean | undefined;
@@ -31,6 +36,8 @@ const BADGE_Y = 14;
 const BADGE_W = 88;
 const BADGE_H = 24;
 const THUMB_R = 12;
+const DRAG_THRESHOLD_PX = 6;
+const VERTICAL_ABORT_PX = 8;
 
 const BAND_COLORS = {
   warning: 'rgba(224,175,104,0.62)',
@@ -56,6 +63,20 @@ function clampLabelX(x: number, width: number, halfWidth: number): number {
   return Math.min(width - halfWidth, Math.max(halfWidth, x));
 }
 
+interface FrozenGesture {
+  startLocalX: number;
+  startPageX: number;
+  startPageY: number;
+  hasPageCoords: boolean;
+  isHorizontalDrag: boolean;
+  abortedVertical: boolean;
+  min: number;
+  max: number;
+  tdeeKcal: number | null;
+  guidedBounds: { minKcal: number; maxKcal: number } | null;
+  lastEmitted: number | null;
+}
+
 /**
  * Interactive full-width SVG unified goal & calorie tick-ruler.
  * Floating pace badge rides above the thumb (red deficit / accent maintain / green surplus)
@@ -63,7 +84,9 @@ function clampLabelX(x: number, width: number, halfWidth: number): number {
  */
 export function CalorieTickRuler({
   valueKcal,
+  anchorKcal,
   tdeeKcal,
+  guidedBounds = null,
   energyUnit,
   weightUnit,
   disabled = false,
@@ -72,65 +95,148 @@ export function CalorieTickRuler({
 }: CalorieTickRulerProps) {
   const [width, setWidth] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const { min, max } = useMemo(() => computeRulerRange(valueKcal, tdeeKcal), [valueKcal, tdeeKcal]);
-  const gestureRef = useRef({
+  const [frozenRange, setFrozenRange] = useState<{ min: number; max: number } | null>(null);
+
+  const onDragStateChangeRef = useRef(onDragStateChange);
+  useEffect(() => {
+    onDragStateChangeRef.current = onDragStateChange;
+  }, [onDragStateChange]);
+
+  // Always release any parent scroll lock if this component unmounts mid-gesture.
+  useEffect(
+    () => () => {
+      onDragStateChangeRef.current?.(false);
+    },
+    [],
+  );
+
+  const liveRange = useMemo(
+    () => computeRulerRange(valueKcal ?? anchorKcal, tdeeKcal, guidedBounds),
+    [anchorKcal, guidedBounds, tdeeKcal, valueKcal],
+  );
+
+  // Freeze ruler range & snap parameters for the duration of an active drag so the scale never jumps under the finger.
+  const gestureRef = useRef<FrozenGesture>({
     startLocalX: PAD_X,
     startPageX: 0,
-    hasPageX: false,
+    startPageY: 0,
+    hasPageCoords: false,
+    isHorizontalDrag: false,
+    abortedVertical: false,
+    min: liveRange.min,
+    max: liveRange.max,
+    tdeeKcal,
+    guidedBounds,
     lastEmitted: valueKcal,
   });
 
+  const activeMin = frozenRange ? frozenRange.min : liveRange.min;
+  const activeMax = frozenRange ? frozenRange.max : liveRange.max;
   const trackWidth = Math.max(0, width - PAD_X * 2);
 
   const commitFromX = (x: number) => {
     if (trackWidth <= 0 || disabled) return;
+    const g = gestureRef.current;
     const ratio = (x - PAD_X) / trackWidth;
-    const snapped = ratioToSnappedKcal(ratio, min, max, RULER_STEP_KCAL, tdeeKcal);
-    if (snapped !== gestureRef.current.lastEmitted) {
-      gestureRef.current.lastEmitted = snapped;
+    const snapped = ratioToSnappedKcal(ratio, g.min, g.max, RULER_STEP_KCAL, g.tdeeKcal, g.guidedBounds);
+    if (snapped !== g.lastEmitted) {
+      g.lastEmitted = snapped;
       hapticSelection();
       onChangeKcal(snapped);
     }
   };
 
   const handleGrant = (event: GestureResponderEvent) => {
-    const { locationX, pageX } = event.nativeEvent;
+    const { locationX, pageX, pageY } = event.nativeEvent;
     const localX = Number.isFinite(locationX) ? locationX : PAD_X;
-    const hasPageX = Number.isFinite(pageX);
+    const hasPageCoords = Number.isFinite(pageX) && Number.isFinite(pageY);
     gestureRef.current = {
       startLocalX: localX,
-      startPageX: hasPageX ? pageX : 0,
-      hasPageX,
+      startPageX: hasPageCoords ? pageX : 0,
+      startPageY: hasPageCoords ? pageY : 0,
+      hasPageCoords,
+      isHorizontalDrag: false,
+      abortedVertical: false,
+      min: liveRange.min,
+      max: liveRange.max,
+      tdeeKcal,
+      guidedBounds,
       lastEmitted: valueKcal,
     };
-    setDragging(true);
-    onDragStateChange?.(true);
-    commitFromX(localX);
   };
 
   const handleMove = (event: GestureResponderEvent) => {
-    const { locationX, pageX } = event.nativeEvent;
+    const g = gestureRef.current;
+    if (g.abortedVertical || disabled) return;
+    const { locationX, pageX, pageY } = event.nativeEvent;
+    const dx = g.hasPageCoords && Number.isFinite(pageX) ? Math.abs(pageX - g.startPageX) : 0;
+    const dy = g.hasPageCoords && Number.isFinite(pageY) ? Math.abs(pageY - g.startPageY) : 0;
+
+    if (!g.isHorizontalDrag) {
+      if (dy > VERTICAL_ABORT_PX && dy > dx) {
+        g.abortedVertical = true;
+        setDragging(false);
+        setFrozenRange(null);
+        onDragStateChange?.(false);
+        return;
+      }
+      if (dx >= DRAG_THRESHOLD_PX && dx >= dy) {
+        g.isHorizontalDrag = true;
+        setDragging(true);
+        setFrozenRange({ min: g.min, max: g.max });
+        onDragStateChange?.(true);
+      } else {
+        return;
+      }
+    }
+
     const nextX =
-      gestureRef.current.hasPageX && Number.isFinite(pageX)
-        ? gestureRef.current.startLocalX + (pageX - gestureRef.current.startPageX)
+      g.hasPageCoords && Number.isFinite(pageX)
+        ? g.startLocalX + (pageX - g.startPageX)
         : Number.isFinite(locationX)
           ? locationX
-          : gestureRef.current.startLocalX;
+          : g.startLocalX;
     commitFromX(nextX);
   };
 
-  const handleEnd = () => {
+  const handleRelease = () => {
+    const g = gestureRef.current;
+    if (!g.isHorizontalDrag && !g.abortedVertical) {
+      // Clean tap without vertical scroll: commit the tapped position (including anchor when target was unset).
+      commitFromX(g.startLocalX);
+    }
+    g.isHorizontalDrag = false;
     setDragging(false);
+    setFrozenRange(null);
     onDragStateChange?.(false);
+  };
+
+  const handleTerminate = () => {
+    gestureRef.current.isHorizontalDrag = false;
+    setDragging(false);
+    setFrozenRange(null);
+    onDragStateChange?.(false);
+  };
+
+  const stepValue = (deltaKcal: number) => {
+    if (disabled) return;
+    const base = valueKcal ?? anchorKcal;
+    const minAllowed = guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin;
+    const maxAllowed = guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax;
+    const next = Math.min(maxAllowed, Math.max(minAllowed, base + deltaKcal));
+    hapticSelection();
+    onChangeKcal(next);
   };
 
   const ratioToX = (ratio: number) => PAD_X + ratio * trackWidth;
 
-  const floorRatio = kcalToRatio(RULER_FLOOR_KCAL, min, max);
-  const tdeeRatio = tdeeKcal != null ? kcalToRatio(tdeeKcal, min, max) : null;
-  const thumbRatio = kcalToRatio(valueKcal, min, max);
-  const band = computeDeltaBand(valueKcal, tdeeKcal, min, max);
-  const thumbPace = formatThumbPace(valueKcal, tdeeKcal, weightUnit);
+  const displayedKcal = valueKcal ?? anchorKcal;
+  const isUnset = valueKcal == null;
+  const floorRatio = kcalToRatio(RULER_FLOOR_KCAL, activeMin, activeMax);
+  const tdeeRatio = tdeeKcal != null ? kcalToRatio(tdeeKcal, activeMin, activeMax) : null;
+  const thumbRatio = kcalToRatio(displayedKcal, activeMin, activeMax);
+  const band = isUnset ? null : computeDeltaBand(valueKcal, tdeeKcal, activeMin, activeMax);
+  const thumbPace = isUnset ? null : formatThumbPace(valueKcal, tdeeKcal, weightUnit);
 
   const hasBadge = thumbPace != null;
   const rulerHeight = hasBadge ? 106 : 74;
@@ -142,6 +248,9 @@ export function CalorieTickRuler({
   const floorX = ratioToX(floorRatio);
   const tdeeX = tdeeRatio != null ? ratioToX(tdeeRatio) : null;
   const thumbX = ratioToX(thumbRatio);
+
+  const guidedMinX = guidedBounds ? ratioToX(kcalToRatio(guidedBounds.minKcal, activeMin, activeMax)) : null;
+  const guidedMaxX = guidedBounds ? ratioToX(kcalToRatio(guidedBounds.maxKcal, activeMin, activeMax)) : null;
 
   const floorLabel =
     energyUnit === 'kJ'
@@ -164,11 +273,58 @@ export function CalorieTickRuler({
 
   const thumbTone = thumbPace
     ? thumbPace.tone
-    : valueKcal < RULER_FLOOR_KCAL
+    : !isUnset && valueKcal < RULER_FLOOR_KCAL
       ? 'warning'
       : 'accent';
-  const thumbColor = TONE_COLOR[thumbTone];
+  const thumbColor = isUnset ? colors.muted : TONE_COLOR[thumbTone];
   const thumbRadius = dragging ? THUMB_R + 1.5 : THUMB_R;
+
+  const displayMin = Math.round(
+    energyValue(guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin, energyUnit) ?? activeMin,
+  );
+  const displayMax = Math.round(
+    energyValue(guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax, energyUnit) ?? activeMax,
+  );
+  const displayNow = Math.round(energyValue(displayedKcal, energyUnit) ?? displayedKcal);
+  const valueText = isUnset
+    ? `Unset, tap to set ${displayNow.toLocaleString('en-US')} ${energyUnit}`
+    : thumbPace
+      ? `${displayNow.toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
+      : `${displayNow.toLocaleString('en-US')} ${energyUnit}`;
+
+  const webSliderProps =
+    Platform.OS === 'web'
+      ? {
+          role: 'slider',
+          tabIndex: disabled ? -1 : 0,
+          'aria-label': 'Daily calorie and goal pace ruler',
+          'aria-valuemin': displayMin,
+          'aria-valuemax': displayMax,
+          'aria-valuenow': displayNow,
+          'aria-valuetext': valueText,
+          'aria-disabled': disabled,
+          onKeyDown: (event: { key: string; preventDefault: () => void }) => {
+            if (disabled) return;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              stepValue(RULER_STEP_KCAL);
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+              event.preventDefault();
+              stepValue(-RULER_STEP_KCAL);
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              const target = guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin;
+              hapticSelection();
+              onChangeKcal(target);
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              const target = guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax;
+              hapticSelection();
+              onChangeKcal(target);
+            }
+          },
+        }
+      : {};
 
   return (
     <View
@@ -177,33 +333,27 @@ export function CalorieTickRuler({
       accessibilityRole="adjustable"
       accessibilityLabel="Daily calorie and goal pace ruler"
       accessibilityValue={{
-        min: Math.round(energyValue(min, energyUnit) ?? min),
-        max: Math.round(energyValue(max, energyUnit) ?? max),
-        now: Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal),
-        text: thumbPace
-          ? `${Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal).toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
-          : `${Math.round(energyValue(valueKcal, energyUnit) ?? valueKcal).toLocaleString('en-US')} ${energyUnit}`,
+        min: displayMin,
+        max: displayMax,
+        now: displayNow,
+        text: valueText,
       }}
       accessibilityActions={[
         { name: 'increment', label: `Increase by ${RULER_STEP_KCAL} kcal` },
         { name: 'decrement', label: `Decrease by ${RULER_STEP_KCAL} kcal` },
       ]}
       onAccessibilityAction={event => {
-        if (disabled) return;
         if (event.nativeEvent.actionName === 'increment') {
-          const next = Math.min(max, valueKcal + RULER_STEP_KCAL);
-          hapticSelection();
-          onChangeKcal(next);
+          stepValue(RULER_STEP_KCAL);
         } else if (event.nativeEvent.actionName === 'decrement') {
-          const next = Math.max(min, valueKcal - RULER_STEP_KCAL);
-          hapticSelection();
-          onChangeKcal(next);
+          stepValue(-RULER_STEP_KCAL);
         }
       }}
       onLayout={event => {
         const nextWidth = Math.round(event.nativeEvent.layout.width);
         if (nextWidth > 0 && nextWidth !== width) setWidth(nextWidth);
       }}
+      {...(webSliderProps as object)}
     >
       {width > 0 ? (
         <Svg width={width} height={rulerHeight} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
@@ -211,6 +361,8 @@ export function CalorieTickRuler({
           {Array.from({ length: TICK_COUNT }, (_, index) => {
             const x = PAD_X + (index / (TICK_COUNT - 1)) * trackWidth;
             const major = index % 4 === 0;
+            const outsideGuided =
+              guidedMinX != null && guidedMaxX != null && (x < guidedMinX - 1 || x > guidedMaxX + 1);
             return (
               <Line
                 key={index}
@@ -219,6 +371,7 @@ export function CalorieTickRuler({
                 x2={x}
                 y2={ticksBottom}
                 stroke={major ? colors.border : colors.hairline}
+                opacity={outsideGuided ? 0.35 : 1}
                 strokeWidth={major ? 1.25 : 1}
               />
             );
@@ -339,26 +492,26 @@ export function CalorieTickRuler({
             </>
           ) : null}
 
-          {/* Thumb outer halo + ground ring + inner core */}
-          <Circle cx={thumbX} cy={trackY} r={thumbRadius + 1.5} fill={thumbColor} />
+          {/* Thumb: hollow muted ring when unset, solid colored hardware core when set */}
+          <Circle cx={thumbX} cy={trackY} r={thumbRadius + 1.5} fill={thumbColor} opacity={isUnset ? 0.55 : 1} />
           <Circle cx={thumbX} cy={trackY} r={thumbRadius} fill={colors.ground} />
-          <Circle cx={thumbX} cy={trackY} r={thumbRadius - 3.2} fill={thumbColor} />
+          {!isUnset ? <Circle cx={thumbX} cy={trackY} r={thumbRadius - 3.2} fill={thumbColor} /> : null}
         </Svg>
       ) : (
         <View style={{ height: rulerHeight }} />
       )}
 
-      {/* Single box-only touch overlay so locationX is exact on iOS, Android, and Web */}
+      {/* Single box-only touch overlay with horizontal-drag vs vertical-scroll disambiguation */}
       <View
         pointerEvents="box-only"
         style={[StyleSheet.absoluteFill, Platform.OS === 'web' && styles.webCursor]}
         onStartShouldSetResponder={() => !disabled}
-        onMoveShouldSetResponder={() => !disabled}
-        onResponderTerminationRequest={() => false}
+        onMoveShouldSetResponder={() => !disabled && !gestureRef.current.abortedVertical}
+        onResponderTerminationRequest={() => !gestureRef.current.isHorizontalDrag}
         onResponderGrant={handleGrant}
         onResponderMove={handleMove}
-        onResponderRelease={handleEnd}
-        onResponderTerminate={handleEnd}
+        onResponderRelease={handleRelease}
+        onResponderTerminate={handleTerminate}
       />
     </View>
   );

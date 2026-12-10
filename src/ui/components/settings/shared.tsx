@@ -67,6 +67,8 @@ export function BarePill({
           ? { checked: selected, disabled }
           : { selected, disabled }
       }
+      {...(accessibilityRole === 'radio' ? { 'aria-checked': selected } : {})}
+      {...(accessibilityRole === 'tab' ? { 'aria-selected': selected } : {})}
       disabled={disabled}
       onPress={() => {
         if (!selected) hapticSelection();
@@ -164,6 +166,8 @@ export function HardwareSwitch({
       accessibilityRole="switch"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }}
+      aria-checked={value}
+      aria-disabled={disabled}
       disabled={disabled}
       hitSlop={8}
       onPress={() => {

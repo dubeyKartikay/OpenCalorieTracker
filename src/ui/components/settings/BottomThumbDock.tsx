@@ -36,6 +36,7 @@ export function BottomThumbDock({ active, onSelect }: BottomThumbDockProps) {
               accessibilityRole="tab"
               accessibilityLabel={item.label}
               accessibilityState={{ selected: isActive }}
+              aria-selected={isActive}
               onPress={() => {
                 if (!isActive) hapticSelection();
                 onSelect(item.id);

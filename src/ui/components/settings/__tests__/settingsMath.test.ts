@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeDeltaBand,
+  computeGuidedBounds,
   computeMacroBreakdown,
   computePackBarRatio,
   computePackLadderStats,
@@ -8,6 +9,7 @@ import {
   DEFAULT_RULER_MAX_KCAL,
   DEFAULT_RULER_MIN_KCAL,
   deriveGoalModeFromTarget,
+  describeManualPolicyNotice,
   formatCompactCount,
   formatDeltaPace,
   formatThumbPace,
@@ -15,6 +17,7 @@ import {
   kcalToRatio,
   moveListItem,
   nextMealSlotName,
+  normalizeSectionParamKey,
   nudgeMacroGrams,
   ratioToSnappedKcal,
   resolveSettingsSection,
@@ -41,6 +44,15 @@ describe('resolveSettingsSection', () => {
     expect(resolveSettingsSection('  DATABASES  ')).toBe('packs');
     expect(resolveSettingsSection(['privacy', 'targets'])).toBe('data');
     expect(resolveSettingsSection('unknown-section')).toBe('targets');
+  });
+
+  it('normalizes repeated query param arrays to a stable scalar key', () => {
+    const firstRenderArray = ['databases', 'targets'];
+    const secondRenderArray = ['databases', 'targets'];
+    expect(firstRenderArray).not.toBe(secondRenderArray);
+    expect(normalizeSectionParamKey(firstRenderArray)).toBe(normalizeSectionParamKey(secondRenderArray));
+    expect(normalizeSectionParamKey(undefined)).toBe('');
+    expect(normalizeSectionParamKey('privacy')).toBe('privacy');
   });
 
   it('defines the 5 dock stops in exact order', () => {
@@ -89,6 +101,26 @@ describe('calorie tick-ruler math', () => {
     // Magnetic snap within 30 kcal of TDEE
     const nearTdeeRatio = kcalToRatio(2685, 1200, 3400);
     expect(ratioToSnappedKcal(nearTdeeRatio, 1200, 3400, 25, 2705)).toBe(2705);
+    // Guided bounds clamp out-of-policy drags while keeping TDEE snap
+    const policyBounds = computeGuidedBounds(2759, { minimumKcal: 1500, maxWeeklyRateKg: 0.8, kcalPerKg: 7700 });
+    expect(policyBounds).toMatchObject({ minKcal: 1879, maxKcal: 3639 });
+    expect(ratioToSnappedKcal(0, 1200, 3800, 25, 2759, policyBounds)).toBe(1879);
+    expect(ratioToSnappedKcal(1, 1200, 3800, 25, 2759, policyBounds)).toBe(3639);
+  });
+
+  it('enforces 1,500 kcal floor and 1% body weight/wk cap in guided bounds and notices', () => {
+    const policy = { minimumKcal: 1500, maxWeeklyRateKg: 0.8, kcalPerKg: 7700 };
+    expect(computeGuidedBounds(2759, policy)).toMatchObject({ minKcal: 1879, maxKcal: 3639 });
+    expect(computeGuidedBounds(1400, { minimumKcal: 1500, maxWeeklyRateKg: 0.5, kcalPerKg: 7700 })).toMatchObject({
+      minKcal: 1500,
+      maxKcal: 1950,
+    });
+    expect(computeGuidedBounds(null, policy)).toBeNull();
+
+    expect(describeManualPolicyNotice(1400, 2759, policy)).toContain('1,500 kcal');
+    expect(describeManualPolicyNotice(1650, 2759, policy)).toContain('0.8 kg/wk');
+    expect(describeManualPolicyNotice(2200, 2759, policy)).toBeNull();
+    expect(describeManualPolicyNotice(null, 2759, policy)).toBeNull();
   });
 
   it('derives goal mode from target relative to TDEE', () => {

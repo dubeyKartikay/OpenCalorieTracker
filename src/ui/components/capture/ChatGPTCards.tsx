@@ -33,29 +33,47 @@ export interface ChatGPTConnectionCardProps {
 }
 
 const TRUST_ITEMS: readonly { icon: DoopIconName; label: string }[] = [
-  { icon: 'lock', label: 'Encrypted on device' },
+  { icon: 'lock', label: Platform.OS === 'web' ? 'Session memory only (Web)' : 'Encrypted on device' },
   { icon: 'sparkle', label: 'Uses your ChatGPT plan' },
-  { icon: 'info', label: 'Meal input only · diary local' },
+  { icon: 'info', label: 'Meal input & matching foods sent · diary local' },
 ];
 
 /** Live OpenAI Bridge SVG circuit: DOOP ——— OPENAI. */
 function OpenAIBridgeCircuit({
   mode,
+  consentChecked,
   connectingOAuth,
 }: {
   mode: ChatGPTConnectionCardProps['mode'];
+  consentChecked: boolean;
   connectingOAuth: boolean;
 }) {
   const connected = mode !== 'disconnected';
-  const lineColor = connected ? colors.success : connectingOAuth ? colors.accent : colors.border;
-  const statusText = connected
+  const live = connected && consentChecked;
+  const lineColor = live
+    ? colors.success
+    : connected
+      ? colors.warning
+      : connectingOAuth
+        ? colors.accent
+        : colors.border;
+  const storageTag = Platform.OS === 'web' ? 'SESSION ONLY' : 'ENCRYPTED';
+  const statusText = live
     ? mode === 'chatgpt_oauth'
-      ? 'CHATGPT PLAN · ENCRYPTED'
-      : 'API KEY · ENCRYPTED'
-    : connectingOAuth
-      ? 'WAITING FOR CHATGPT…'
-      : 'DISCONNECTED';
-  const statusColor = connected ? colors.success : connectingOAuth ? colors.accent : colors.muted;
+      ? `CHATGPT PLAN · ${storageTag}`
+      : `API KEY · ${storageTag}`
+    : connected
+      ? 'CONSENT OFF'
+      : connectingOAuth
+        ? 'WAITING FOR CHATGPT…'
+        : 'DISCONNECTED';
+  const statusColor = live
+    ? colors.success
+    : connected
+      ? colors.warning
+      : connectingOAuth
+        ? colors.accent
+        : colors.muted;
 
   return (
     <View
@@ -94,7 +112,7 @@ function OpenAIBridgeCircuit({
           y2={40}
           stroke={lineColor}
           strokeWidth={2.2}
-          {...(connected ? {} : { strokeDasharray: '5 5' })}
+          {...(live ? {} : { strokeDasharray: '5 5' })}
         />
 
         {/* Status label above center */}
@@ -110,8 +128,8 @@ function OpenAIBridgeCircuit({
           {statusText}
         </SvgText>
 
-        {/* Center indicator: pulse dot when live/connecting, red break X when disconnected */}
-        {connected ? (
+        {/* Center indicator: pulse dot when live/connecting, red break X when disconnected or consent off */}
+        {live ? (
           <>
             <Circle cx={160} cy={40} r={9.5} fill="rgba(158,206,106,0.2)" />
             <Circle cx={160} cy={40} r={5} fill={colors.success} />
@@ -123,8 +141,8 @@ function OpenAIBridgeCircuit({
           </>
         ) : (
           <>
-            <Line x1={153} y1={33} x2={167} y2={47} stroke={colors.danger} strokeWidth={2.2} strokeLinecap="round" />
-            <Line x1={167} y1={33} x2={153} y2={47} stroke={colors.danger} strokeWidth={2.2} strokeLinecap="round" />
+            <Line x1={153} y1={33} x2={167} y2={47} stroke={connected ? colors.warning : colors.danger} strokeWidth={2.2} strokeLinecap="round" />
+            <Line x1={167} y1={33} x2={153} y2={47} stroke={connected ? colors.warning : colors.danger} strokeWidth={2.2} strokeLinecap="round" />
           </>
         )}
 
@@ -133,8 +151,8 @@ function OpenAIBridgeCircuit({
           cx={288}
           cy={40}
           r={24}
-          fill={connected ? 'rgba(122,162,247,0.16)' : colors.well}
-          stroke={connected ? colors.success : colors.border}
+          fill={live ? 'rgba(122,162,247,0.16)' : colors.well}
+          stroke={live ? colors.success : connected ? colors.warning : colors.border}
           strokeWidth={1.6}
         />
         <SvgText
@@ -170,13 +188,17 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
         </View>
       ) : null}
 
-      <OpenAIBridgeCircuit mode={props.mode} connectingOAuth={props.connectingOAuth} />
+      <OpenAIBridgeCircuit
+        mode={props.mode}
+        consentChecked={props.consentChecked}
+        connectingOAuth={props.connectingOAuth}
+      />
 
       {connected ? (
         <>
           <View style={styles.modelHeaderRow}>
             <Text style={styles.dimLabel}>ACTIVE MODEL</Text>
-            {props.onRetryModels && props.modelsState !== 'loading' ? (
+            {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Refresh models"
@@ -194,7 +216,11 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
           </View>
 
           <View accessibilityRole="radiogroup" accessibilityLabel="Active OpenAI model">
-            {props.modelsState === 'loading' ? (
+            {!props.consentChecked && props.models.length === 0 ? (
+              <View style={styles.modelStatusRow}>
+                <Text style={styles.microText}>Allow meal analysis to load models from OpenAI.</Text>
+              </View>
+            ) : props.modelsState === 'loading' ? (
               <View style={styles.modelStatusRow}>
                 <Text style={styles.microText}>Loading models from OpenAI…</Text>
               </View>
@@ -203,7 +229,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                 <Text style={styles.microText}>
                   {props.modelsError ?? 'Could not load models from OpenAI.'}
                 </Text>
-                {props.onRetryModels ? (
+                {props.onRetryModels && props.consentChecked ? (
                   <Pressable
                     accessibilityRole="button"
                     disabled={props.busy}
@@ -219,7 +245,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                 <Text style={styles.microText}>
                   {props.modelsError ?? 'No compatible models available for this account.'}
                 </Text>
-                {props.onRetryModels ? (
+                {props.onRetryModels && props.consentChecked ? (
                   <Pressable
                     accessibilityRole="button"
                     disabled={props.busy}

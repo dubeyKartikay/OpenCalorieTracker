@@ -8,6 +8,7 @@ import {
   AISection,
   BottomThumbDock,
   DataSection,
+  normalizeSectionParamKey,
   PacksSection,
   resolveSettingsSection,
   TargetsSection,
@@ -16,11 +17,19 @@ import {
 } from '../src/ui/components/settings';
 import { colors, SCREEN_GUTTER, spacing, useLayoutClass } from '../src/ui/tokens';
 
+function hiddenPaneA11yProps(hidden: boolean) {
+  if (!hidden) return {};
+  return Platform.OS === 'web'
+    ? ({ 'aria-hidden': true } as object)
+    : ({ importantForAccessibility: 'no-hide-descendants' as const, accessibilityElementsHidden: true });
+}
+
 export default function Settings() {
-  const params = useLocalSearchParams<{ section?: string }>();
+  const params = useLocalSearchParams<{ section?: string | string[] }>();
+  const sectionParamKey = normalizeSectionParamKey(params.section);
   const initialSection = resolveSettingsSection(params.section);
   const [section, setSection] = useState<SettingsSection>(initialSection);
-  const [lastSectionParam, setLastSectionParam] = useState(params.section);
+  const [lastSectionParamKey, setLastSectionParamKey] = useState(sectionParamKey);
   const [rulerDragging, setRulerDragging] = useState(false);
 
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -29,9 +38,10 @@ export default function Settings() {
   const keyboardHeight = useKeyboardHeight();
   const { isExpanded } = useLayoutClass();
 
-  if (params.section !== lastSectionParam) {
-    setLastSectionParam(params.section);
+  if (sectionParamKey !== lastSectionParamKey) {
+    setLastSectionParamKey(sectionParamKey);
     setSection(resolveSettingsSection(params.section));
+    setRulerDragging(false);
   }
 
   useFocusEffect(
@@ -39,6 +49,7 @@ export default function Settings() {
       if (Platform.OS === 'web' || section === initialSection) return;
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
         setSection(initialSection);
+        setRulerDragging(false);
         return true;
       });
       return () => sub.remove();
@@ -65,7 +76,7 @@ export default function Settings() {
         </View>
       </View>
 
-      {/* Full-Width Instrument Canvas */}
+      {/* Full-Width Instrument Canvas — panes stay mounted so drafts, downloads & OAuth survive tab switches */}
       <ScrollView
         ref={scrollRef}
         scrollEnabled={!rulerDragging}
@@ -80,27 +91,48 @@ export default function Settings() {
       >
         <ErrorMessage message={today.error ?? preferences.error} />
 
-        {section === 'targets' && today.value && preferences.value ? (
-          <TargetsSection
-            key={`${preferences.value.energyUnit}:${preferences.value.weightUnit}`}
-            goal={today.value.goal}
-            preferences={preferences.value}
-            onRulerDragStateChange={setRulerDragging}
-          />
+        {today.value && preferences.value ? (
+          <View
+            style={section !== 'targets' ? styles.paneHidden : undefined}
+            {...hiddenPaneA11yProps(section !== 'targets')}
+          >
+            <TargetsSection
+              goal={today.value.goal}
+              preferences={preferences.value}
+              onRulerDragStateChange={setRulerDragging}
+            />
+          </View>
         ) : null}
 
-        {section === 'units' && preferences.value ? (
-          <UnitsSection
-            key={preferences.value.mealSections.join('|')}
-            preferences={preferences.value}
-          />
+        {preferences.value ? (
+          <View
+            style={section !== 'units' ? styles.paneHidden : undefined}
+            {...hiddenPaneA11yProps(section !== 'units')}
+          >
+            <UnitsSection preferences={preferences.value} />
+          </View>
         ) : null}
 
-        {section === 'packs' ? <PacksSection preferences={preferences.value} /> : null}
+        <View
+          style={section !== 'packs' ? styles.paneHidden : undefined}
+          {...hiddenPaneA11yProps(section !== 'packs')}
+        >
+          <PacksSection preferences={preferences.value} />
+        </View>
 
-        {section === 'ai' ? <AISection /> : null}
+        <View
+          style={section !== 'ai' ? styles.paneHidden : undefined}
+          {...hiddenPaneA11yProps(section !== 'ai')}
+        >
+          <AISection active={section === 'ai'} />
+        </View>
 
-        {section === 'data' ? <DataSection preferences={preferences.value} /> : null}
+        <View
+          style={section !== 'data' ? styles.paneHidden : undefined}
+          {...hiddenPaneA11yProps(section !== 'data')}
+        >
+          <DataSection preferences={preferences.value} />
+        </View>
       </ScrollView>
 
       {/* Bottom Thumb Dock (auto-hidden when soft keyboard is active) */}
@@ -133,5 +165,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: SCREEN_GUTTER,
     paddingTop: spacing.s16,
     paddingBottom: spacing.s32,
+  },
+  paneHidden: {
+    display: 'none',
   },
 });

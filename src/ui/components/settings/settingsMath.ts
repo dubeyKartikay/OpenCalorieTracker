@@ -28,6 +28,12 @@ export const MAINTAIN_TOLERANCE_KCAL = 15;
 export const KCAL_PER_KG = 7700;
 export const KG_TO_LB = 2.2046226218;
 
+/** Normalize Expo Router `?section=` params (string or fresh string[]) into a stable scalar key. */
+export function normalizeSectionParamKey(param?: string | readonly string[] | null): string {
+  if (Array.isArray(param)) return param.join('\u0000');
+  return typeof param === 'string' ? param : '';
+}
+
 /** Map legacy and current `?section=` deep-link query params to a console dock tab. */
 export function resolveSettingsSection(param?: string | readonly string[] | null): SettingsSection {
   const raw = Array.isArray(param) ? param[0] : param;
@@ -59,12 +65,16 @@ export interface RulerRange {
 
 /**
  * Compute calorie ruler bounds. Starts at [1200, 3400] kcal and expands smoothly on
- * 100 kcal boundaries whenever target or TDEE sits outside the default range.
+ * 100 kcal boundaries whenever target, TDEE, or guided bounds sit outside the default range.
  */
-export function computeRulerRange(targetKcal: number | null, tdeeKcal: number | null): RulerRange {
+export function computeRulerRange(
+  targetKcal: number | null,
+  tdeeKcal: number | null,
+  guidedBounds?: { minKcal: number; maxKcal: number } | null,
+): RulerRange {
   let min = DEFAULT_RULER_MIN_KCAL;
   let max = DEFAULT_RULER_MAX_KCAL;
-  const values = [targetKcal, tdeeKcal].filter(
+  const values = [targetKcal, tdeeKcal, guidedBounds?.minKcal ?? null, guidedBounds?.maxKcal ?? null].filter(
     (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
   );
   for (const value of values) {
@@ -103,16 +113,85 @@ export function kcalToRatio(kcal: number, min: number, max: number): number {
   return Math.min(1, Math.max(0, (kcal - min) / (max - min)));
 }
 
-/** Convert a [0, 1] horizontal track ratio to a snapped kcal value (with optional magnetic TDEE snap). */
+export interface GuidedRulerBounds {
+  minKcal: number;
+  maxKcal: number;
+  minimumKcal: number;
+  maxWeeklyRateKg: number;
+}
+
+export interface TargetPolicyLike {
+  minimumKcal: number;
+  maxWeeklyRateKg: number;
+  kcalPerKg: number;
+}
+
+/**
+ * Compute guided slider bounds from maintenance TDEE and the documented target policy
+ * (1,500 kcal floor and max weekly rate cap, e.g. 1% body weight/week).
+ */
+export function computeGuidedBounds(
+  maintenanceKcal: number | null,
+  policy: TargetPolicyLike | null,
+): GuidedRulerBounds | null {
+  if (
+    maintenanceKcal == null ||
+    !Number.isFinite(maintenanceKcal) ||
+    maintenanceKcal <= 0 ||
+    policy == null ||
+    !Number.isFinite(policy.minimumKcal) ||
+    !Number.isFinite(policy.maxWeeklyRateKg) ||
+    !Number.isFinite(policy.kcalPerKg) ||
+    policy.kcalPerKg <= 0
+  ) {
+    return null;
+  }
+  const maxDailyDelta = (policy.maxWeeklyRateKg * policy.kcalPerKg) / 7;
+  const minKcal = Math.max(Math.ceil(policy.minimumKcal), Math.ceil(maintenanceKcal - maxDailyDelta));
+  const maxKcal = Math.max(minKcal, Math.floor(maintenanceKcal + maxDailyDelta));
+  return {
+    minKcal,
+    maxKcal,
+    minimumKcal: policy.minimumKcal,
+    maxWeeklyRateKg: policy.maxWeeklyRateKg,
+  };
+}
+
+/** Neutral notice when a manually entered target falls below the documented floor or exceeds the rate cap. */
+export function describeManualPolicyNotice(
+  targetKcal: number | null,
+  maintenanceKcal: number | null,
+  policy: TargetPolicyLike | null,
+): string | null {
+  if (targetKcal == null || !Number.isFinite(targetKcal)) return null;
+  const floor = policy?.minimumKcal ?? RULER_FLOOR_KCAL;
+  if (targetKcal < floor) {
+    return `Manual target is below the ${Math.round(floor).toLocaleString('en-US')} kcal starter minimum.`;
+  }
+  if (maintenanceKcal != null && Number.isFinite(maintenanceKcal) && policy != null && policy.kcalPerKg > 0) {
+    const impliedWeeklyKg = Math.abs(((targetKcal - maintenanceKcal) * 7) / policy.kcalPerKg);
+    if (impliedWeeklyKg > policy.maxWeeklyRateKg + 0.01) {
+      return `Manual target exceeds the ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk (1% body weight) starter cap.`;
+    }
+  }
+  return null;
+}
+
+/** Convert a [0, 1] horizontal track ratio to a snapped kcal value (with optional magnetic TDEE snap and guided clamp). */
 export function ratioToSnappedKcal(
   ratio: number,
   min: number,
   max: number,
   step = RULER_STEP_KCAL,
   tdeeKcal?: number | null,
+  clampBounds?: { minKcal: number; maxKcal: number } | null,
 ): number {
   const clampedRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
   const raw = min + clampedRatio * (max - min);
+  const clampGuided = (value: number) =>
+    clampBounds
+      ? Math.min(clampBounds.maxKcal, Math.max(clampBounds.minKcal, value))
+      : value;
   if (
     tdeeKcal != null &&
     Number.isFinite(tdeeKcal) &&
@@ -120,9 +199,9 @@ export function ratioToSnappedKcal(
     tdeeKcal <= max &&
     Math.abs(raw - tdeeKcal) <= RULER_TDEE_SNAP_KCAL
   ) {
-    return Math.round(tdeeKcal);
+    return clampGuided(Math.round(tdeeKcal));
   }
-  return snapKcalToStep(raw, step, min, max);
+  return clampGuided(snapKcalToStep(raw, step, min, max));
 }
 
 /** Derive GoalPeriod['mode'] from the unified slider position relative to TDEE. */

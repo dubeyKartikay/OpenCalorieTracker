@@ -682,6 +682,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect((await app.getPreferences()).aiModel).toBe('gpt-6.2-sol');
     await expect(app.setAIModel('gpt-5-mini')).rejects.toThrow(/retired/i);
 
+    await app.setAIConsent(true);
     await credentials.setOAuthSession?.({ accessToken: 'oauth-live-token', clientId: 'oaiapp_live' });
     const models = await app.refreshAvailableAIModels();
     expect(models.map(m => m.id)).toEqual(['gpt-6.1-terra', 'gpt-6.2-astra']);
@@ -789,6 +790,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       return new Response(null, { status: 403 });
     });
     const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
     await credentials.setOAuthSession?.({ accessToken: 'oauth-token-overlap', clientId: 'oaiapp_overlap' });
 
     const first = app.refreshAvailableAIModels({ force: true });
@@ -824,7 +826,39 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       getOAuthSession: async () => { throw new Error('Keystore locked'); },
     };
     const { app: failingApp } = await open({ credentials: failingStore, aiFetch, aiProviderFactory: undefined });
+    await failingApp.setAIConsent(true);
     await expect(failingApp.refreshAvailableAIModels()).resolves.toBeInstanceOf(Array);
+  });
+
+  it('never contacts OpenAI for model discovery when AI consent is off (including after Replace restore)', async () => {
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+      models: [{ slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list', input_modalities: ['text', 'image'] }],
+    }));
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await credentials.setOAuthSession?.({ accessToken: 'oauth-consent-check', clientId: 'oaiapp_consent' });
+
+    // Consent starts false: neither passive nor forced refresh may contact OpenAI.
+    await app.refreshAvailableAIModels();
+    await app.refreshAvailableAIModels({ force: true });
+    expect(aiFetch).not.toHaveBeenCalled();
+
+    // Granting consent allows discovery; Replace restore clears consent again.
+    await app.setAIConsent(true);
+    await app.refreshAvailableAIModels();
+    expect(aiFetch).toHaveBeenCalledTimes(1);
+
+    const backup = await app.exportJson();
+    await app.restoreJson(backup, 'replace');
+    expect((await app.getPreferences()).aiConsentAccepted).toBe(false);
+
+    // Forced refresh with consent off must NOT hit the network.
+    await app.refreshAvailableAIModels({ force: true });
+    expect(aiFetch).toHaveBeenCalledTimes(1);
+
+    // Re-granting consent allows forced refresh again.
+    await app.setAIConsent(true);
+    await app.refreshAvailableAIModels({ force: true });
+    expect(aiFetch).toHaveBeenCalledTimes(2);
   });
 
   it('auto-saves finalized AI estimates as custom foods and multi-item AI drafts as saved meals, deduplicating and reverting on Undo', async () => {

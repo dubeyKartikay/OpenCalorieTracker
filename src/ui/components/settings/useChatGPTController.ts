@@ -6,13 +6,16 @@ import { useAction, useAIStatus, useAppRuntime } from '../../../app/AppRuntimeCo
  * Shared ChatGPT OAuth, API key, model refresh, and Android AppState grace-timer hook.
  * Used identically by Settings' AI dock tab and the standalone `/chatgpt` route.
  */
-export function useChatGPTController() {
+export function useChatGPTController(options?: { active?: boolean | undefined }) {
+  const active = options?.active ?? true;
   const { controller } = useAppRuntime();
   const status = useAIStatus();
   const action = useAction();
   const [oauthNote, setOAuthNote] = useState<string | null>(null);
-  const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [localConnectingOAuth, setLocalConnectingOAuth] = useState(false);
   const leftAppDuringOAuthRef = useRef(false);
+
+  const connectingOAuth = localConnectingOAuth || Boolean(status.value?.oauthPending);
 
   useEffect(() => {
     if (!connectingOAuth || Platform.OS !== 'android') {
@@ -38,18 +41,24 @@ export function useChatGPTController() {
       }
     });
     return () => {
-      if (graceTimer !== null) clearTimeout(graceTimer);
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+        // Do not orphan a pending loopback listener if the view unmounts during the post-return grace window.
+        controller.cancelPendingOAuthCallback();
+      }
       sub.remove();
     };
   }, [connectingOAuth, controller]);
 
   const connectedMode = status.value?.mode;
+  const consentAccepted = status.value?.consentAccepted ?? false;
   const credentialGeneration = status.value?.credentialGeneration;
   useEffect(() => {
-    if (connectedMode && connectedMode !== 'disconnected') {
+    if (active && connectedMode && connectedMode !== 'disconnected' && consentAccepted) {
       void controller.refreshAvailableAIModels();
     }
-  }, [connectedMode, credentialGeneration, controller]);
+  }, [active, connectedMode, consentAccepted, credentialGeneration, controller]);
 
   const toggleConsent = () => {
     if (!status.value) return;
@@ -62,12 +71,12 @@ export function useChatGPTController() {
 
   const connectChatGPT = () => {
     void action.run(async () => {
-      setConnectingOAuth(true);
+      setLocalConnectingOAuth(true);
       try {
         const result = await controller.connectChatGPTOAuth();
         setOAuthNote(result.message);
       } finally {
-        setConnectingOAuth(false);
+        setLocalConnectingOAuth(false);
       }
     });
   };
@@ -87,6 +96,7 @@ export function useChatGPTController() {
   };
 
   const retryModels = () => {
+    if (!status.value?.consentAccepted) return;
     void controller.refreshAvailableAIModels({ force: true });
   };
 

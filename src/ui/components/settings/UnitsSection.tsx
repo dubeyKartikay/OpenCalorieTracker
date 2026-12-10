@@ -26,6 +26,8 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
   const { controller } = useAppRuntime();
   const action = useAction();
 
+  const mealSectionsKey = preferences.mealSections.join('\u0000');
+  const [lastSyncedKey, setLastSyncedKey] = useState(mealSectionsKey);
   const [meals, setMeals] = useState<string[]>(() => [...preferences.mealSections]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -33,6 +35,15 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
   const isDirty =
     meals.length !== preferences.mealSections.length ||
     meals.some((meal, idx) => meal !== preferences.mealSections[idx]);
+
+  if (mealSectionsKey !== lastSyncedKey) {
+    setLastSyncedKey(mealSectionsKey);
+    if (!isDirty) {
+      setMeals([...preferences.mealSections]);
+      setEditingIndex(null);
+      setValidationError(null);
+    }
+  }
 
   const flipWeightUnit = () => {
     const next = preferences.weightUnit === 'kg' ? 'lb' : 'kg';

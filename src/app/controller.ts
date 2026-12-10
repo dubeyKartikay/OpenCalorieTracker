@@ -1154,6 +1154,7 @@ export class AppController {
     modelsState: AIModelsCatalogState;
     modelsError: string | null;
     credentialGeneration: number;
+    oauthPending: boolean;
   }> {
     const [connection, preferences, key] = await Promise.all([this.aiConnection(), this.getPreferences(), this.credentials.getApiKey()]);
     const connected = Boolean(connection);
@@ -1172,6 +1173,7 @@ export class AppController {
       modelsState: catalogState.status,
       modelsError: catalogState.error,
       credentialGeneration: this.credentialGeneration,
+      oauthPending: Boolean(this.activeOAuthCancel),
     };
   }
   async refreshAvailableAIModels(options?: { force?: boolean; signal?: AbortSignal; connection?: { mode: 'chatgpt_oauth' | 'api_key'; token: string } }): Promise<AIModelOption[]> {
@@ -1199,6 +1201,10 @@ export class AppController {
         return waitForShared(this.fetchingModels.promise, options?.signal);
       }
       const authAbortSignal = this.credentialAbortController.signal;
+      const preferences = await this.getPreferences();
+      if (!preferences.aiConsentAccepted) {
+        return this.getCachedAIModels();
+      }
       const connection = options?.connection ?? await this.aiConnection();
       if (!connection || options?.signal?.aborted || this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) {
         return [...AI_MODEL_OPTIONS];
@@ -1213,6 +1219,7 @@ export class AppController {
           const models = await fetchOpenAIModelCatalog({
             getAccessToken: async signal => {
               if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) return null;
+              if (!(await this.getPreferences()).aiConsentAccepted) return null;
               if (connection.mode === 'api_key') {
                 const key = await this.credentials.getApiKey();
                 return this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen ? key : null;
@@ -1331,6 +1338,7 @@ export class AppController {
     };
     this.activeOAuthCancel = cancelAttempt;
     this.activeOAuthCallbackCancel = cancelIfAwaitingCallback;
+    this.refresh();
     try {
       const envClientId = process.env.EXPO_PUBLIC_OPENAI_OAUTH_CLIENT_ID?.trim();
       const [existingSession, storedRegistration] = await Promise.all([
@@ -1539,8 +1547,13 @@ export class AppController {
     }
     finally {
       clearTimeout(timer);
-      if (this.activeOAuthCancel === cancelAttempt) this.activeOAuthCancel = null;
+      let cleared = false;
+      if (this.activeOAuthCancel === cancelAttempt) {
+        this.activeOAuthCancel = null;
+        cleared = true;
+      }
       if (this.activeOAuthCallbackCancel === cancelIfAwaitingCallback) this.activeOAuthCallbackCancel = null;
+      if (cleared) this.refresh();
       await session?.close().catch(() => {});
     }
   }
