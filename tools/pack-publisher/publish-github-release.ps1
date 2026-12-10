@@ -2,7 +2,8 @@ param(
   [string]$Tag = "packs-v1",
   [string]$Title = "Food Packs ($Tag)",
   [string]$BundleDir = "dist/pack-release",
-  [switch]$RecommendedOnly
+  [switch]$RecommendedOnly,
+  [switch]$PruneStale
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,11 +47,24 @@ if ($listCode -ne 0) {
 
 if ($existingTags -contains $Tag) {
   gh release upload $Tag $files --clobber
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if ($PruneStale) {
+    $keepNames = @($files | ForEach-Object { Split-Path -Leaf $_ })
+    $remoteAssets = @(gh release view $Tag --json assets --jq '.assets[].name')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    foreach ($asset in $remoteAssets) {
+      if ($asset -notin $keepNames) {
+        Write-Host "  Removing stale asset: $asset"
+        gh release delete-asset $Tag $asset --yes
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      }
+    }
+  }
 } else {
   $notes = 'Static food pack release bundle (`packs-catalog.v1.json` + validated `.octpack.sqlite` files + `SHA256SUMS.txt`).'
   gh release create $Tag $files --title $Title --notes $notes --latest=false
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $repo = (gh repo view --json nameWithOwner --jq .nameWithOwner).Trim()
 Write-Host ""

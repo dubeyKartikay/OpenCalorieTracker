@@ -377,4 +377,154 @@ describe('remote food pack pipeline', () => {
       await new Promise<void>(resolveClose => server.close(() => resolveClose()));
     }
   });
+
+  it('consolidates all 75 world cuisines into 7 broad regions, deduplicates South Asian foods cleanly, and interpolates catalog counts', async () => {
+    const broadUrl = pathToFileURL(resolve('tools/pack-publisher/src/buildBroadPacks.mjs')).href;
+    const broad = await import(broadUrl) as {
+      BROAD_REGIONAL_PACKS: { packId: string; cuisines: string[] }[];
+      CUISINE_TO_REGION_PACK_ID: Map<string, string>;
+      mergeSouthAsianFoods: (curated: unknown[], world: unknown[]) => {
+        foods: { id: string; name: string; aliases: { alias: string; lang: string | null }[] }[];
+        stats: { addedFromWorld: number; skippedById: number; skippedByNameNorm: number; mergedAliases: number };
+      };
+      partitionWorldFoodsByBroadRegion: (foods: { id: string; category: string }[]) => Map<string, unknown[]>;
+    };
+
+    expect(broad.BROAD_REGIONAL_PACKS).toHaveLength(7);
+    expect(broad.CUISINE_TO_REGION_PACK_ID.size).toBe(75);
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Italian')).toBe('european');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Indian')).toBe('south-asian');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Japanese')).toBe('east-southeast-asian');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Mexican')).toBe('latin-american-caribbean');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('American')).toBe('north-american-oceania');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Lebanese')).toBe('middle-eastern-north-african');
+    expect(broad.CUISINE_TO_REGION_PACK_ID.get('Nigerian')).toBe('sub-saharan-african');
+
+    const baseFood = (overrides: Record<string, unknown>) => ({
+      id: 'indic:1',
+      name: 'Naan',
+      brand: null,
+      category: 'Indian Bread & Roti',
+      prep_state: 'prepared',
+      basis: 'per_serving',
+      serving_g: 100,
+      serving_ml: null,
+      kcal: 270,
+      protein_g: 8,
+      carbs_g: 48,
+      fat_g: 5,
+      fiber_g: 2,
+      sugar_g: 3,
+      sat_fat_g: 1,
+      sodium_mg: 300,
+      calcium_mg: 50,
+      iron_mg: 2,
+      potassium_mg: 120,
+      quality_score: 1,
+      aliases: [{ alias: 'Plain Naan', lang: null }],
+      units: [{ label: '1 serving', grams: 100, ml: null }],
+      barcodes: [],
+      ...overrides,
+    });
+
+    const merged = broad.mergeSouthAsianFoods(
+      [
+        baseFood({ id: 'indic:1', name: 'Naan' }),
+        baseFood({ id: 'recipedb:99', name: 'Rajma' }),
+      ],
+      [
+        // Exact ID overlap -> skipped, unique alias merged
+        baseFood({ id: 'recipedb:99', name: 'Rajma Masala', category: 'Indian · Curry & Stew', aliases: [{ alias: 'Red Bean Curry', lang: null }] }),
+        // Same normalized name in Indian cuisine -> skipped, unique alias merged
+        baseFood({ id: 'recipedb:100', name: 'naan', category: 'Indian · Bread & Baked', aliases: [{ alias: 'Tandoori Naan', lang: null }] }),
+        // Distinct Indian dish -> kept
+        baseFood({ id: 'recipedb:101', name: 'Malabar Parotta', category: 'Indian · Bread & Baked', aliases: [] }),
+        // Non-Indian South Asian dish with same name -> kept (distinct cuisine)
+        baseFood({ id: 'recipedb:102', name: 'Naan', category: 'Pakistani · Bread & Baked', aliases: [] }),
+      ],
+    );
+
+    expect(merged.stats.skippedById).toBe(1);
+    expect(merged.stats.skippedByNameNorm).toBe(1);
+    expect(merged.stats.addedFromWorld).toBe(2);
+    expect(merged.stats.mergedAliases).toBe(2);
+    expect(merged.foods.map(f => f.id)).toEqual(['indic:1', 'recipedb:99', 'recipedb:101', 'recipedb:102']);
+    expect(merged.foods.find(f => f.id === 'indic:1')?.aliases.map(a => a.alias)).toContain('Tandoori Naan');
+    expect(merged.foods.find(f => f.id === 'recipedb:99')?.aliases.map(a => a.alias)).toContain('Red Bean Curry');
+
+    expect(() =>
+      broad.partitionWorldFoodsByBroadRegion([{ id: 'x:1', category: 'Martian · Soup' }]),
+    ).toThrow(/Unmapped cuisines/i);
+
+    const publisherUrl = pathToFileURL(resolve('tools/pack-publisher/src/index.mjs')).href;
+    const publisher = await import(publisherUrl) as {
+      buildReleaseBundle: (options: {
+        specs: { sourcePath: string; assetName: string; description: string; recommended: boolean; defaultPriority: number; tags: string[] }[];
+        outDir: string;
+      }) => Promise<{ catalog: { packs: { description: string | null; food_count: number }[] } }>;
+    };
+    const staged = await publisher.buildReleaseBundle({
+      specs: [
+        {
+          sourcePath: FIXTURE_CUSTOM,
+          assetName: 'custom-home-pack.octpack.sqlite',
+          description: 'Pack with {food_count} validated foods.',
+          recommended: true,
+          defaultPriority: 100,
+          tags: ['home'],
+        },
+      ],
+      outDir: join(makeTempDir(), 'interp-release'),
+    });
+    const entry = staged.catalog.packs[0]!;
+    expect(entry.description).toBe(`Pack with ${entry.food_count.toLocaleString('en-US')} validated foods.`);
+  });
+
+  it('validates the staged 9-pack broad-cuisine + AIO release bundle and searches all-in-one when built locally', async () => {
+    const catalogPath = resolve('dist/pack-release/packs-catalog.v1.json');
+    const aioPath = resolve('dist/pack-release/all-in-one.octpack.sqlite');
+    if (!existsSync(catalogPath) || !existsSync(aioPath)) return;
+
+    const catalog = parseRemotePackCatalog(JSON.parse(await readFile(catalogPath, 'utf8')));
+    expect(catalog.packs.map(p => p.pack_id)).toEqual([
+      'all-in-one',
+      'south-asian',
+      'indian-restaurants',
+      'east-southeast-asian',
+      'european',
+      'north-american-oceania',
+      'latin-american-caribbean',
+      'middle-eastern-north-african',
+      'sub-saharan-african',
+    ]);
+    expect(catalog.packs.every(p => p.schema_version === 2)).toBe(true);
+
+    // Searching by specific country/cuisine tag resolves the right broad pack.
+    expect(filterRemotePacks(catalog.packs, { filter: 'all', query: 'italian' }).map(p => p.pack_id)).toEqual(['european']);
+    expect(filterRemotePacks(catalog.packs, { filter: 'all', query: 'thai' }).map(p => p.pack_id)).toEqual(['east-southeast-asian']);
+    expect(filterRemotePacks(catalog.packs, { filter: 'all', query: 'mexican' }).map(p => p.pack_id)).toEqual(['latin-american-caribbean']);
+
+    const userDb = createNodeSqliteDriver(':memory:');
+    await migrateDatabase(userDb);
+    const app = new AppController({
+      userDb,
+      catalog: new FoodSourceRegistry(userDb),
+      diary: new DiaryRepo(userDb),
+      library: new LibraryRepo(userDb),
+      goals: new GoalsRepo(userDb),
+      packs: new PacksRepo(userDb),
+      water: new WaterRepo(userDb),
+      healthSync: new HealthSyncRepo(userDb),
+      photoDrafts: new PhotoDraftRepo(userDb),
+    });
+    try {
+      await app.installPack(createNodeSqliteDriver(aioPath, { readOnly: true }), aioPath, 100);
+      expect((await app.search('palak paneer', { limit: 5 })).database.length).toBeGreaterThan(0);
+      expect((await app.search('mcspicy', { limit: 5 })).database.some(r => r.food.brand !== null)).toBe(true);
+      expect((await app.search('carbonara', { limit: 5 })).database.length).toBeGreaterThan(0);
+      expect((await app.search('pad thai', { limit: 5 })).database.length).toBeGreaterThan(0);
+    } finally {
+      await app.close();
+    }
+  });
 });
