@@ -344,7 +344,7 @@ export function formatDeltaPace(
   if (targetKcal != null && Number.isFinite(targetKcal) && tdeeKcal != null && Number.isFinite(tdeeKcal)) {
     const deltaKcal = targetKcal - tdeeKcal;
     if (Math.abs(deltaKcal) <= MAINTAIN_TOLERANCE_KCAL) {
-      return { text: deltaKcal === 0 ? 'Maintain · at TDEE' : 'Maintain · near TDEE', tone: 'accent' };
+      return { text: deltaKcal === 0 ? 'At maintenance' : 'Near maintenance', tone: 'accent' };
     }
     const displayDelta = Math.round(energyUnit === 'kJ' ? kcalToKj(deltaKcal) : deltaKcal);
     const absE = Math.abs(displayDelta).toLocaleString('en-US');
@@ -366,13 +366,23 @@ export function formatDeltaPace(
   return { text: '', tone: 'muted' };
 }
 
+/**
+ * Evidence-based macronutrient preset splits (% of total energy):
+ * - Balanced: 20P / 50C / 30F (IOM AMDR / USDA / NHS general health baseline)
+ * - High protein: 30P / 45C / 25F (ISSN / Morton et al. 2018; muscle retention & satiety within AMDR)
+ * - Low carb: 25P / 20C / 55F (ADA / Feinman clinical low-carb <26% energy from carbs)
+ * - Keto: 20P / 5C / 75F (Standard ketogenic split with carbs capped at <=50 g/day)
+ * - Endurance: 20P / 60C / 20F (ACSM / ISSN aerobic fueling; 60% carbs, 20% essential fat floor)
+ */
 export const MACRO_PRESETS = [
-  { id: 'balanced', label: 'Balanced', proteinPct: 30, carbsPct: 40, fatPct: 30 },
-  { id: 'high_protein', label: 'High protein', proteinPct: 40, carbsPct: 35, fatPct: 25 },
-  { id: 'low_carb', label: 'Low carb', proteinPct: 35, carbsPct: 20, fatPct: 45 },
-  { id: 'keto', label: 'Keto', proteinPct: 25, carbsPct: 5, fatPct: 70 },
-  { id: 'endurance', label: 'Endurance', proteinPct: 20, carbsPct: 55, fatPct: 25 },
+  { id: 'balanced', label: 'Balanced', proteinPct: 20, carbsPct: 50, fatPct: 30 },
+  { id: 'high_protein', label: 'High protein', proteinPct: 30, carbsPct: 45, fatPct: 25 },
+  { id: 'low_carb', label: 'Low carb', proteinPct: 25, carbsPct: 20, fatPct: 55 },
+  { id: 'keto', label: 'Keto', proteinPct: 20, carbsPct: 5, fatPct: 75 },
+  { id: 'endurance', label: 'Endurance', proteinPct: 20, carbsPct: 60, fatPct: 20 },
 ] as const;
+
+export const KETO_MAX_CARBS_G = 50;
 
 export type MacroPreset = (typeof MACRO_PRESETS)[number];
 
@@ -385,12 +395,24 @@ interface MacroPresetGrams {
 
 /**
  * Compute daily macro gram targets from a calorie budget and preset split (4P : 4C : 9F).
- * Fiber follows the 14 g / 1,000 kcal guideline (clamped to [20, 45] g) and stays below total carbs on keto.
+ * Reconciles integer rounding against `targetKcal` so macro energy closely matches the calorie target.
+ * Keto caps carbs at 50 g/day and shifts remaining energy to fat.
+ * Fiber follows the IOM 14 g / 1,000 kcal guideline (clamped to [20, 45] g) and stays below total carbs.
  */
 export function computeMacroPresetGrams(targetKcal: number, preset: MacroPreset): MacroPresetGrams {
-  const proteinG = Math.round((targetKcal * (preset.proteinPct / 100)) / 4);
-  const carbsG = Math.round((targetKcal * (preset.carbsPct / 100)) / 4);
-  const fatG = Math.round((targetKcal * (preset.fatPct / 100)) / 9);
+  const proteinG = Math.max(1, Math.round((targetKcal * (preset.proteinPct / 100)) / 4));
+  let carbsG: number;
+  let fatG: number;
+
+  if (preset.id === 'keto') {
+    const rawCarbsG = Math.max(1, Math.round((targetKcal * (preset.carbsPct / 100)) / 4));
+    carbsG = Math.min(KETO_MAX_CARBS_G, rawCarbsG);
+    fatG = Math.max(1, Math.round((targetKcal - proteinG * 4 - carbsG * 4) / 9));
+  } else {
+    fatG = Math.max(1, Math.round((targetKcal * (preset.fatPct / 100)) / 9));
+    carbsG = Math.max(1, Math.round((targetKcal - proteinG * 4 - fatG * 9) / 4));
+  }
+
   const standardFiber = Math.min(45, Math.max(20, Math.round((targetKcal / 1000) * 14)));
   const fiberG =
     preset.id === 'keto'

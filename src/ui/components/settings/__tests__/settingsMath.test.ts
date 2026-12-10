@@ -188,11 +188,11 @@ describe('calorie tick-ruler math', () => {
     });
 
     expect(formatDeltaPace(2550, 2550, 'maintain', 'kcal')).toEqual({
-      text: 'Maintain · at TDEE',
+      text: 'At maintenance',
       tone: 'accent',
     });
     expect(formatDeltaPace(2551, 2550, 'maintain', 'kcal')).toEqual({
-      text: 'Maintain · near TDEE',
+      text: 'Near maintenance',
       tone: 'accent',
     });
 
@@ -253,16 +253,18 @@ describe('macro split & nudge helpers', () => {
     expect(nudgeMacroGrams('998', 5)).toBe('999');
   });
 
-  it('computes macro preset gram targets across calorie budgets', () => {
+  it('computes evidence-based macro preset gram targets across calorie budgets', () => {
     for (const preset of MACRO_PRESETS) {
       expect(preset.proteinPct + preset.carbsPct + preset.fatPct).toBe(100);
-      for (const kcal of [500, 1500, 1975, 2400, 3200]) {
+      for (const kcal of [500, 1500, 1975, 2400, 2875, 3200, 4500]) {
         const grams = computeMacroPresetGrams(kcal, preset);
         expect(grams.proteinG).toBeGreaterThan(0);
         expect(grams.carbsG).toBeGreaterThan(0);
         expect(grams.fatG).toBeGreaterThan(0);
         expect(grams.fiberG).toBeGreaterThan(0);
         expect(grams.fiberG).toBeLessThanOrEqual(grams.carbsG);
+        const totalKcal = grams.proteinG * 4 + grams.carbsG * 4 + grams.fatG * 9;
+        expect(Math.abs(totalKcal - kcal)).toBeLessThanOrEqual(5);
       }
     }
 
@@ -270,9 +272,19 @@ describe('macro split & nudge helpers', () => {
       MACRO_PRESETS.map(preset => [preset.id, computeMacroPresetGrams(2000, preset)]),
     );
     expect(targets).toMatchObject({
-      high_protein: { proteinG: 200, carbsG: 175, fatG: 56, fiberG: 28 },
-      keto: { proteinG: 125, carbsG: 25, fatG: 156, fiberG: 15 },
+      balanced: { proteinG: 100, carbsG: 249, fatG: 67, fiberG: 28 },
+      high_protein: { proteinG: 150, carbsG: 224, fatG: 56, fiberG: 28 },
+      low_carb: { proteinG: 125, carbsG: 101, fatG: 122, fiberG: 28 },
+      keto: { proteinG: 100, carbsG: 25, fatG: 167, fiberG: 15 },
+      endurance: { proteinG: 100, carbsG: 301, fatG: 44, fiberG: 28 },
     });
+
+    // Keto caps carbs at 50g even on high calorie targets
+    const ketoPreset = MACRO_PRESETS.find(preset => preset.id === 'keto')!;
+    const highKcalKeto = computeMacroPresetGrams(4500, ketoPreset);
+    expect(highKcalKeto.carbsG).toBe(50);
+    expect(highKcalKeto.proteinG).toBe(225);
+    expect(highKcalKeto.fatG).toBe(378);
   });
 });
 
