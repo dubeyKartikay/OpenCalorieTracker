@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BottomThumbDock } from '../BottomThumbDock';
 import { CalorieTickRuler } from '../CalorieTickRuler';
 import { BarePill, HardwareSwitch } from '../shared';
+import { TargetsSection } from '../TargetsSection';
 
 const require = createRequire(import.meta.url);
 const { renderToStaticMarkup } = require('react-dom/server') as {
@@ -23,9 +24,42 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
+vi.mock('../../../../app/controller', () => ({
+  localDate: () => '2026-12-10',
+}));
+
+vi.mock('../../doop', () => ({
+  MacroProportionBar: () => React.createElement('div', { 'data-testid': 'macro-proportion-bar' }),
+  NumericEditor: () => React.createElement('div', { 'data-testid': 'numeric-editor' }),
+}));
+
+vi.mock('../../../../app/AppRuntimeContext', () => ({
+  useAppRuntime: () => ({
+    controller: {
+      getDataResetGeneration: () => 0,
+      estimateTargetPreview: () => null,
+      saveGoal: async () => undefined,
+    },
+  }),
+  useAction: () => ({
+    busy: false,
+    error: null,
+    run: async (fn: () => Promise<void>) => fn(),
+  }),
+}));
+
 vi.mock('../../primitives', () => ({
+  DottedValue: ({ value, unit }: { value: string; unit?: string }) =>
+    React.createElement('span', null, `${value}${unit ? ` ${unit}` : ''}`),
+  ErrorMessage: ({ message }: { message: string | null }) =>
+    message ? React.createElement('span', null, message) : null,
+  energy: (kcal: number | null, unit: 'kcal' | 'kJ') =>
+    kcal == null ? '—' : `${Math.round(unit === 'kJ' ? kcal * 4.184 : kcal)} ${unit}`,
   energyValue: (kcal: number | null, unit: 'kcal' | 'kJ') =>
     kcal == null ? null : unit === 'kJ' ? kcal * 4.184 : kcal,
+  number: (value: number | null, decimals = 0) =>
+    value == null ? '—' : Number(value.toFixed(decimals)).toLocaleString('en-US'),
+  toCanonicalKcal: (value: number, unit: 'kcal' | 'kJ') => (unit === 'kJ' ? value / 4.184 : value),
   useKeyboardHeight: () => 0,
 }));
 
@@ -147,5 +181,69 @@ describe('Settings Web ARIA output', () => {
     expect(overrideHtml).toContain('aria-valuemin="1500"');
     expect(overrideHtml).toContain('aria-valuenow="1500"');
     expect(overrideHtml).toContain('Manual override 1,300 kcal (below 1,500 kcal guided minimum)');
+  });
+
+  it('renders TargetsSection with a clear Daily calorie target switch, macro presets, and no redundant Use TDEE button', () => {
+    const basePreferences = {
+      onboardingCompleted: true,
+      ageConfirmed18Plus: true,
+      energyUnit: 'kcal' as const,
+      weightUnit: 'kg' as const,
+      leadMetric: 'calories' as const,
+      mealSections: ['Breakfast', 'Lunch', 'Dinner'],
+      healthNutritionWriteEnabled: false,
+      healthWeightReadEnabled: false,
+      allowLiveOffLookup: false,
+      aiModel: 'gpt-4.1-mini',
+      aiConsentAccepted: false,
+      packCatalogUrl: null,
+      dismissedBundledPackIds: [],
+    };
+
+    const activeHtml = renderToStaticMarkup(
+      React.createElement(TargetsSection, {
+        goal: {
+          id: '00000000-0000-4000-8000-000000000001',
+          effective_from_date: '2026-12-10',
+          mode: 'lose',
+          target_kcal: 2000,
+          protein_g: 200,
+          carbs_g: 175,
+          fat_g: 56,
+          fiber_g: 28,
+        },
+        preferences: basePreferences,
+      }),
+    );
+    expect(activeHtml).toContain('Daily calorie target');
+    expect(activeHtml).toContain('role="switch"');
+    expect(activeHtml).toContain('aria-checked="true"');
+    expect(activeHtml.match(/<[^>]+aria-label="High protein macro preset[^>]+>/)?.[0])
+      .toContain('aria-checked="false"');
+    expect(activeHtml).toContain('Keto');
+    expect(activeHtml).toContain('Balanced');
+    expect(activeHtml).toContain('Low carb');
+    expect(activeHtml).toContain('Endurance');
+    expect(activeHtml).not.toContain('Toggle daily calorie limit off');
+    expect(activeHtml).not.toContain('Set target to guided maintenance estimate');
+
+    const observeHtml = renderToStaticMarkup(
+      React.createElement(TargetsSection, {
+        goal: {
+          id: '00000000-0000-4000-8000-000000000002',
+          effective_from_date: '2026-12-10',
+          mode: 'observe',
+          target_kcal: null,
+          protein_g: null,
+          carbs_g: null,
+          fat_g: null,
+          fiber_g: null,
+        },
+        preferences: basePreferences,
+      }),
+    );
+    expect(observeHtml).toContain('Observe mode');
+    expect(observeHtml).toContain('Keep logging meals without a daily calorie target.');
+    expect(observeHtml).toContain('aria-checked="false"');
   });
 });

@@ -3,6 +3,7 @@ import {
   computeDeltaBand,
   computeGuidedBounds,
   computeMacroBreakdown,
+  computeMacroPresetGrams,
   computeMifflinMaintenance,
   computePackBarRatio,
   computePackLadderStats,
@@ -16,6 +17,7 @@ import {
   formatThumbPace,
   hostLabel,
   kcalToRatio,
+  MACRO_PRESETS,
   moveListItem,
   nextMealSlotName,
   normalizeSectionParamKey,
@@ -174,33 +176,41 @@ describe('calorie tick-ruler math', () => {
     expect(belowFloor?.tone).toBe('warning');
   });
 
-  it('formats live daily delta readout across modes and units', () => {
+  it('formats live daily deficit/surplus summary clearly across modes and units', () => {
     expect(formatDeltaPace(2000, 2500, 'observe', 'kcal')).toEqual({
       text: '',
       tone: 'muted',
     });
 
-    expect(formatDeltaPace(2000, 2550, 'lose', 'kcal')).toEqual({
-      text: '−550 /d',
+    expect(formatDeltaPace(1975, 2341, 'lose', 'kcal')).toEqual({
+      text: '366 kcal/day deficit',
       tone: 'danger',
     });
 
     expect(formatDeltaPace(2550, 2550, 'maintain', 'kcal')).toEqual({
-      text: 'Maintain',
+      text: 'Maintain · at TDEE',
+      tone: 'accent',
+    });
+    expect(formatDeltaPace(2551, 2550, 'maintain', 'kcal')).toEqual({
+      text: 'Maintain · near TDEE',
       tone: 'accent',
     });
 
     expect(formatDeltaPace(2800, 2300, 'gain', 'kcal')).toEqual({
-      text: '+500 /d',
+      text: '500 kcal/day surplus',
       tone: 'success',
     });
 
     const kjWarning = formatDeltaPace(1400, 2200, 'lose', 'kJ');
     expect(kjWarning.tone).toBe('warning');
-    expect(kjWarning.text).toContain('kJ/d');
+    expect(kjWarning.text).toBe('3,347 kJ/day deficit');
 
     expect(formatDeltaPace(1400, null, 'lose', 'kcal')).toEqual({
-      text: 'Below 1.5k',
+      text: 'Below 1,500 kcal floor',
+      tone: 'warning',
+    });
+    expect(formatDeltaPace(1400, null, 'lose', 'kJ')).toEqual({
+      text: 'Below 6,276 kJ floor',
       tone: 'warning',
     });
     expect(formatDeltaPace(2100, null, 'maintain', 'kcal')).toEqual({
@@ -241,6 +251,28 @@ describe('macro split & nudge helpers', () => {
     expect(nudgeMacroGrams('150', -5)).toBe('145');
     expect(nudgeMacroGrams('3', -5)).toBe('0');
     expect(nudgeMacroGrams('998', 5)).toBe('999');
+  });
+
+  it('computes macro preset gram targets across calorie budgets', () => {
+    for (const preset of MACRO_PRESETS) {
+      expect(preset.proteinPct + preset.carbsPct + preset.fatPct).toBe(100);
+      for (const kcal of [500, 1500, 1975, 2400, 3200]) {
+        const grams = computeMacroPresetGrams(kcal, preset);
+        expect(grams.proteinG).toBeGreaterThan(0);
+        expect(grams.carbsG).toBeGreaterThan(0);
+        expect(grams.fatG).toBeGreaterThan(0);
+        expect(grams.fiberG).toBeGreaterThan(0);
+        expect(grams.fiberG).toBeLessThanOrEqual(grams.carbsG);
+      }
+    }
+
+    const targets = Object.fromEntries(
+      MACRO_PRESETS.map(preset => [preset.id, computeMacroPresetGrams(2000, preset)]),
+    );
+    expect(targets).toMatchObject({
+      high_protein: { proteinG: 200, carbsG: 175, fatG: 56, fiberG: 28 },
+      keto: { proteinG: 125, carbsG: 25, fatG: 156, fiberG: 15 },
+    });
   });
 });
 

@@ -11,16 +11,19 @@ import { CalorieTickRuler } from './CalorieTickRuler';
 import {
   computeGuidedBounds,
   computeMacroBreakdown,
+  computeMacroPresetGrams,
   computeMifflinMaintenance,
   deriveGoalModeFromTarget,
   describeManualPolicyNotice,
   formatDeltaPace,
   KCAL_PER_KG,
   KG_TO_LB,
+  MACRO_PRESETS,
   nudgeMacroGrams,
   RULER_FLOOR_KCAL,
+  type MacroPreset,
 } from './settingsMath';
-import { BarePill, ConsolePrimaryButton, DimLabel, FlatRow, Hairline, NudgeButton } from './shared';
+import { BarePill, ConsolePrimaryButton, DimLabel, FlatRow, Hairline, HardwareSwitch, NudgeButton } from './shared';
 
 export interface TargetsSectionProps {
   goal: GoalPeriod | null;
@@ -66,6 +69,16 @@ function parsePositiveStrict(raw: string): number | null {
   return Number.isFinite(val) && val > 0 ? val : null;
 }
 
+function macroPresetFields(kcal: number, preset: MacroPreset) {
+  const { proteinG, carbsG, fatG, fiberG } = computeMacroPresetGrams(kcal, preset);
+  return {
+    protein_g: String(proteinG),
+    carbs_g: String(carbsG),
+    fat_g: String(fatG),
+    fiber_g: String(fiberG),
+  };
+}
+
 /** Targets instrument: unified goal & calorie slider, macro split, and Mifflin–St Jeor TDEE pin. */
 export function TargetsSection({
   goal,
@@ -102,6 +115,8 @@ export function TargetsSection({
     fat_g: goal?.fat_g?.toString() ?? '',
     fiber_g: goal?.fiber_g?.toString() ?? '',
   });
+  const [selectedMacroPreset, setSelectedMacroPreset] = useState<MacroPreset | null>(null);
+  const [showMacroAdjust, setShowMacroAdjust] = useState(false);
   const [editing, setEditing] = useState<EditFieldKey | null>(null);
   const [entry, setEntry] = useState('');
   const [entryUnit, setEntryUnit] = useState<'kcal' | 'kJ' | 'kg' | 'lb' | 'g' | 'yrs' | 'cm' | null>(null);
@@ -118,6 +133,8 @@ export function TargetsSection({
       fat_g: goal?.fat_g?.toString() ?? '',
       fiber_g: goal?.fiber_g?.toString() ?? '',
     });
+    setSelectedMacroPreset(null);
+    setShowMacroAdjust(false);
     setDirty(false);
   };
 
@@ -223,6 +240,12 @@ export function TargetsSection({
   const proteinNum = parseNonNegative(fields.protein_g);
   const carbsNum = parseNonNegative(fields.carbs_g);
   const fatNum = parseNonNegative(fields.fat_g);
+  const fiberNum = parseNonNegative(fields.fiber_g);
+  const hasAnyMacro =
+    fields.protein_g.trim() !== '' ||
+    fields.carbs_g.trim() !== '' ||
+    fields.fat_g.trim() !== '' ||
+    fields.fiber_g.trim() !== '';
 
   const unroundedMaintenanceKcal = estimate.value?.maintenanceKcal ?? rawMaintenance?.maintenanceKcal ?? null;
   const tdeeKcal = unroundedMaintenanceKcal != null ? Math.round(unroundedMaintenanceKcal) : null;
@@ -236,26 +259,17 @@ export function TargetsSection({
     guidedBounds && estimate.value?.targetKcal != null ? Math.round(estimate.value.targetKcal) : null;
 
   const isObserve = mode === 'observe';
+  const targetTogglePending = dirty && isObserve !== ((goal?.mode ?? 'observe') === 'observe');
   const effectiveMode = deriveGoalModeFromTarget(targetKcalNum, tdeeKcal, mode, isObserve);
   const anchorKcal = guidedUseKcal ?? tdeeKcal ?? 2000;
 
-  const pace = useMemo(
-    () => formatDeltaPace(targetKcalNum, tdeeKcal, effectiveMode, preferences.energyUnit),
-    [effectiveMode, preferences.energyUnit, targetKcalNum, tdeeKcal],
-  );
+  const pace = formatDeltaPace(targetKcalNum, tdeeKcal, effectiveMode, preferences.energyUnit);
 
-  const manualNotice = useMemo(
-    () =>
-      isObserve
-        ? null
-        : describeManualPolicyNotice(targetKcalNum, unroundedMaintenanceKcal, activePolicy),
-    [activePolicy, isObserve, targetKcalNum, unroundedMaintenanceKcal],
-  );
+  const manualNotice = isObserve
+    ? null
+    : describeManualPolicyNotice(targetKcalNum, unroundedMaintenanceKcal, activePolicy);
 
-  const macros = useMemo(
-    () => computeMacroBreakdown(proteinNum, carbsNum, fatNum),
-    [proteinNum, carbsNum, fatNum],
-  );
+  const macros = computeMacroBreakdown(proteinNum, carbsNum, fatNum);
 
   const displayBioWeight =
     bio.weightKg == null
@@ -264,14 +278,16 @@ export function TargetsSection({
         ? bio.weightKg * KG_TO_LB
         : bio.weightKg;
 
-  const makeGoal = (targetOverride = fields.target_kcal, modeOverride = effectiveMode) => ({
-    mode: modeOverride,
-    target_kcal: modeOverride === 'observe' ? null : targetOverride.trim() ? Number(targetOverride) : null,
-    protein_g: fields.protein_g.trim() ? Number(fields.protein_g) : null,
-    carbs_g: fields.carbs_g.trim() ? Number(fields.carbs_g) : null,
-    fat_g: fields.fat_g.trim() ? Number(fields.fat_g) : null,
-    fiber_g: fields.fiber_g.trim() ? Number(fields.fiber_g) : null,
-  });
+  const updateCalorieTarget = (nextValue: string) => {
+    const nextKcal = parsePositiveStrict(nextValue);
+    const nextMacros =
+      nextKcal != null && selectedMacroPreset != null ? macroPresetFields(nextKcal, selectedMacroPreset) : {};
+    setFields(prev => ({ ...prev, ...nextMacros, target_kcal: nextValue }));
+    const nextMode = deriveGoalModeFromTarget(nextKcal, tdeeKcal, lastActiveMode);
+    setMode(nextMode);
+    if (nextMode !== 'observe') setLastActiveMode(nextMode);
+    setDirty(true);
+  };
 
   const openEditor = (key: EditFieldKey) => {
     if (editing === key) {
@@ -335,16 +351,15 @@ export function TargetsSection({
         nextValue = String(Number(raw));
       }
     }
-    setFields(prev => ({ ...prev, [editing]: nextValue }));
     if (editing === 'target_kcal') {
-      const parsedKcal = parsePositiveStrict(nextValue);
-      const nextMode = deriveGoalModeFromTarget(parsedKcal, tdeeKcal, lastActiveMode, false);
-      setMode(nextMode);
-      if (nextMode !== 'observe') setLastActiveMode(nextMode);
+      updateCalorieTarget(nextValue);
+    } else {
+      setFields(prev => ({ ...prev, [editing]: nextValue }));
+      setSelectedMacroPreset(null);
+      setDirty(true);
     }
     setEditing(null);
     setEntryUnit(null);
-    setDirty(true);
   };
 
   const clearEditor = () => {
@@ -361,35 +376,64 @@ export function TargetsSection({
       setEntryUnit(null);
       return;
     }
+    if (editing !== 'target_kcal') {
+      setSelectedMacroPreset(null);
+    }
     setFields(prev => ({ ...prev, [editing]: '' }));
     setEditing(null);
     setEntryUnit(null);
     setDirty(true);
   };
 
-  const toggleObserve = () => {
-    if (isObserve) {
-      const nextKcal = targetKcalNum ?? anchorKcal;
-      if (!fields.target_kcal.trim()) {
-        setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
-      }
-      const nextMode = deriveGoalModeFromTarget(nextKcal, tdeeKcal, lastActiveMode, false);
-      setMode(nextMode);
-      if (nextMode !== 'observe') setLastActiveMode(nextMode);
-    } else {
-      if (effectiveMode !== 'observe') setLastActiveMode(effectiveMode);
-      setMode('observe');
-      if (editing === 'target_kcal') setEditing(null);
-    }
-    setDirty(true);
-  };
-
-  const isEditingGoalField =
-    editing === 'target_kcal' ||
+  const isEditingMacroField =
     editing === 'protein_g' ||
     editing === 'carbs_g' ||
     editing === 'fat_g' ||
     editing === 'fiber_g';
+
+  const applyMacroPreset = (preset: MacroPreset) => {
+    const presetFields = macroPresetFields(targetKcalNum ?? anchorKcal, preset);
+    setFields(prev => ({ ...prev, ...presetFields }));
+    setSelectedMacroPreset(preset);
+    if (isEditingMacroField) {
+      setEditing(null);
+      setEntryUnit(null);
+    }
+    setDirty(true);
+  };
+
+  const clearMacros = () => {
+    setFields(prev => ({
+      ...prev,
+      protein_g: '',
+      carbs_g: '',
+      fat_g: '',
+      fiber_g: '',
+    }));
+    setSelectedMacroPreset(null);
+    setShowMacroAdjust(false);
+    if (isEditingMacroField) {
+      setEditing(null);
+      setEntryUnit(null);
+    }
+    setDirty(true);
+  };
+
+  const setTargetEnabled = (enabled: boolean) => {
+    if (enabled) {
+      updateCalorieTarget(targetKcalNum == null ? String(anchorKcal) : fields.target_kcal);
+      return;
+    }
+    if (effectiveMode !== 'observe') setLastActiveMode(effectiveMode);
+    setMode('observe');
+    if (editing === 'target_kcal') {
+      setEditing(null);
+      setEntryUnit(null);
+    }
+    setDirty(true);
+  };
+
+  const isEditingTargetField = editing === 'target_kcal';
   const isEditingBioField = editing === 'age' || editing === 'height' || editing === 'weight';
 
   const editorMeta = (() => {
@@ -471,122 +515,294 @@ export function TargetsSection({
   const handleSaveTargets = () =>
     void action.run(async () => {
       if (!isObserve && targetKcalNum == null) {
-        throw new Error('Enter an energy target or toggle Off');
+        throw new Error('Enter an energy target or turn off Daily calorie target');
       }
-      await controller.saveGoal(makeGoal());
+      await controller.saveGoal({
+        mode: effectiveMode,
+        target_kcal: isObserve ? null : targetKcalNum,
+        protein_g: proteinNum,
+        carbs_g: carbsNum,
+        fat_g: fatNum,
+        fiber_g: fiberNum,
+      });
       hapticSuccess();
+      setSelectedMacroPreset(null);
       setDirty(false);
     });
 
   return (
     <View>
-      {/* Big Tabular Calorie Readout + Live Daily Delta + Observe Toggle */}
-      <View style={styles.heroRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            isObserve
-              ? 'Observe mode, no daily calorie limit. Tap to enable target'
-              : `Daily calorie target ${displayedTarget} ${preferences.energyUnit}. Tap to edit`
-          }
+      {/* Clear Daily Calorie Target Switch */}
+      <View style={styles.targetHeaderRow}>
+        <Text style={styles.rowTitle}>Daily calorie target</Text>
+        <HardwareSwitch
+          value={!isObserve}
           disabled={action.busy}
-          onPress={() => {
-            hapticSelection();
-            if (isObserve) {
-              toggleObserve();
-            } else {
-              openEditor('target_kcal');
-            }
-          }}
-          style={({ pressed }) => [styles.heroReadout, pressed && { opacity: 0.72 }]}
-        >
-          <Text
-            style={[
-              styles.heroNumber,
-              (isObserve || targetKcalNum == null) && { color: colors.muted, opacity: 0.45 },
-              editing === 'target_kcal' && !isObserve && { color: colors.accent, opacity: 1 },
-            ]}
-          >
-            {isObserve ? 'OFF' : displayedTarget}
-          </Text>
-          {!isObserve ? (
-            <Text style={styles.heroUnit}>{preferences.energyUnit}</Text>
-          ) : null}
-        </Pressable>
+          accessibilityLabel="Daily calorie target"
+          onValueChange={setTargetEnabled}
+        />
+      </View>
+      {targetTogglePending ? (
+        <Text accessibilityLiveRegion="polite" style={styles.targetSaveHint}>Save targets to apply this change.</Text>
+      ) : null}
 
-        <View style={styles.heroRight}>
-          {pace.text ? (
-            <Text numberOfLines={1} style={[styles.paceLabel, { color: paceColor }]}>
-              {pace.text}
+      {isObserve ? (
+        <View style={styles.observeBanner}>
+          <Text style={styles.observeTitle}>Observe mode</Text>
+          <Text style={styles.microText}>
+            Keep logging meals without a daily calorie target.
+          </Text>
+        </View>
+      ) : (
+        <>
+          {/* Big Tabular Calorie Readout + Unambiguous Daily Deficit/Surplus Line */}
+          <View style={styles.heroBlock}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Daily calorie target ${displayedTarget} ${preferences.energyUnit}. Tap to edit`}
+              disabled={action.busy}
+              onPress={() => {
+                hapticSelection();
+                openEditor('target_kcal');
+              }}
+              style={({ pressed }) => [styles.heroReadout, pressed && { opacity: 0.72 }]}
+            >
+              <Text
+                style={[
+                  styles.heroNumber,
+                  targetKcalNum == null && { color: colors.muted, opacity: 0.45 },
+                  editing === 'target_kcal' && { color: colors.accent, opacity: 1 },
+                ]}
+              >
+                {displayedTarget}
+              </Text>
+              <Text style={styles.heroUnit}>{preferences.energyUnit}</Text>
+            </Pressable>
+
+            {pace.text ? (
+              <Text style={[styles.paceLabel, { color: paceColor }]}>
+                {pace.text}
+              </Text>
+            ) : null}
+          </View>
+
+          {/* Unified Goal & Calorie Tick-Ruler */}
+          <CalorieTickRuler
+            valueKcal={targetKcalNum}
+            anchorKcal={anchorKcal}
+            tdeeKcal={tdeeKcal}
+            guidedBounds={guidedBounds}
+            energyUnit={preferences.energyUnit}
+            weightUnit={preferences.weightUnit}
+            disabled={action.busy || guidedInfeasible}
+            onDragStateChange={onRulerDragStateChange}
+            onChangeKcal={nextKcal => {
+              updateCalorieTarget(String(nextKcal));
+              if (editing === 'target_kcal') {
+                setEditing(null);
+                setEntryUnit(null);
+              }
+            }}
+          />
+
+          {/* Manual goal mode pills only when TDEE is unset so users without biometrics can pick Lose/Maintain/Gain */}
+          {tdeeKcal == null ? (
+            <View style={styles.manualModeRow} accessibilityRole="radiogroup" accessibilityLabel="Goal mode">
+              {MANUAL_MODES.map(item => (
+                <BarePill
+                  key={item.id}
+                  label={item.label}
+                  compact
+                  flex
+                  selected={effectiveMode === item.id}
+                  accessibilityRole="radio"
+                  disabled={action.busy}
+                  onPress={() => {
+                    setMode(item.id);
+                    setLastActiveMode(item.id);
+                    setDirty(true);
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {/* Neutral policy notice when guided bounds are infeasible or manual override exceeds policy */}
+          {guidedBoundsResult?.status === 'infeasible' ? (
+            <Text style={[styles.microText, styles.policyNotice]}>{guidedBoundsResult.reason}</Text>
+          ) : manualNotice ? (
+            <Text style={[styles.microText, styles.policyNotice]}>{manualNotice}</Text>
+          ) : null}
+
+          {/* Inline NumericEditor when editing daily calories */}
+          {isEditingTargetField && editorMeta ? (
+            <View style={styles.editorBand}>
+              <NumericEditor
+                value={entry}
+                onChange={setEntry}
+                unit={editorMeta.unit}
+                hint={editorMeta.hint}
+                allowDecimal={editorMeta.allowDecimal}
+                maxDecimals={editorMeta.maxDecimals}
+                allowEmpty
+              disabled={action.busy}
+                confirmDisabled={editorMeta.confirmDisabled}
+                confirmLabel="Apply value"
+                cancelLabel="Cancel"
+                clearLabel="Clear target"
+                onConfirm={confirmEditor}
+                onClear={clearEditor}
+                onCancel={() => setEditing(null)}
+              />
+            </View>
+          ) : null}
+        </>
+      )}
+
+      <Hairline marginVertical={14} />
+
+      {/* Macro Presets + Proportion Bar + Compact Readout / Optional Fine-Tune */}
+      <View style={styles.sectionHeader}>
+        <DimLabel>MACROS</DimLabel>
+        <View style={styles.macroHeaderRight}>
+          {macros.totalKcal != null ? (
+            <Text style={styles.microTabular}>
+              = {energy(macros.totalKcal, preferences.energyUnit)}
             </Text>
           ) : null}
           <BarePill
-            label="Off"
+            label={showMacroAdjust ? 'Done' : 'Adjust'}
             compact
-            selected={isObserve}
-            accessibilityLabel="Toggle daily calorie limit off"
+            selected={showMacroAdjust}
+            accessibilityLabel={showMacroAdjust ? 'Hide manual macro steppers' : 'Fine-tune macro targets manually'}
             disabled={action.busy}
-            onPress={toggleObserve}
+            onPress={() => setShowMacroAdjust(open => !open)}
           />
         </View>
       </View>
 
-      {/* Unified Goal & Calorie Tick-Ruler */}
-      {!isObserve ? (
-        <CalorieTickRuler
-          valueKcal={targetKcalNum}
-          anchorKcal={anchorKcal}
-          tdeeKcal={tdeeKcal}
-          guidedBounds={guidedBounds}
-          energyUnit={preferences.energyUnit}
-          weightUnit={preferences.weightUnit}
-          disabled={action.busy || guidedInfeasible}
-          onDragStateChange={onRulerDragStateChange}
-          onChangeKcal={nextKcal => {
-            setFields(prev => ({ ...prev, target_kcal: String(nextKcal) }));
-            const nextMode = deriveGoalModeFromTarget(nextKcal, tdeeKcal, lastActiveMode, false);
-            setMode(nextMode);
-            if (nextMode !== 'observe') setLastActiveMode(nextMode);
-            setDirty(true);
-            if (editing === 'target_kcal') {
-              setEditing(null);
-              setEntryUnit(null);
-            }
-          }}
+      <View style={styles.presetRow} accessibilityRole="radiogroup" accessibilityLabel="Macro preset">
+        <BarePill
+          label="None"
+          compact
+          selected={!hasAnyMacro}
+          accessibilityRole="radio"
+          disabled={action.busy}
+          onPress={clearMacros}
+        />
+        {MACRO_PRESETS.map(preset => (
+          <BarePill
+            key={preset.id}
+            label={preset.label}
+            compact
+            selected={selectedMacroPreset?.id === preset.id}
+            accessibilityRole="radio"
+            accessibilityLabel={`${preset.label} macro preset (${preset.proteinPct}% protein, ${preset.carbsPct}% carbs, ${preset.fatPct}% fat)`}
+            disabled={action.busy}
+            onPress={() => applyMacroPreset(preset)}
+          />
+        ))}
+      </View>
+
+      {hasAnyMacro || showMacroAdjust ? (
+        <MacroProportionBar
+          proteinG={proteinNum ?? 0}
+          carbsG={carbsNum ?? 0}
+          fatG={fatNum ?? 0}
+          height={7}
+          gap={2}
+          style={styles.macroBar}
         />
       ) : null}
 
-      {/* Manual goal mode pills only when TDEE is unset so users without biometrics can pick Lose/Maintain/Gain */}
-      {!isObserve && tdeeKcal == null ? (
-        <View style={styles.manualModeRow} accessibilityRole="radiogroup" accessibilityLabel="Goal mode">
-          {MANUAL_MODES.map(item => (
-            <BarePill
-              key={item.id}
-              label={item.label}
-              compact
-              flex
-              selected={effectiveMode === item.id}
-              accessibilityRole="radio"
-              disabled={action.busy}
-              onPress={() => {
-                setMode(item.id);
-                setLastActiveMode(item.id);
-                setDirty(true);
-              }}
-            />
-          ))}
+      {showMacroAdjust ? (
+        macroRows.map((row, index) => {
+          const raw = fields[row.key];
+          const parsed = parseNonNegative(raw);
+          return (
+            <FlatRow key={row.key} last={index === macroRows.length - 1} style={styles.macroRow}>
+              <View style={styles.macroLeft}>
+                <View style={[styles.dot, { backgroundColor: row.dotColor }]} />
+                <Text style={styles.rowTitle}>{row.label}</Text>
+                {row.pct ? <Text style={styles.microTabular}>{row.pct}</Text> : null}
+              </View>
+              <View style={styles.macroControls}>
+                <NudgeButton
+                  text="−"
+                  accessibilityLabel={`Decrease ${row.label} by 5 grams`}
+                  disabled={action.busy || (parsed ?? 0) <= 0}
+                  onPress={() => {
+                    setFields(prev => ({ ...prev, [row.key]: nudgeMacroGrams(prev[row.key], -5) }));
+                    setSelectedMacroPreset(null);
+                    setDirty(true);
+                  }}
+                />
+                <View style={styles.macroValueSlot}>
+                  <DottedValue
+                    value={number(parsed, 1)}
+                    unit="g"
+                    size={fontSize.t16}
+                    active={editing === row.key}
+                    accessibilityLabel={`Edit ${row.label} target`}
+                    onPress={() => openEditor(row.key)}
+                  />
+                </View>
+                <NudgeButton
+                  text="+"
+                  accessibilityLabel={`Increase ${row.label} by 5 grams`}
+                  disabled={action.busy}
+                  onPress={() => {
+                    setFields(prev => ({ ...prev, [row.key]: nudgeMacroGrams(prev[row.key], 5) }));
+                    setSelectedMacroPreset(null);
+                    setDirty(true);
+                  }}
+                />
+              </View>
+            </FlatRow>
+          );
+        })
+      ) : hasAnyMacro ? (
+        <View style={styles.macroStrip}>
+          {macroRows.map(row => {
+            const parsed =
+              row.key === 'protein_g'
+                ? proteinNum
+                : row.key === 'carbs_g'
+                  ? carbsNum
+                  : row.key === 'fat_g'
+                    ? fatNum
+                    : fiberNum;
+            const isActive = editing === row.key;
+            return (
+              <Pressable
+                key={row.key}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${row.label} target (${parsed != null ? `${number(parsed, 1)} g` : 'unset'})`}
+                disabled={action.busy}
+                onPress={() => {
+                  hapticSelection();
+                  openEditor(row.key);
+                }}
+                style={({ pressed }) => [styles.macroSummaryCol, pressed && { opacity: 0.72 }]}
+              >
+                <View style={styles.macroSummaryHead}>
+                  <View style={[styles.dot, { backgroundColor: row.dotColor }]} />
+                  <Text numberOfLines={1} style={styles.bioLabel}>
+                    {row.label}
+                  </Text>
+                </View>
+                <Text style={[styles.macroSummaryVal, isActive && { color: colors.accent }]}>
+                  {parsed != null ? `${number(parsed, 1)} g` : '—'}
+                </Text>
+                <Text style={styles.macroSummaryPct}>{row.pct || ' '}</Text>
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
 
-      {/* Neutral policy notice when guided bounds are infeasible or manual override exceeds policy */}
-      {guidedBoundsResult?.status === 'infeasible' && !isObserve ? (
-        <Text style={[styles.microText, styles.policyNotice]}>{guidedBoundsResult.reason}</Text>
-      ) : manualNotice ? (
-        <Text style={[styles.microText, styles.policyNotice]}>{manualNotice}</Text>
-      ) : null}
-
-      {/* Inline NumericEditor when editing calories or macros */}
-      {isEditingGoalField && editorMeta ? (
+      {/* Inline NumericEditor when editing a macro target */}
+      {isEditingMacroField && editorMeta ? (
         <View style={styles.editorBand}>
           <NumericEditor
             value={entry}
@@ -596,6 +812,7 @@ export function TargetsSection({
             allowDecimal={editorMeta.allowDecimal}
             maxDecimals={editorMeta.maxDecimals}
             allowEmpty
+            disabled={action.busy}
             confirmDisabled={editorMeta.confirmDisabled}
             confirmLabel="Apply value"
             cancelLabel="Cancel"
@@ -607,92 +824,22 @@ export function TargetsSection({
         </View>
       ) : null}
 
-      <Hairline marginVertical={14} />
-
-      {/* Macro Split */}
-      {macros.totalKcal != null ? (
-        <View style={styles.macroTotalRow}>
-          <Text style={styles.microTabular}>
-            = {energy(macros.totalKcal, preferences.energyUnit)}
-          </Text>
+      {dirty ? (
+        <View style={styles.saveBlock}>
+          <Text style={styles.microText}>From {localDate()}</Text>
+          <ConsolePrimaryButton
+            label="Save targets"
+            disabled={action.busy}
+            onPress={handleSaveTargets}
+          />
+          <ErrorMessage message={action.error} />
         </View>
       ) : null}
-
-      <MacroProportionBar
-        proteinG={proteinNum ?? 0}
-        carbsG={carbsNum ?? 0}
-        fatG={fatNum ?? 0}
-        height={7}
-        gap={2}
-        style={styles.macroBar}
-      />
-
-      {macroRows.map((row, index) => {
-        const raw = fields[row.key];
-        const parsed = parseNonNegative(raw);
-        return (
-          <FlatRow key={row.key} last={index === macroRows.length - 1} style={styles.macroRow}>
-            <View style={styles.macroLeft}>
-              <View style={[styles.dot, { backgroundColor: row.dotColor }]} />
-              <Text style={styles.rowTitle}>{row.label}</Text>
-              {row.pct ? <Text style={styles.microTabular}>{row.pct}</Text> : null}
-            </View>
-            <View style={styles.macroControls}>
-              <NudgeButton
-                text="−"
-                accessibilityLabel={`Decrease ${row.label} by 5 grams`}
-                disabled={action.busy || (parsed ?? 0) <= 0}
-                onPress={() => {
-                  setFields(prev => ({ ...prev, [row.key]: nudgeMacroGrams(prev[row.key], -5) }));
-                  setDirty(true);
-                }}
-              />
-              <View style={styles.macroValueSlot}>
-                <DottedValue
-                  value={number(parsed, 1)}
-                  unit="g"
-                  size={fontSize.t16}
-                  active={editing === row.key}
-                  accessibilityLabel={`Edit ${row.label} target`}
-                  onPress={() => openEditor(row.key)}
-                />
-              </View>
-              <NudgeButton
-                text="+"
-                accessibilityLabel={`Increase ${row.label} by 5 grams`}
-                disabled={action.busy}
-                onPress={() => {
-                  setFields(prev => ({ ...prev, [row.key]: nudgeMacroGrams(prev[row.key], 5) }));
-                  setDirty(true);
-                }}
-              />
-            </View>
-          </FlatRow>
-        );
-      })}
 
       <Hairline marginVertical={14} />
 
       {/* TDEE · Mifflin–St Jeor */}
-      <View style={styles.sectionHeader}>
-        <DimLabel>TDEE</DimLabel>
-        {guidedUseKcal != null && (isObserve || targetKcalNum !== guidedUseKcal) ? (
-          <BarePill
-            label={`Use ${number(energyValue(guidedUseKcal, preferences.energyUnit))}`}
-            accessibilityLabel="Set target to guided maintenance estimate"
-            compact
-            selected
-            disabled={action.busy}
-            onPress={() => {
-              setFields(prev => ({ ...prev, target_kcal: String(guidedUseKcal) }));
-              const nextMode = deriveGoalModeFromTarget(guidedUseKcal, tdeeKcal, 'maintain', false);
-              setMode(nextMode);
-              if (nextMode !== 'observe') setLastActiveMode(nextMode);
-              setDirty(true);
-            }}
-          />
-        ) : null}
-      </View>
+      <DimLabel style={styles.tdeeHeading}>TDEE</DimLabel>
 
       {!adult ? (
         <Pressable
@@ -824,32 +971,46 @@ export function TargetsSection({
       ) : null}
       <ErrorMessage message={estimate.error} />
 
-      {/* Dirty State Save Footer */}
-      {dirty ? (
-        <View style={styles.saveBlock}>
-          <Text style={styles.microText}>From {localDate()}</Text>
-          <ConsolePrimaryButton
-            label="Save targets"
-            disabled={action.busy}
-            onPress={handleSaveTargets}
-          />
-        </View>
-      ) : null}
-      <ErrorMessage message={action.error} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  heroRow: {
+  targetHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 12,
+    minHeight: 36,
+    marginBottom: 8,
+  },
+  targetSaveHint: {
+    ...fontFace('medium'),
+    fontSize: fontSize.t12,
+    color: colors.muted,
+    marginBottom: 8,
+  },
+  observeBanner: {
+    gap: 4,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.surface,
+  },
+  observeTitle: {
+    ...fontFace('bold'),
+    fontSize: 15,
+    color: colors.ink,
+  },
+  heroBlock: {
+    gap: 2,
   },
   heroReadout: {
     flexDirection: 'row',
     alignItems: 'baseline',
+    alignSelf: 'flex-start',
     gap: 4,
     minHeight: 42,
   },
@@ -866,18 +1027,11 @@ const styles = StyleSheet.create({
     fontSize: fontSize.t14,
     color: colors.muted,
   },
-  heroRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flexShrink: 1,
-  },
   paceLabel: {
     ...fontFace('bold'),
     ...tabularNums,
-    fontSize: 13,
-    flexShrink: 1,
-    textAlign: 'right',
+    fontSize: 13.5,
+    lineHeight: 19,
   },
   manualModeRow: {
     flexDirection: 'row',
@@ -904,13 +1058,52 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 10,
   },
-  macroTotalRow: {
+  macroHeaderRight: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
-    marginBottom: 6,
+    alignItems: 'center',
+    gap: 10,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 12,
   },
   macroBar: {
-    marginBottom: 8,
+    marginBottom: 10,
+  },
+  macroStrip: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  macroSummaryCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+    paddingVertical: 4,
+  },
+  macroSummaryHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  macroSummaryVal: {
+    ...fontFace('bold'),
+    ...tabularNums,
+    fontSize: fontSize.t16,
+    color: colors.ink,
+  },
+  macroSummaryPct: {
+    ...fontFace('medium'),
+    ...tabularNums,
+    fontSize: 11.5,
+    color: colors.muted,
+    opacity: 0.78,
+  },
+  tdeeHeading: {
+    marginBottom: 10,
   },
   macroRow: {
     paddingVertical: 8,
