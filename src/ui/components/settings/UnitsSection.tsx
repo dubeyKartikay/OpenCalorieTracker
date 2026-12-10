@@ -26,23 +26,31 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
   const { controller } = useAppRuntime();
   const action = useAction();
 
+  const resetGeneration = controller.getDataResetGeneration();
   const mealSectionsKey = preferences.mealSections.join('\u0000');
-  const [lastSyncedKey, setLastSyncedKey] = useState(mealSectionsKey);
+  const [lastResetGeneration, setLastResetGeneration] = useState(resetGeneration);
+  const [hydratedMeals, setHydratedMeals] = useState<string[]>(() => [...preferences.mealSections]);
   const [meals, setMeals] = useState<string[]>(() => [...preferences.mealSections]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const hydratedKey = hydratedMeals.join('\u0000');
+  // Compare draft against last hydrated values (not incoming preferences) so clean panes adopt restored preferences.
   const isDirty =
-    meals.length !== preferences.mealSections.length ||
-    meals.some((meal, idx) => meal !== preferences.mealSections[idx]);
+    meals.length !== hydratedMeals.length ||
+    meals.some((meal, idx) => meal !== hydratedMeals[idx]);
 
-  if (mealSectionsKey !== lastSyncedKey) {
-    setLastSyncedKey(mealSectionsKey);
-    if (!isDirty) {
-      setMeals([...preferences.mealSections]);
-      setEditingIndex(null);
-      setValidationError(null);
-    }
+  if (resetGeneration !== lastResetGeneration) {
+    setLastResetGeneration(resetGeneration);
+    setHydratedMeals([...preferences.mealSections]);
+    setMeals([...preferences.mealSections]);
+    setEditingIndex(null);
+    setValidationError(null);
+  } else if (mealSectionsKey !== hydratedKey && !isDirty) {
+    setHydratedMeals([...preferences.mealSections]);
+    setMeals([...preferences.mealSections]);
+    setEditingIndex(null);
+    setValidationError(null);
   }
 
   const flipWeightUnit = () => {
@@ -66,6 +74,7 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
     setValidationError(null);
     void action.run(async () => {
       await controller.updatePreferences({ mealSections: check.sections });
+      setHydratedMeals(check.sections);
       setMeals(check.sections);
       setEditingIndex(null);
       hapticSuccess();
@@ -74,6 +83,7 @@ export function UnitsSection({ preferences }: UnitsSectionProps) {
 
   const handleCancelMeals = () => {
     hapticSelection();
+    setHydratedMeals([...preferences.mealSections]);
     setMeals([...preferences.mealSections]);
     setEditingIndex(null);
     setValidationError(null);

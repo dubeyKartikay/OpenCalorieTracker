@@ -314,13 +314,18 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
               ) : null}
               <Pressable
                 accessibilityRole="button"
-                disabled={props.busy}
+                accessibilityState={{ disabled: props.busy || props.connectingOAuth }}
+                disabled={props.busy || props.connectingOAuth}
                 onPress={() =>
                   props.mode === 'chatgpt_oauth'
                     ? props.onConnectChatGPT()
                     : setKeyOpen(open => !open)
                 }
-                style={({ pressed }) => [styles.barePill, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.barePill,
+                  (props.busy || props.connectingOAuth) && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
               >
                 <Text style={styles.pillLabel}>Reconnect</Text>
               </Pressable>
@@ -405,8 +410,8 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
           {/* Primary OAuth Button */}
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ disabled: !props.consentChecked || props.busy }}
-            disabled={!props.consentChecked || props.busy}
+            accessibilityState={{ disabled: !props.consentChecked || props.busy || props.connectingOAuth }}
+            disabled={!props.consentChecked || props.busy || props.connectingOAuth}
             onPress={props.onConnectChatGPT}
             style={({ pressed }) => [
               styles.primary,
@@ -775,6 +780,9 @@ const styles = StyleSheet.create({
     opacity: 0.8,
     lineHeight: 18,
     flexShrink: 1,
+  },
+  disabled: {
+    opacity: 0.45,
   },
   pressed: {
     opacity: 0.7,

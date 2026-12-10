@@ -47,8 +47,17 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   const [sourceOpen, setSourceOpen] = useState(false);
   const activeCatalogUrl = preferences?.packCatalogUrl ?? runtime.remotePacks.defaultCatalogUrl;
+  const [lastCatalogUrl, setLastCatalogUrl] = useState(activeCatalogUrl);
   const [sourceDraft, setSourceDraft] = useState<string | null>(null);
   const [sourceMessage, setSourceMessage] = useState<string | null>(null);
+
+  if (activeCatalogUrl !== lastCatalogUrl) {
+    setLastCatalogUrl(activeCatalogUrl);
+    setCatalogLoading(false);
+    setCatalogError(null);
+    setCatalogState(prev => (prev && prev.url === activeCatalogUrl ? prev : null));
+    setSourceDraft(null);
+  }
 
   const [downloadProgress, setDownloadProgress] = useState<PackDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -63,6 +72,28 @@ export function PacksSection({ preferences }: PacksSectionProps) {
     },
     [],
   );
+
+  // Abort active pack downloads/catalog fetches immediately if Wipe or Replace fires on the Data tab.
+  useEffect(
+    () =>
+      runtime.controller.subscribeDataReset(() => {
+        downloadAbortRef.current?.abort();
+        catalogAbortRef.current?.abort();
+        catalogFetchIdRef.current += 1;
+        setCatalogState(null);
+        setCatalogError(null);
+        setSourceDraft(null);
+        setSourceMessage(null);
+      }),
+    [runtime.controller],
+  );
+
+  // Abort any in-flight catalog request whenever the effective source URL changes.
+  useEffect(() => {
+    catalogAbortRef.current?.abort();
+    catalogAbortRef.current = null;
+    catalogFetchIdRef.current += 1;
+  }, [activeCatalogUrl]);
 
   const reorder = async (index: number, direction: -1 | 1) => {
     const current = packs?.[index];
@@ -105,7 +136,8 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   const startDownload = async (entry: RemotePackEntry) => {
     if (downloadProgress) return;
-    const downloadSourceUrl = catalogState?.url ?? activeCatalogUrl;
+    const downloadSourceUrl =
+      catalogState && catalogState.url === activeCatalogUrl ? catalogState.url : activeCatalogUrl;
     const abort = new AbortController();
     downloadAbortRef.current = abort;
     setDownloadError(null);
@@ -133,7 +165,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
   };
 
   const ladderStats = useMemo(() => computePackLadderStats(packs ?? []), [packs]);
-  const catalog = catalogState?.data ?? null;
+  const catalog = catalogState && catalogState.url === activeCatalogUrl ? catalogState.data : null;
   const visibleRemotePacks = useMemo(
     () => (catalog ? filterRemotePacks(catalog.packs, { query: catalogQuery, filter: catalogFilter }) : []),
     [catalog, catalogFilter, catalogQuery],

@@ -96,6 +96,13 @@ export function CalorieTickRuler({
   const [width, setWidth] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [frozenRange, setFrozenRange] = useState<{ min: number; max: number } | null>(null);
+  // Keep range stable across keyboard Home/End/Arrow interactions so repeated End presses do not expand max.
+  const [keyboardRangeLock, setKeyboardRangeLock] = useState<{
+    min: number;
+    max: number;
+    emittedKcal: number;
+    contextKey: string;
+  } | null>(null);
 
   const onDragStateChangeRef = useRef(onDragStateChange);
   useEffect(() => {
@@ -110,10 +117,22 @@ export function CalorieTickRuler({
     [],
   );
 
+  const contextKey = `${tdeeKcal ?? ''}|${guidedBounds?.minKcal ?? ''}|${guidedBounds?.maxKcal ?? ''}`;
   const liveRange = useMemo(
     () => computeRulerRange(valueKcal ?? anchorKcal, tdeeKcal, guidedBounds),
     [anchorKcal, guidedBounds, tdeeKcal, valueKcal],
   );
+
+  const keyboardLockedRange =
+    keyboardRangeLock &&
+    keyboardRangeLock.contextKey === contextKey &&
+    keyboardRangeLock.emittedKcal === valueKcal
+      ? { min: keyboardRangeLock.min, max: keyboardRangeLock.max }
+      : null;
+
+  const activeMin = frozenRange ? frozenRange.min : keyboardLockedRange ? keyboardLockedRange.min : liveRange.min;
+  const activeMax = frozenRange ? frozenRange.max : keyboardLockedRange ? keyboardLockedRange.max : liveRange.max;
+  const trackWidth = Math.max(0, width - PAD_X * 2);
 
   // Freeze ruler range & snap parameters for the duration of an active drag so the scale never jumps under the finger.
   const gestureRef = useRef<FrozenGesture>({
@@ -123,16 +142,12 @@ export function CalorieTickRuler({
     hasPageCoords: false,
     isHorizontalDrag: false,
     abortedVertical: false,
-    min: liveRange.min,
-    max: liveRange.max,
+    min: activeMin,
+    max: activeMax,
     tdeeKcal,
     guidedBounds,
     lastEmitted: valueKcal,
   });
-
-  const activeMin = frozenRange ? frozenRange.min : liveRange.min;
-  const activeMax = frozenRange ? frozenRange.max : liveRange.max;
-  const trackWidth = Math.max(0, width - PAD_X * 2);
 
   const commitFromX = (x: number) => {
     if (trackWidth <= 0 || disabled) return;
@@ -141,6 +156,7 @@ export function CalorieTickRuler({
     const snapped = ratioToSnappedKcal(ratio, g.min, g.max, RULER_STEP_KCAL, g.tdeeKcal, g.guidedBounds);
     if (snapped !== g.lastEmitted) {
       g.lastEmitted = snapped;
+      setKeyboardRangeLock(null);
       hapticSelection();
       onChangeKcal(snapped);
     }
@@ -157,8 +173,8 @@ export function CalorieTickRuler({
       hasPageCoords,
       isHorizontalDrag: false,
       abortedVertical: false,
-      min: liveRange.min,
-      max: liveRange.max,
+      min: activeMin,
+      max: activeMax,
       tdeeKcal,
       guidedBounds,
       lastEmitted: valueKcal,
@@ -218,14 +234,24 @@ export function CalorieTickRuler({
     onDragStateChange?.(false);
   };
 
+  const commitKeyboardTarget = (nextKcal: number) => {
+    setKeyboardRangeLock({
+      min: activeMin,
+      max: activeMax,
+      emittedKcal: nextKcal,
+      contextKey,
+    });
+    hapticSelection();
+    onChangeKcal(nextKcal);
+  };
+
   const stepValue = (deltaKcal: number) => {
     if (disabled) return;
     const base = valueKcal ?? anchorKcal;
     const minAllowed = guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin;
     const maxAllowed = guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax;
     const next = Math.min(maxAllowed, Math.max(minAllowed, base + deltaKcal));
-    hapticSelection();
-    onChangeKcal(next);
+    commitKeyboardTarget(next);
   };
 
   const ratioToX = (ratio: number) => PAD_X + ratio * trackWidth;
@@ -279,18 +305,24 @@ export function CalorieTickRuler({
   const thumbColor = isUnset ? colors.muted : TONE_COLOR[thumbTone];
   const thumbRadius = dragging ? THUMB_R + 1.5 : THUMB_R;
 
-  const displayMin = Math.round(
-    energyValue(guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin, energyUnit) ?? activeMin,
-  );
-  const displayMax = Math.round(
-    energyValue(guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax, energyUnit) ?? activeMax,
-  );
-  const displayNow = Math.round(energyValue(displayedKcal, energyUnit) ?? displayedKcal);
+  const sliderMinKcal = guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin;
+  const sliderMaxKcal = guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax;
+  const displayMin = Math.round(energyValue(sliderMinKcal, energyUnit) ?? sliderMinKcal);
+  const displayMax = Math.round(energyValue(sliderMaxKcal, energyUnit) ?? sliderMaxKcal);
+  const actualDisplayNow = Math.round(energyValue(displayedKcal, energyUnit) ?? displayedKcal);
+  // ARIA requires valuemin <= valuenow <= valuemax; clamp numeric valuenow while announcing manual overrides in valuetext.
+  const ariaValueNow = Math.min(displayMax, Math.max(displayMin, actualDisplayNow));
+  const manualBelowGuided = !isUnset && guidedBounds != null && valueKcal < guidedBounds.minKcal;
+  const manualAboveGuided = !isUnset && guidedBounds != null && valueKcal > guidedBounds.maxKcal;
   const valueText = isUnset
-    ? `Unset, tap to set ${displayNow.toLocaleString('en-US')} ${energyUnit}`
-    : thumbPace
-      ? `${displayNow.toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
-      : `${displayNow.toLocaleString('en-US')} ${energyUnit}`;
+    ? `Unset, tap to set ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}`
+    : manualBelowGuided
+      ? `Manual override ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit} (below ${displayMin.toLocaleString('en-US')} ${energyUnit} guided minimum)`
+      : manualAboveGuided
+        ? `Manual override ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit} (above ${displayMax.toLocaleString('en-US')} ${energyUnit} guided maximum)`
+        : thumbPace
+          ? `${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
+          : `${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}`;
 
   const webSliderProps =
     Platform.OS === 'web'
@@ -300,7 +332,7 @@ export function CalorieTickRuler({
           'aria-label': 'Daily calorie and goal pace ruler',
           'aria-valuemin': displayMin,
           'aria-valuemax': displayMax,
-          'aria-valuenow': displayNow,
+          'aria-valuenow': ariaValueNow,
           'aria-valuetext': valueText,
           'aria-disabled': disabled,
           onKeyDown: (event: { key: string; preventDefault: () => void }) => {
@@ -313,14 +345,10 @@ export function CalorieTickRuler({
               stepValue(-RULER_STEP_KCAL);
             } else if (event.key === 'Home') {
               event.preventDefault();
-              const target = guidedBounds ? Math.max(activeMin, guidedBounds.minKcal) : activeMin;
-              hapticSelection();
-              onChangeKcal(target);
+              commitKeyboardTarget(sliderMinKcal);
             } else if (event.key === 'End') {
               event.preventDefault();
-              const target = guidedBounds ? Math.min(activeMax, guidedBounds.maxKcal) : activeMax;
-              hapticSelection();
-              onChangeKcal(target);
+              commitKeyboardTarget(sliderMaxKcal);
             }
           },
         }
@@ -335,7 +363,7 @@ export function CalorieTickRuler({
       accessibilityValue={{
         min: displayMin,
         max: displayMax,
-        now: displayNow,
+        now: ariaValueNow,
         text: valueText,
       }}
       accessibilityActions={[

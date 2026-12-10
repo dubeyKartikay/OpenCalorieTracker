@@ -16,13 +16,15 @@ export function useChatGPTController(options?: { active?: boolean | undefined })
   const leftAppDuringOAuthRef = useRef(false);
 
   const connectingOAuth = localConnectingOAuth || Boolean(status.value?.oauthPending);
+  const oauthAttemptId = status.value?.oauthAttemptId ?? null;
 
   useEffect(() => {
-    if (!connectingOAuth || Platform.OS !== 'android') {
+    if (!localConnectingOAuth || oauthAttemptId == null || Platform.OS !== 'android') {
       leftAppDuringOAuthRef.current = false;
       return;
     }
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const ownedAttemptId = oauthAttemptId;
     const sub = AppState.addEventListener('change', state => {
       if (state === 'background' || state === 'inactive') {
         leftAppDuringOAuthRef.current = true;
@@ -32,11 +34,11 @@ export function useChatGPTController(options?: { active?: boolean | undefined })
         }
       } else if (state === 'active' && leftAppDuringOAuthRef.current) {
         // Give the loopback redirect a short grace window after returning from Custom Tabs,
-        // then cancel cleanly if the user backed out without completing sign-in.
+        // then cancel only the owned attempt if the user backed out without completing sign-in.
         if (graceTimer !== null) clearTimeout(graceTimer);
         graceTimer = setTimeout(() => {
           graceTimer = null;
-          controller.cancelPendingOAuthCallback();
+          controller.cancelPendingOAuthCallback(ownedAttemptId);
         }, 2500);
       }
     });
@@ -44,12 +46,12 @@ export function useChatGPTController(options?: { active?: boolean | undefined })
       if (graceTimer !== null) {
         clearTimeout(graceTimer);
         graceTimer = null;
-        // Do not orphan a pending loopback listener if the view unmounts during the post-return grace window.
-        controller.cancelPendingOAuthCallback();
+        // Cancel only the owned attempt so a second surface's newer attempt is never cancelled.
+        controller.cancelPendingOAuthCallback(ownedAttemptId);
       }
       sub.remove();
     };
-  }, [connectingOAuth, controller]);
+  }, [localConnectingOAuth, oauthAttemptId, controller]);
 
   const connectedMode = status.value?.mode;
   const consentAccepted = status.value?.consentAccepted ?? false;

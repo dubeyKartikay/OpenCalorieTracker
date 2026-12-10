@@ -16,6 +16,7 @@ export {
   computeDeltaBand,
   computeGuidedBounds,
   computeMacroBreakdown,
+  computeMifflinMaintenance,
   computePackBarRatio,
   computePackLadderStats,
   computeRulerRange,

@@ -113,12 +113,20 @@ export function kcalToRatio(kcal: number, min: number, max: number): number {
   return Math.min(1, Math.max(0, (kcal - min) / (max - min)));
 }
 
-export interface GuidedRulerBounds {
-  minKcal: number;
-  maxKcal: number;
-  minimumKcal: number;
-  maxWeeklyRateKg: number;
-}
+export type GuidedRulerBounds =
+  | {
+      status: 'ok';
+      minKcal: number;
+      maxKcal: number;
+      minimumKcal: number;
+      maxWeeklyRateKg: number;
+    }
+  | {
+      status: 'infeasible';
+      minimumKcal: number;
+      maxWeeklyRateKg: number;
+      reason: string;
+    };
 
 export interface TargetPolicyLike {
   minimumKcal: number;
@@ -126,9 +134,41 @@ export interface TargetPolicyLike {
   kcalPerKg: number;
 }
 
+/** Raw unrounded Mifflin–St Jeor BMR and maintenance kcal, independent of floor/cap feasibility. */
+export function computeMifflinMaintenance(
+  weightKg: number | null,
+  heightCm: number | null,
+  ageYears: number | null,
+  coefficient: 5 | -161 | -78 | null,
+  activityFactor: number,
+): { bmrKcal: number; maintenanceKcal: number } | null {
+  if (
+    weightKg == null ||
+    heightCm == null ||
+    ageYears == null ||
+    coefficient == null ||
+    !Number.isFinite(weightKg) ||
+    !Number.isFinite(heightCm) ||
+    !Number.isFinite(ageYears) ||
+    !Number.isFinite(activityFactor) ||
+    weightKg <= 0 ||
+    heightCm <= 0 ||
+    ageYears < 18 ||
+    activityFactor < 1 ||
+    activityFactor > 3
+  ) {
+    return null;
+  }
+  const bmrKcal = 10 * weightKg + 6.25 * heightCm - 5 * ageYears + coefficient;
+  const maintenanceKcal = bmrKcal * activityFactor;
+  if (!Number.isFinite(maintenanceKcal) || maintenanceKcal <= 0) return null;
+  return { bmrKcal, maintenanceKcal };
+}
+
 /**
- * Compute guided slider bounds from maintenance TDEE and the documented target policy
+ * Compute guided slider bounds from unrounded maintenance TDEE and the documented target policy
  * (1,500 kcal floor and max weekly rate cap, e.g. 1% body weight/week).
+ * Explicitly reports `status: 'infeasible'` when the floor and weekly rate cap conflict.
  */
 export function computeGuidedBounds(
   maintenanceKcal: number | null,
@@ -148,10 +188,19 @@ export function computeGuidedBounds(
   }
   const maxDailyDelta = (policy.maxWeeklyRateKg * policy.kcalPerKg) / 7;
   const minKcal = Math.max(Math.ceil(policy.minimumKcal), Math.ceil(maintenanceKcal - maxDailyDelta));
-  const maxKcal = Math.max(minKcal, Math.floor(maintenanceKcal + maxDailyDelta));
+  const rawMaxKcal = Math.floor(maintenanceKcal + maxDailyDelta);
+  if (rawMaxKcal < minKcal) {
+    return {
+      status: 'infeasible',
+      minimumKcal: policy.minimumKcal,
+      maxWeeklyRateKg: policy.maxWeeklyRateKg,
+      reason: `Maintenance (${Math.round(maintenanceKcal).toLocaleString('en-US')} kcal) conflicts with the ${Math.round(policy.minimumKcal).toLocaleString('en-US')} kcal floor and ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk cap. Enter a target manually or toggle Off.`,
+    };
+  }
   return {
+    status: 'ok',
     minKcal,
-    maxKcal,
+    maxKcal: rawMaxKcal,
     minimumKcal: policy.minimumKcal,
     maxWeeklyRateKg: policy.maxWeeklyRateKg,
   };

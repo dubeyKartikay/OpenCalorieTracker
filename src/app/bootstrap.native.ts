@@ -235,8 +235,9 @@ export async function bootstrap(): Promise<AppRuntime> {
           fetchImpl: expoFetch as unknown as typeof globalThis.fetch,
           signal,
         }),
-      downloadAndInstallPack: (entry, catalogUrl, options) =>
-        downloadVerifyAndInstallPack(
+      downloadAndInstallPack: (entry, catalogUrl, options) => {
+        const expectedResetGeneration = app.getDataResetGeneration();
+        return downloadVerifyAndInstallPack(
           entry,
           catalogUrl,
           {
@@ -280,7 +281,10 @@ export async function bootstrap(): Promise<AppRuntime> {
                   throw new Error(`Pack ID mismatch: catalog declared ${remoteEntry.pack_id} but file contains ${verifiedMeta.pack_id}`);
                 }
                 handedToController = true;
-                return await app.installPack(db, toStoredPackPath(fileName), commitOptions.priority, { preserveExistingSettings: true });
+                return await app.installPack(db, toStoredPackPath(fileName), commitOptions.priority, {
+                  preserveExistingSettings: true,
+                  expectedResetGeneration,
+                });
               } catch (error) {
                 if (!handedToController) {
                   await db?.closeAsync().catch(() => {});
@@ -291,7 +295,8 @@ export async function bootstrap(): Promise<AppRuntime> {
             },
           },
           options,
-        ),
+        );
+      },
       uninstallPack,
     };
     return { controller: app, remotePacks, notices, importPackFromFile, uninstallPack,

@@ -131,5 +131,21 @@ describe('Settings Web ARIA output', () => {
       }),
     );
     expect(unsetHtml).toContain('aria-valuetext="Unset, tap to set 2,705 kcal"');
+
+    // Manual override below guided minimum keeps aria-valuenow within [valuemin, valuemax] while announcing actual value
+    const overrideHtml = renderToStaticMarkup(
+      React.createElement(CalorieTickRuler, {
+        valueKcal: 1300,
+        anchorKcal: 2000,
+        tdeeKcal: 2000,
+        guidedBounds: { minKcal: 1500, maxKcal: 2700 },
+        energyUnit: 'kcal',
+        weightUnit: 'kg',
+        onChangeKcal: () => undefined,
+      }),
+    );
+    expect(overrideHtml).toContain('aria-valuemin="1500"');
+    expect(overrideHtml).toContain('aria-valuenow="1500"');
+    expect(overrideHtml).toContain('Manual override 1,300 kcal (below 1,500 kcal guided minimum)');
   });
 });

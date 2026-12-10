@@ -3,6 +3,7 @@ import {
   computeDeltaBand,
   computeGuidedBounds,
   computeMacroBreakdown,
+  computeMifflinMaintenance,
   computePackBarRatio,
   computePackLadderStats,
   computeRulerRange,
@@ -103,19 +104,32 @@ describe('calorie tick-ruler math', () => {
     expect(ratioToSnappedKcal(nearTdeeRatio, 1200, 3400, 25, 2705)).toBe(2705);
     // Guided bounds clamp out-of-policy drags while keeping TDEE snap
     const policyBounds = computeGuidedBounds(2759, { minimumKcal: 1500, maxWeeklyRateKg: 0.8, kcalPerKg: 7700 });
-    expect(policyBounds).toMatchObject({ minKcal: 1879, maxKcal: 3639 });
-    expect(ratioToSnappedKcal(0, 1200, 3800, 25, 2759, policyBounds)).toBe(1879);
-    expect(ratioToSnappedKcal(1, 1200, 3800, 25, 2759, policyBounds)).toBe(3639);
+    expect(policyBounds).toMatchObject({ status: 'ok', minKcal: 1879, maxKcal: 3639 });
+    const okBounds = policyBounds && policyBounds.status === 'ok' ? policyBounds : null;
+    expect(ratioToSnappedKcal(0, 1200, 3800, 25, 2759, okBounds)).toBe(1879);
+    expect(ratioToSnappedKcal(1, 1200, 3800, 25, 2759, okBounds)).toBe(3639);
   });
 
-  it('enforces 1,500 kcal floor and 1% body weight/wk cap in guided bounds and notices', () => {
+  it('enforces 1,500 kcal floor, 1% body weight/wk cap, and infeasible floor/cap conflicts', () => {
     const policy = { minimumKcal: 1500, maxWeeklyRateKg: 0.8, kcalPerKg: 7700 };
-    expect(computeGuidedBounds(2759, policy)).toMatchObject({ minKcal: 1879, maxKcal: 3639 });
+    expect(computeGuidedBounds(2759, policy)).toMatchObject({ status: 'ok', minKcal: 1879, maxKcal: 3639 });
     expect(computeGuidedBounds(1400, { minimumKcal: 1500, maxWeeklyRateKg: 0.5, kcalPerKg: 7700 })).toMatchObject({
+      status: 'ok',
       minKcal: 1500,
       maxKcal: 1950,
     });
     expect(computeGuidedBounds(null, policy)).toBeNull();
+
+    // 70yo, 40 kg, 150 cm, female (-161), Low (1.2) -> BMR 826.5, maintenance 991.8, max +440 = 1,431.8 < 1,500 floor
+    const raw = computeMifflinMaintenance(40, 150, 70, -161, 1.2);
+    expect(raw?.bmrKcal).toBeCloseTo(826.5, 4);
+    expect(raw?.maintenanceKcal).toBeCloseTo(991.8, 4);
+    const infeasible = computeGuidedBounds(raw?.maintenanceKcal ?? null, {
+      minimumKcal: 1500,
+      maxWeeklyRateKg: 0.4,
+      kcalPerKg: 7700,
+    });
+    expect(infeasible?.status).toBe('infeasible');
 
     expect(describeManualPolicyNotice(1400, 2759, policy)).toContain('1,500 kcal');
     expect(describeManualPolicyNotice(1650, 2759, policy)).toContain('0.8 kg/wk');

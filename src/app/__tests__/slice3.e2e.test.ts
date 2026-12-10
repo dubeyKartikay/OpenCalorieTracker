@@ -861,6 +861,58 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(aiFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('does not refresh OAuth token or retry model discovery when a delayed 401 arrives after Replace revokes consent', async () => {
+    let release401!: (response: Response) => void;
+    const requestedUrls: string[] = [];
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async url => {
+      requestedUrls.push(String(url));
+      if (String(url).includes('/v1/models') && !release401) {
+        return new Promise<Response>(resolve => { release401 = resolve; });
+      }
+      return Response.json({ models: [] });
+    });
+
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({
+      accessToken: 'oauth-expired-soon',
+      refreshToken: 'rt_should_not_be_used',
+      clientId: 'oaiapp_delayed401',
+    });
+
+    const inFlight = app.refreshAvailableAIModels();
+    await vi.waitFor(() => expect(release401).toBeDefined());
+
+    // Replace restore clears aiConsentAccepted to false before the 401 returns
+    const backup = await app.exportJson();
+    await app.restoreJson(backup, 'replace');
+    expect((await app.getPreferences()).aiConsentAccepted).toBe(false);
+
+    release401(new Response(null, { status: 401 }));
+    await inFlight;
+
+    // Must NOT call OAuth token refresh or retry GET /v1/models after consent was revoked
+    expect(requestedUrls).toEqual(['https://api.openai.com/v1/models']);
+  });
+
+  it('prevents a stale pack install started before Wipe from repopulating packs afterwards', async () => {
+    const { app } = await open({});
+    const genBeforeWipe = app.getDataResetGeneration();
+
+    await app.deleteLocalData();
+    expect(await app.listPacks()).toEqual([]);
+
+    const packPath = resolve('assets/packs/custom-home-pack.octpack.sqlite');
+    const packDb = createNodeSqliteDriver(packPath, { readOnly: true });
+    await expect(
+      app.installPack(packDb, packPath, 100, {
+        preserveExistingSettings: true,
+        expectedResetGeneration: genBeforeWipe,
+      }),
+    ).rejects.toThrow(/Download cancelled/i);
+    expect(await app.listPacks()).toEqual([]);
+  });
+
   it('auto-saves finalized AI estimates as custom foods and multi-item AI drafts as saved meals, deduplicating and reverting on Undo', async () => {
     const burritoAi = {
       completeJson: vi.fn<AIProvider['completeJson']>().mockResolvedValue({
