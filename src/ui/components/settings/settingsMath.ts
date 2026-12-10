@@ -1,5 +1,5 @@
 import { kcalToKj } from '../../../domain';
-import type { GoalPeriod } from '../../../domain';
+import type { GoalPeriod, MacroPresetId } from '../../../domain';
 import type { DoopIconName } from '../DoopIcons';
 
 export type SettingsSection = 'targets' | 'units' | 'packs' | 'ai' | 'data';
@@ -194,7 +194,7 @@ export function computeGuidedBounds(
       status: 'infeasible',
       minimumKcal: policy.minimumKcal,
       maxWeeklyRateKg: policy.maxWeeklyRateKg,
-      reason: `Maintenance (${Math.round(maintenanceKcal).toLocaleString('en-US')} kcal) conflicts with the ${Math.round(policy.minimumKcal).toLocaleString('en-US')} kcal floor and ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk cap. Enter a target manually or toggle Off.`,
+      reason: `Maintenance (${Math.round(maintenanceKcal).toLocaleString('en-US')} kcal) conflicts with the ${Math.round(policy.minimumKcal).toLocaleString('en-US')} kcal floor and ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk cap. Enter a target manually or turn off Daily calorie target.`,
     };
   }
   return {
@@ -331,7 +331,7 @@ export interface DeltaPaceSummary {
   tone: PaceTone;
 }
 
-/** Format the live daily delta readout beside the big calorie figure. */
+/** Format the live daily deficit/surplus summary shown beneath the calorie target. */
 export function formatDeltaPace(
   targetKcal: number | null,
   tdeeKcal: number | null,
@@ -344,23 +344,67 @@ export function formatDeltaPace(
   if (targetKcal != null && Number.isFinite(targetKcal) && tdeeKcal != null && Number.isFinite(tdeeKcal)) {
     const deltaKcal = targetKcal - tdeeKcal;
     if (Math.abs(deltaKcal) <= MAINTAIN_TOLERANCE_KCAL) {
-      return { text: 'Maintain', tone: 'accent' };
+      return { text: deltaKcal === 0 ? 'Maintain · at TDEE' : 'Maintain · near TDEE', tone: 'accent' };
     }
     const displayDelta = Math.round(energyUnit === 'kJ' ? kcalToKj(deltaKcal) : deltaKcal);
-    const signE = displayDelta > 0 ? '+' : '−';
     const absE = Math.abs(displayDelta).toLocaleString('en-US');
-    const unitSuffix = energyUnit === 'kJ' ? ' kJ/d' : ' /d';
+    const direction = deltaKcal < 0 ? 'deficit' : 'surplus';
     const tone: PaceTone =
       targetKcal < RULER_FLOOR_KCAL ? 'warning' : deltaKcal < 0 ? 'danger' : 'success';
     return {
-      text: `${signE}${absE}${unitSuffix}`,
+      text: `${absE} ${energyUnit}/day ${direction}`,
       tone,
     };
   }
   if (targetKcal != null && Number.isFinite(targetKcal) && targetKcal < RULER_FLOOR_KCAL) {
-    return { text: 'Below 1.5k', tone: 'warning' };
+    const floorDisplay =
+      energyUnit === 'kJ'
+        ? `${Math.round(kcalToKj(RULER_FLOOR_KCAL)).toLocaleString('en-US')} kJ`
+        : `${RULER_FLOOR_KCAL.toLocaleString('en-US')} kcal`;
+    return { text: `Below ${floorDisplay} floor`, tone: 'warning' };
   }
   return { text: '', tone: 'muted' };
+}
+
+interface MacroPreset {
+  id: MacroPresetId;
+  label: string;
+  proteinPct: number;
+  carbsPct: number;
+  fatPct: number;
+}
+
+export const MACRO_PRESETS: readonly MacroPreset[] = [
+  { id: 'balanced', label: 'Balanced', proteinPct: 30, carbsPct: 40, fatPct: 30 },
+  { id: 'high_protein', label: 'High protein', proteinPct: 40, carbsPct: 35, fatPct: 25 },
+  { id: 'low_carb', label: 'Low carb', proteinPct: 35, carbsPct: 20, fatPct: 45 },
+  { id: 'keto', label: 'Keto', proteinPct: 25, carbsPct: 5, fatPct: 70 },
+  { id: 'endurance', label: 'Endurance', proteinPct: 20, carbsPct: 55, fatPct: 25 },
+] as const;
+
+interface MacroPresetGrams {
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  fiberG: number;
+}
+
+/**
+ * Compute daily macro gram targets from a calorie budget and preset split (4P : 4C : 9F).
+ * Fiber follows the 14 g / 1,000 kcal guideline (clamped to [20, 45] g) and stays below total carbs on keto.
+ */
+export function computeMacroPresetGrams(targetKcal: number, presetId: MacroPresetId): MacroPresetGrams {
+  const safeKcal = Number.isFinite(targetKcal) && targetKcal > 0 ? targetKcal : 2000;
+  const preset = MACRO_PRESETS.find(item => item.id === presetId) ?? MACRO_PRESETS[0]!;
+  const proteinG = Math.round((safeKcal * (preset.proteinPct / 100)) / 4);
+  const carbsG = Math.round((safeKcal * (preset.carbsPct / 100)) / 4);
+  const fatG = Math.round((safeKcal * (preset.fatPct / 100)) / 9);
+  const standardFiber = Math.min(45, Math.max(20, Math.round((safeKcal / 1000) * 14)));
+  const fiberG =
+    preset.id === 'keto'
+      ? Math.min(carbsG, Math.min(20, Math.max(10, Math.round(carbsG * 0.6))))
+      : Math.min(carbsG, standardFiber);
+  return { proteinG, carbsG, fatG, fiberG };
 }
 
 export interface MacroBreakdown {
