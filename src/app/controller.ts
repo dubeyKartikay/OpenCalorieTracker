@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, suggestMealName, sumNutrients } from '../domain';
 import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
-import { parseCalorieQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
+import { parseCalorieQuery, parseNutrientIntentQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
 import type { FoodSourceRegistry, SearchOptions } from '../catalog';
 import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundle, foodKey, restoreBundle } from '../storage';
 import type { SqlDatabase } from '../storage';
@@ -278,7 +278,7 @@ export class AppController {
     }
   }
   async search(query: string, options: SearchOptions = {}) {
-    if (options.energyUnit === undefined && !options.exactMeals && parseCalorieQuery(query) !== null) {
+    if (options.energyUnit === undefined && !options.exactMeals && (parseCalorieQuery(query) !== null || parseNutrientIntentQuery(query) !== null)) {
       const { energyUnit } = await this.getPreferences();
       return this.deps.catalog.search(query, { ...options, energyUnit });
     }
@@ -655,12 +655,8 @@ export class AppController {
     const foods: FoodRecord[] = [];
     for (const item of custom.slice(0, limit)) foods.push(await this.deps.catalog.getById(null, item.id) ?? item);
     if (foods.length < limit) {
-      // Fetch enough candidates to replace pantry ingredients and drinks with useful meal picks.
-      const { database } = await this.deps.catalog.search('a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9', { limit: Math.max(50, limit * 5) });
-      const mealFoods = database.map(item => item.food).filter(food =>
-        (food.nutrients.kcal ?? 0) >= 40
-        && !/oil|fat|condiment|spice|beverage|drink|water/i.test(food.category ?? '')
-        && !/\b(oil|butter|ghee|salt|water|coffee|tea)\b/i.test(food.name));
+      // Fetch popularity-ordered eligible meal foods directly (zero FTS, fair round-robin across packs).
+      const mealFoods = await this.deps.catalog.listSampleFoods(limit - foods.length, { mealOnly: true });
       foods.push(...mealFoods.slice(0, limit - foods.length));
     }
     return foods.map(food => ({ kind: 'food', id: food.id, name: food.name, food }));

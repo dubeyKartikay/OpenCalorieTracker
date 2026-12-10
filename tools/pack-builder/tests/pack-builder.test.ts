@@ -211,7 +211,12 @@ test('validator catches corrupted data, missing indexes, stale FTS, references a
   const mutations: Array<[string, RegExp]> = [
     ["UPDATE foods SET kcal=-1 WHERE id='coffee'", /Invalid food/],
     ["UPDATE foods SET fiber_g='unknown' WHERE id='coffee'", /Invalid food/],
-    ['UPDATE pack_meta SET schema_version=2', /schema_version/],
+    ["UPDATE foods SET serving_kcal=999 WHERE id='coffee'", /serving_kcal/],
+    ["UPDATE foods SET name_norm='wrong' WHERE id='coffee'", /name_norm/],
+    ["UPDATE food_aliases SET alias_norm='wrong'", /alias_norm/],
+    ['DELETE FROM foods_vocab', /Stale foods_vocab/],
+    ["INSERT INTO foods_fts(foods_fts, rank) VALUES('rank', 'bm25()')", /FTS rank/],
+    ['UPDATE pack_meta SET schema_version=99', /schema_version/],
     ['UPDATE pack_meta SET food_count=100', /food_count/],
     ["UPDATE pack_meta SET license=''", /pack_meta/],
     ['DROP INDEX food_barcodes_gtin14', /Missing complete index/],

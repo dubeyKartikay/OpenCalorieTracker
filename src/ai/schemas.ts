@@ -75,6 +75,12 @@ export const nutritionLabelExtractionSchema = z.strictObject({
 export const searchCandidateSchema = z.strictObject({
   food: foodRecordSchema, bucket: z.enum(['yours', 'database']), sourceLabel: text,
   packPriority: z.number().finite(), matchTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+  matchClass: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]).optional(),
+  editDistance: z.number().finite().nonnegative().optional(),
+  matchedVia: z.enum(['name', 'brand', 'alias', 'category', 'synonym', 'fuzzy', 'calorie', 'intent']).optional(),
+  withinPackScore: z.number().finite().optional(),
+  isDuplicateName: z.boolean().optional(),
+  hasSameNamePeer: z.boolean().optional(),
   prepStateMatch: z.boolean(), withinPackRank: z.number().finite(), matchedAlias: z.string().nullable(),
 });
 const mealFoodFormSchema = z.enum(['prepared_drink', 'other']);

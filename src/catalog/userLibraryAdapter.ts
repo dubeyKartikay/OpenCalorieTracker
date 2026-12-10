@@ -4,19 +4,132 @@ import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { foodKey } from '../storage/repos/shared';
 import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
-import { matchTier, mergeFoodUnits, normalizeSearchText, preferredPreparation, queryTokens } from './ranker';
-import type { FoodSourceAdapter, SearchCandidate, SearchOptions } from './types';
+import { classifyQueryTokens, lightStem, matchWordWithTypoGuardrails, normalizeSearchText } from './fuzzyVocab';
+import { compareByNutrientIntent, matchesNutrientIntent, parseNutrientIntentQuery } from './intentQuery';
+import { matchClassToTier, matchTier, mergeFoodUnits, preferredPreparation } from './ranker';
+import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatchedVia, SearchOptions } from './types';
+
+function scoreUserFood(
+  food: FoodRecord,
+  needle: string,
+  required: readonly string[],
+  soft: readonly string[],
+  allowFuzzy: boolean,
+): {
+  matched: boolean;
+  matchClass: SearchMatchClass;
+  editDistance: number;
+  matchedVia: SearchMatchedVia;
+  score: number;
+} {
+  const nameNorm = normalizeSearchText(food.name);
+  const brandNorm = food.brand ? normalizeSearchText(food.brand) : '';
+  const combined = brandNorm ? `${brandNorm} ${nameNorm}` : nameNorm;
+  const reverseCombined = brandNorm ? `${nameNorm} ${brandNorm}` : nameNorm;
+  const nameWords = nameNorm ? nameNorm.split(' ') : [];
+  const brandWords = brandNorm ? brandNorm.split(' ') : [];
+  const fullWords = brandWords.length > 0 ? [...nameWords, ...brandWords] : nameWords;
+
+  let matchedCount = 0;
+  let exactWordCount = 0;
+  let maxEdit = 0;
+  let usedFuzzy = false;
+  let usedSynonym = false;
+
+  for (let i = 0; i < required.length; i++) {
+    const token = required[i]!;
+    const allowPrefix = i === required.length - 1 || token.length >= 2;
+    let bestEdit = 99;
+    let bestVia: 'exact' | 'stem' | 'synonym' | 'phonetic' | 'fuzzy' = 'fuzzy';
+    let isWholeWord = false;
+
+    for (const word of fullWords) {
+      const res = matchWordWithTypoGuardrails(token, word, { allowPrefix, allowFuzzy });
+      if (!res.matched) continue;
+      const whole = word === token || lightStem(token) === word || lightStem(token) === lightStem(word);
+      if (
+        res.editDistance < bestEdit ||
+        (res.editDistance === bestEdit && whole && !isWholeWord)
+      ) {
+        bestEdit = res.editDistance;
+        bestVia = res.via;
+        isWholeWord = whole;
+      }
+    }
+
+    if (bestEdit < 99) {
+      matchedCount++;
+      if (isWholeWord && bestEdit === 0 && bestVia !== 'synonym') exactWordCount++;
+      if (bestEdit > maxEdit) maxEdit = bestEdit;
+      if (bestVia === 'fuzzy' || bestVia === 'phonetic') usedFuzzy = true;
+      if (bestVia === 'synonym') usedSynonym = true;
+    }
+  }
+
+  if (matchedCount === 0) {
+    return { matched: false, matchClass: 8, editDistance: 0, matchedVia: 'name', score: 0 };
+  }
+
+  const allMatched = matchedCount === required.length;
+  if (!allMatched && !(required.length >= 3 && matchedCount >= Math.ceil(required.length * 0.6))) {
+    return { matched: false, matchClass: 8, editDistance: 0, matchedVia: 'name', score: 0 };
+  }
+
+  let softBonus = 0;
+  for (const s of soft) {
+    if (fullWords.includes(s)) softBonus += 1.5;
+  }
+
+  const singleToken = required.length === 1 ? required[0]! : '';
+  const stemmedSingle = singleToken ? lightStem(singleToken) : '';
+  const hasRealStem = required.length === 1 && soft.length === 0 && stemmedSingle !== singleToken && needle === singleToken;
+
+  let matchClass: SearchMatchClass = 8;
+  let matchedVia: SearchMatchedVia = 'name';
+  let editDistance = 0;
+
+  if (nameNorm === needle || combined === needle || reverseCombined === needle) {
+    matchClass = 0;
+    matchedVia = nameNorm === needle ? 'name' : 'brand';
+  } else if (hasRealStem && nameNorm === stemmedSingle) {
+    matchClass = 1;
+  } else if (nameNorm.startsWith(`${needle} `) || combined.startsWith(`${needle} `) || reverseCombined.startsWith(`${needle} `)) {
+    matchClass = 2;
+    matchedVia = nameNorm.startsWith(`${needle} `) ? 'name' : 'brand';
+  } else if (allMatched) {
+    if (!usedFuzzy && !usedSynonym) {
+      matchClass = exactWordCount === required.length ? 3 : 4;
+    } else if (!usedFuzzy && usedSynonym) {
+      matchClass = 5;
+      matchedVia = 'synonym';
+    } else if (maxEdit <= 1) {
+      matchClass = 6;
+      editDistance = Math.max(1, maxEdit);
+      matchedVia = 'fuzzy';
+    } else {
+      matchClass = 7;
+      editDistance = maxEdit;
+      matchedVia = 'fuzzy';
+    }
+  }
+
+  const extraWords = Math.max(0, nameWords.length - Math.max(1, required.length));
+  const conciseness = Math.max(0, 12 - extraWords * 2.0) + softBonus;
+  const score = conciseness + (matchedCount / Math.max(1, required.length)) * 10 - editDistance * 3;
+  return { matched: true, matchClass, editDistance, matchedVia, score };
+}
 
 export class UserLibraryAdapter implements FoodSourceAdapter {
   readonly sourceId = 'user';
   readonly bucket = 'yours' as const;
   private readonly library: LibraryRepo;
-  constructor(private readonly db: SqlDatabase) { this.library = new LibraryRepo(db); }
+  constructor(private readonly db: SqlDatabase) {
+    this.library = new LibraryRepo(db);
+  }
   async getMeta(): Promise<PackMeta> {
-    return { pack_id: 'user', name: 'Yours', version: '1', kind: 'custom', region: null, license: 'Private', attribution_text: 'Your library', attribution_url: null, schema_version: 1 };
+    return { pack_id: 'user', name: 'Yours', version: '1', kind: 'custom', region: null, license: 'Private', attribution_text: 'Your library', attribution_url: null, schema_version: 2 };
   }
   private mergePersonalUnits(food: FoodRecord, personal: FoodUnit[]): FoodRecord {
-    // Keep auto-derived meal `portion` authoritative over any stale personal row with the same label.
     const hasDerivedPortion = !food.source_pack_id && food.id.startsWith('meal:') && food.units.some((unit) => unit.label === 'portion');
     const filteredPersonal = hasDerivedPortion ? personal.filter((unit) => unit.label !== 'portion') : personal;
     return filteredPersonal.length > 0 ? { ...food, units: mergeFoodUnits(food.units, filteredPersonal) } : food;
@@ -49,13 +162,14 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     const kind = options.kind ?? 'all';
     const includeFoods = kind !== 'meal';
     const includeMeals = kind !== 'food';
+
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     if (calorieQuery) {
       const [custom, meals] = await Promise.all([
         includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
         includeMeals ? this.library.listMealTemplates() : Promise.resolve([]),
       ]);
-      const foods = [...custom, ...meals.map(meal => this.loggable(meal))];
+      const foods = [...custom, ...meals.map((meal) => this.loggable(meal))];
       const matching = foods
         .filter((food) => {
           const kcal = defaultServingKcal(food);
@@ -68,43 +182,112 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
         )
         .slice(0, limit);
       const unitsByKey = await this.library.listUserFoodUnitsForKeys(matching.map((food) => foodKey(food)));
-      return matching.map((food, index) => ({
+      return matching.map((food, index) => {
+        const tier = calorieMatchTier(defaultServingKcal(food), calorieQuery);
+        return {
+          food: this.mergePersonalUnits(food, unitsByKey.get(foodKey(food)) ?? []),
+          bucket: this.bucket,
+          sourceLabel: 'Yours',
+          packPriority: 0,
+          matchTier: tier,
+          matchClass: tier === 0 ? 0 : tier === 1 ? 2 : tier === 2 ? 4 : 8,
+          editDistance: 0,
+          matchedVia: 'calorie',
+          withinPackScore: 100 - index,
+          prepStateMatch: false,
+          withinPackRank: index,
+          matchedAlias: null,
+        };
+      });
+    }
+
+    const intent = options.exactMeals ? null : parseNutrientIntentQuery(query, options.energyUnit);
+    if (intent && !intent.residualQuery) {
+      const [custom, meals] = await Promise.all([
+        includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
+        includeMeals ? this.library.listMealTemplates() : Promise.resolve([]),
+      ]);
+      const foods = [...custom, ...meals.map((meal) => this.loggable(meal))]
+        .filter((food) => matchesNutrientIntent(food, intent))
+        .sort((a, b) => compareByNutrientIntent(a, b, intent.sortBy) || normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)))
+        .slice(0, limit);
+      const unitsByKey = await this.library.listUserFoodUnitsForKeys(foods.map((food) => foodKey(food)));
+      return foods.map((food, index) => ({
         food: this.mergePersonalUnits(food, unitsByKey.get(foodKey(food)) ?? []),
         bucket: this.bucket,
         sourceLabel: 'Yours',
         packPriority: 0,
-        matchTier: calorieMatchTier(defaultServingKcal(food), calorieQuery),
+        matchTier: 0,
+        matchClass: 0,
+        editDistance: 0,
+        matchedVia: 'intent',
+        withinPackScore: 100 - index,
         prepStateMatch: false,
         withinPackRank: index,
         matchedAlias: null,
       }));
     }
-    const tokens = queryTokens(query);
-    if (tokens.length === 0) return [];
+
+    const effectiveQuery = intent?.residualQuery || query;
+    const classified = classifyQueryTokens(effectiveQuery);
+    if (classified.required.length === 0) return [];
+    const needle = normalizeSearchText(effectiveQuery);
+    const allowFuzzy = !options.disableTypoCorrection && !options.exactMeals;
+
     const [custom, meals] = await Promise.all([
       includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
       includeMeals ? this.library.listMealTemplates() : Promise.resolve([]),
     ]);
-    const matchingMeals = options.exactMeals ? meals.filter(meal => matchTier(meal.name, query) === 0) : meals;
-    const foods = [...custom, ...matchingMeals.map(meal => this.loggable(meal))];
-    const prep = preferredPreparation(query, options.preferredPrepState);
-    const matching = foods
-      .filter((food) => tokens.some((token) => queryTokens(`${food.name} ${food.brand ?? ''}`).some((word) => word.startsWith(token))))
-      .sort((a, b) =>
-        matchTier(a.name, query) - matchTier(b.name, query) ||
-        Number(prep !== undefined && b.prep_state === prep) - Number(prep !== undefined && a.prep_state === prep) ||
-        normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) ||
-        a.id.localeCompare(b.id),
-      )
-      .slice(0, limit);
-    const unitsByKey = await this.library.listUserFoodUnitsForKeys(matching.map((food) => foodKey(food)));
-    return matching.map((food, index) => ({
-      food: this.mergePersonalUnits(food, unitsByKey.get(foodKey(food)) ?? []),
+    const matchingMeals = options.exactMeals ? meals.filter((meal) => matchTier(meal.name, effectiveQuery) === 0) : meals;
+    const foods = [...custom, ...matchingMeals.map((meal) => this.loggable(meal))];
+    const prep = preferredPreparation(effectiveQuery, options.preferredPrepState);
+
+    const scored: {
+      food: FoodRecord;
+      matchClass: SearchMatchClass;
+      editDistance: number;
+      matchedVia: SearchMatchedVia;
+      score: number;
+      prepStateMatch: boolean;
+    }[] = [];
+
+    for (const food of foods) {
+      if (intent && !matchesNutrientIntent(food, intent)) continue;
+      const res = scoreUserFood(food, needle, classified.required, classified.soft, allowFuzzy);
+      if (!res.matched) continue;
+      scored.push({
+        food,
+        matchClass: res.matchClass,
+        editDistance: res.editDistance,
+        matchedVia: res.matchedVia,
+        score: res.score,
+        prepStateMatch: prep !== undefined && food.prep_state === prep,
+      });
+    }
+
+    scored.sort(
+      (a, b) =>
+        a.matchClass - b.matchClass ||
+        Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
+        (intent ? compareByNutrientIntent(a.food, b.food, intent.sortBy) : 0) ||
+        b.score - a.score ||
+        normalizeSearchText(a.food.name).localeCompare(normalizeSearchText(b.food.name)) ||
+        a.food.id.localeCompare(b.food.id),
+    );
+
+    const top = scored.slice(0, limit);
+    const unitsByKey = await this.library.listUserFoodUnitsForKeys(top.map((item) => foodKey(item.food)));
+    return top.map((item, index) => ({
+      food: this.mergePersonalUnits(item.food, unitsByKey.get(foodKey(item.food)) ?? []),
       bucket: this.bucket,
       sourceLabel: 'Yours',
       packPriority: 0,
-      matchTier: matchTier(food.name, query),
-      prepStateMatch: prep !== undefined && food.prep_state === prep,
+      matchTier: matchClassToTier(item.matchClass),
+      matchClass: item.matchClass,
+      editDistance: item.editDistance,
+      matchedVia: item.matchedVia,
+      withinPackScore: item.score,
+      prepStateMatch: item.prepStateMatch,
       withinPackRank: index,
       matchedAlias: null,
     }));
@@ -113,11 +296,6 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     const food = await this.library.findCustomFoodByBarcode(code);
     return food ? this.personalUnits(food) : null;
   }
-  /**
-   * Resolves a fresh food snapshot and nutrient aggregate from a single transaction.
-   * `fallbackUnits` (e.g. global units) are appended only for labels not already defined on the food,
-   * preserving food-specific unit and density precedence.
-   */
   async resolveForQuantity(
     id: string,
     quantity: Quantity,
@@ -142,7 +320,6 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       };
     });
   }
-  /** Copy unknownCount into the diary's unknown_nutrient_counts for composite items. */
   async getNutritionForQuantity(id: string, quantity: Quantity, fallbackUnits: FoodUnit[] = []): Promise<NutrientAggregate | null> {
     const resolved = await this.resolveForQuantity(id, quantity, fallbackUnits);
     return resolved?.aggregate ?? null;

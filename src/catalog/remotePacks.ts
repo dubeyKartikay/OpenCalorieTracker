@@ -249,7 +249,7 @@ export async function downloadVerifyAndInstallPack(
     onProgress?: ((progress: PackDownloadProgress) => void) | undefined;
   } = {},
 ): Promise<PackMeta> {
-  if (entry.schema_version !== 1) {
+  if (entry.schema_version !== 2) {
     throw new Error(`Unsupported remote pack schema version: ${entry.schema_version}`);
   }
   const urls = resolvePackDownloadUrls(entry, catalogUrl);
