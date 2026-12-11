@@ -108,6 +108,7 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
     pathname === '/library' ||
     pathname === '/onboarding';
   const brandVisible = !runtime || (pendingOnboardingHandoff && isOnboardingStartupPath) || brandHolders > 0;
+  const brandMode = runtime ? 'onboarding' : error !== null ? 'error' : attempt > 0 ? 'retry' : 'launch';
 
   return (
     <View style={runtimeStyles.root}>
@@ -117,7 +118,7 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
             {children}
           </LaunchBrandContext.Provider>
         </RuntimeContext.Provider>
-      ) : (
+      ) : error !== null ? (
         <SafeAreaView style={runtimeStyles.loadingScreen}>
           <View style={{ height: brandHeight }} />
           <ScrollView
@@ -125,22 +126,14 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
             contentContainerStyle={runtimeStyles.loading}
             showsVerticalScrollIndicator={false}
           >
-            {error ? (
-              <>
-                <Text accessibilityRole="alert" style={runtimeStyles.errorText}>{error}</Text>
-                <Pressable accessibilityRole="button" onPress={handleRetry} style={runtimeStyles.retryButton}>
-                  <Text style={runtimeStyles.retryText}>Retry storage initialization</Text>
-                </Pressable>
-              </>
-            ) : (
-              <Text accessibilityLiveRegion="polite" style={runtimeStyles.statusText}>
-                Opening your local diary…
-              </Text>
-            )}
+            <Text accessibilityRole="alert" style={runtimeStyles.errorText}>{error}</Text>
+            <Pressable accessibilityRole="button" onPress={handleRetry} style={runtimeStyles.retryButton}>
+              <Text style={runtimeStyles.retryText}>Retry storage initialization</Text>
+            </Pressable>
           </ScrollView>
         </SafeAreaView>
-      )}
-      <LaunchBrand visible={brandVisible} />
+      ) : null}
+      {brandVisible && <LaunchBrand key={attempt} mode={brandMode} />}
     </View>
   );
 }
@@ -171,7 +164,6 @@ const runtimeStyles = StyleSheet.create({
   errorText: { color: colors.muted, lineHeight: 24 },
   retryButton: { minHeight: MIN_TOUCH_TARGET, paddingVertical: spacing.s8, justifyContent: 'center' },
   retryText: { color: colors.accent },
-  statusText: { color: colors.muted, textAlign: 'center' },
 });
 export function useAppRuntime() {
   const runtime = useContext(RuntimeContext);
