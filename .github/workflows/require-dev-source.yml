@@ -1,0 +1,24 @@
+name: Main branch policy
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  require-dev-source:
+    name: Require dev source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the pull request source
+        run: |
+          if ! jq -e '
+            .pull_request.head.ref == "dev" and
+            .pull_request.head.repo.id != null and
+            .pull_request.head.repo.id == .pull_request.base.repo.id
+          ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "::error::Open feature PRs against dev. Only this repository's dev branch can merge into main."
+            exit 1
+          fi
