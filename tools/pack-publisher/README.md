@@ -4,14 +4,14 @@ Host-agnostic static publishing pipeline for OpenCalorieTracker `.octpack.sqlite
 
 ## Pack Lineup (9 Packs Total)
 
-Instead of 75+ tiny single-country packs and duplicate Indian packs, the catalog ships a focused 9-pack lineup:
+The publisher and app share titles, summaries, country coverage and search terms in `src/catalog/officialPacks.json`. The app adds regional recommendations on the device.
 
-1. **`all-in-one`** — Complete All-in-One (World + India): all 7 broad world cuisine regions, IFCT 2017 Indian base ingredients, and Indian restaurant menus in a single download.
-2. **`south-asian`** — Indian & South Asian: curated Indian dishes, 542 IFCT 2017 base ingredients, plus deduplicated RecipeDB Indian, Pakistani, Nepalese & Bangladeshi cuisines.
-3. **`indian-restaurants`** — Indian Restaurants: standalone menu pack for popular restaurants and chains across India (also included inside `all-in-one`).
+1. **`all-in-one`** — All foods — all 7 broad world cuisine regions, IFCT 2017 Indian base ingredients, and Indian restaurant menus in a single download.
+2. **`south-asian`** — South Asian — curated Indian dishes, 542 IFCT 2017 base ingredients, plus deduplicated RecipeDB Indian, Pakistani, Nepalese & Bangladeshi cuisines.
+3. **`indian-restaurants`** — Restaurants in India — standalone menu pack for popular restaurants and chains across India (also included inside `all-in-one`).
 4. **`east-southeast-asian`** — East & Southeast Asian (Chinese, Japanese, Korean, Mongolian, Thai, Vietnamese, Filipino, Indonesian, Malaysian, Cambodian, Laotian).
 5. **`european`** — European (Italian, French, Greek, Spanish, Portuguese, British/English/Scottish/Welsh, Irish, German, Swiss, Dutch, Austrian, Belgian, Nordic, Central & Eastern European).
-6. **`north-american-oceania`** — North American & Oceania (American, Canadian, Australian, New Zealander).
+6. **`north-american-oceania`** — US, Canada, Australia & New Zealand.
 7. **`latin-american-caribbean`** — Latin American & Caribbean (Mexican, Argentine, Caribbean, Cuban, Brazilian, Peruvian, Puerto Rican, Honduran, Chilean, Colombian, Jamaican, Venezuelan, Guatemalan, Costa Rican, Ecuadorean).
 8. **`middle-eastern-north-african`** — Middle Eastern & North African (Middle Eastern, Moroccan, Turkish, Lebanese, Egyptian, Iraqi, Palestinian, Saudi Arabian, Libyan, Israeli).
 9. **`sub-saharan-african`** — Sub-Saharan African (Nigerian, Ethiopian, Sudanese, Somalian, Angolan, Namibian).
@@ -37,7 +37,7 @@ npm run packs:build
 # 2. Validate and stage all 9 packs + packs-catalog.v1.json + SHA256SUMS.txt -> dist/pack-release/
 npm run packs:stage
 
-# Or stage only the 3 recommended headline packs (All-in-One, Indian & South Asian, Indian Restaurants)
+# Or stage just the globally recommended All foods pack
 node tools/pack-publisher/src/cli.mjs \
   --config tools/pack-publisher/pack-release.config.json \
   --out dist/pack-release \

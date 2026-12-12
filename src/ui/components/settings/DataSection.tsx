@@ -47,7 +47,7 @@ function AirGapSchematic({
   const healthSub = !healthAvailable
     ? 'Unavailable'
     : healthActive
-      ? [healthWriteActive ? '↑ Macros' : null, healthReadActive ? '↓ Weight' : null]
+      ? [healthWriteActive ? 'Nutrition ↑' : null, healthReadActive ? 'Weight ↓' : null]
           .filter(Boolean)
           .join(' · ')
       : healthPendingPermission
@@ -67,7 +67,7 @@ function AirGapSchematic({
       active: barcodeOff,
       activeColor: colors.warning,
       title: 'Open Food Facts',
-      subtitle: barcodeOff ? 'Unknown barcode digits' : 'Open (offline)',
+      subtitle: barcodeOff ? 'Barcode lookup on' : 'Offline',
     },
     {
       y: 146,
@@ -75,21 +75,21 @@ function AirGapSchematic({
       activeColor: colors.accent,
       title: 'OpenAI',
       subtitle: aiLive
-        ? 'Meal input & matches · on tap'
+        ? 'Meal analysis on tap'
         : aiConsentOff
-          ? 'Open (consent off)'
-          : 'Open (off)',
+          ? 'Permission needed'
+          : 'Off',
     },
   ];
 
-  const closedCount = wires.filter(w => w.active).length;
+  const enabledCount = wires.filter(w => w.active).length;
 
   return (
     <View
       accessible
       accessibilityRole="text"
-      accessibilityLabel={`Air-gap schematic: ${closedCount} of 3 external switches closed. ${wires
-        .map(w => `${w.title} ${w.active ? 'closed' : 'open'}`)
+      accessibilityLabel={`Data sharing. ${enabledCount} of 3 connections enabled. ${wires
+        .map(w => `${w.title}, ${w.active ? 'enabled' : 'disabled'}, ${w.subtitle}`)
         .join(', ')}.`}
       style={styles.schematicWrap}
     >
@@ -115,7 +115,7 @@ function AirGapSchematic({
             textAnchor="middle"
             letterSpacing={1.8}
           >
-            LOCAL DEVICE
+            THIS DEVICE
           </SvgText>
         </G>
 
@@ -139,7 +139,7 @@ function AirGapSchematic({
           fontFamily={fontFamily.extrabold}
           textAnchor="middle"
         >
-          AIR GAP
+          DATA SHARING
         </SvgText>
 
         {/* 3 Knife-Switch Wires */}
@@ -224,7 +224,7 @@ function AirGapSchematic({
           fontWeight="600"
           fontFamily={fontFamily.semibold}
         >
-          OS Speech (mic tap)
+          Dictation on tap
         </SvgText>
       </Svg>
     </View>
@@ -353,14 +353,14 @@ export function DataSection({ preferences }: DataSectionProps) {
       {/* Top 2-pill mode switch: Wires | Vault */}
       <View style={styles.topRow}>
         <BarePill
-          label="Wires"
+          label="Connections"
           flex
           selected={subTab === 'wires'}
           accessibilityRole="tab"
           onPress={() => setSubTab('wires')}
         />
         <BarePill
-          label="Vault"
+          label="Backups"
           flex
           selected={subTab === 'backup'}
           accessibilityRole="tab"
@@ -381,7 +381,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           />
 
           <FlatRow>
-            <Text style={styles.rowTitle}>↑ Write macros</Text>
+            <Text style={styles.rowTitle}>Share nutrition</Text>
             <HardwareSwitch
               value={healthWrite}
               disabled={!preferences || action.busy || !available}
@@ -395,7 +395,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           </FlatRow>
 
           <FlatRow>
-            <Text style={styles.rowTitle}>↓ Read weight</Text>
+            <Text style={styles.rowTitle}>Import weight</Text>
             <HardwareSwitch
               value={healthRead}
               disabled={!preferences || action.busy || !available}
@@ -409,7 +409,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           </FlatRow>
 
           <FlatRow last>
-            <Text style={styles.rowTitle}>Open Food Facts</Text>
+            <Text style={styles.rowTitle}>Look up barcodes online</Text>
             <HardwareSwitch
               value={barcodeOff}
               disabled={!preferences || action.busy}
@@ -456,7 +456,7 @@ export function DataSection({ preferences }: DataSectionProps) {
           {/* Export Strip */}
           <DimLabel style={styles.subLabel}>EXPORT</DimLabel>
           <View style={styles.exportRow}>
-            <BarePill label="JSON" flex disabled={action.busy} onPress={handleExportJson} />
+            <BarePill label="Backup" flex disabled={action.busy} onPress={handleExportJson} />
             <BarePill
               label="Diary CSV"
               flex
@@ -579,7 +579,7 @@ export function DataSection({ preferences }: DataSectionProps) {
                   ['Weights', preview.weighIns],
                 ].map(([label, val]) => (
                   <View key={String(label)} style={styles.statCol}>
-                    <Text style={styles.statVal}>{Number(val).toLocaleString('en-US')}</Text>
+                    <Text style={styles.statVal}>{Number(val).toLocaleString()}</Text>
                     <Text style={styles.statLbl}>{label}</Text>
                   </View>
                 ))}
@@ -587,12 +587,12 @@ export function DataSection({ preferences }: DataSectionProps) {
 
               <Text style={styles.microTabular}>
                 {preview.bundle.meals.length} saved meals · {preview.bundle.recipe_batches.length} batches ·{' '}
-                {preview.goals} goals · {preview.waterLogs} water · {preview.packs} pack records
+                {preview.goals} goals · {preview.waterLogs} water entries · {preview.packs} food packs
               </Text>
 
               {preview.droppedDuplicateGoals > 0 ? (
                 <Text style={[styles.microText, { color: colors.warning, opacity: 1 }]}>
-                  {`${preview.droppedDuplicateGoals} duplicate same-day goal ${preview.droppedDuplicateGoals === 1 ? 'entry' : 'entries'} in this legacy backup will be deduplicated.`}
+                  {`${preview.droppedDuplicateGoals} duplicate daily goal ${preview.droppedDuplicateGoals === 1 ? 'entry' : 'entries'} will be skipped.`}
                 </Text>
               ) : null}
 
@@ -688,7 +688,7 @@ export function DataSection({ preferences }: DataSectionProps) {
                         hapticSuccess();
                         setBackupMessage(
                           outcome.packErrors.length
-                            ? `Backup restored, but some food packs could not remount: ${outcome.packErrors.join('; ')}`
+                            ? 'Backup restored. Download or import the missing food packs again in Settings.'
                             : 'Backup restored.',
                         );
                       })
@@ -713,7 +713,7 @@ export function DataSection({ preferences }: DataSectionProps) {
                       hapticSuccess();
                       setBackupMessage(
                         outcome.packErrors.length
-                          ? `Backup restored, but some food packs could not remount: ${outcome.packErrors.join('; ')}`
+                          ? 'Backup restored. Download or import the missing food packs again in Settings.'
                           : 'Backup restored.',
                       );
                     });
@@ -789,6 +789,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   rowTitle: {
+    flexShrink: 1,
     ...fontFace('bold'),
     fontSize: 15,
     color: colors.ink,

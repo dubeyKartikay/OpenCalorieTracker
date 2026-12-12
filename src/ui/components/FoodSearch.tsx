@@ -9,6 +9,8 @@ import { availableUnits, defaultQuantity, localDate, MEALS, mealsForDay } from '
 import { calculateNutrition, generateId, resolveQuantityToBasis } from '../../domain';
 import type { DiaryEntrySnapshot, FoodRecord, FoodUnit, NutrientProfile, Quantity } from '../../domain';
 import type { CatalogSearchResult, SearchCandidate, SearchKind } from '../../catalog';
+import { parseDecimalInput } from '../format';
+import { foodRowLabel, foodSource } from '../foodLabels';
 import { foodKey } from '../../storage';
 import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from '../haptics';
 import { colors, fontFace, MIN_TOUCH_TARGET, radius, tabularNums } from '../tokens';
@@ -105,7 +107,7 @@ export function InlineCustomUnitForm({
   }, [basePickerOpen, onEnsureVisible]);
 
   const baseUnit: CustomBaseUnit = baseUnits.includes(selectedBase) ? selectedBase : (baseUnits[0] ?? 'g');
-  const numericAmount = Number(amount);
+  const numericAmount = parseDecimalInput(amount);
   const canSave = name.trim().length > 0 && Number.isFinite(numericAmount) && numericAmount > 0 && !action.busy;
   const previewKcal = useMemo(
     () => previewCustomUnitKcal(food, name, amount, baseUnit),
@@ -114,7 +116,7 @@ export function InlineCustomUnitForm({
 
   const submit = () => {
     void action.run(async () => {
-      const { unit, updatedFood } = buildCustomFoodUnit(food, name, Number(amount), baseUnit);
+      const { unit, updatedFood } = buildCustomFoodUnit(food, name, numericAmount, baseUnit);
       await controller.savePersonalUnit(food, unit);
       if (showScope && scope === 'all') {
         await controller.deps.library.upsertUserFoodUnit(GLOBAL_UNITS, unit);
@@ -964,7 +966,7 @@ export function usePaginatedFoodSearch(
         inFlightLoadMoreRef.current = false;
         // Preserve previously visible database rows and committed caps if any pack fails on load-more.
         if (request.bucket === 'database' && (result.failedPackIds?.length ?? 0) > 0) {
-          setPagination(prev => failShowMore(prev, requestScopeKey, 'Some food databases could not be read.'));
+          setPagination(prev => failShowMore(prev, requestScopeKey, 'Some food packs are unavailable.'));
           return;
         }
         committedLimitRef.current = { scopeKey: requestScopeKey, limit: fetchTargetLimit };
@@ -1403,6 +1405,7 @@ export function FoodRow({
       overflow: 'hidden' as const,
     };
   });
+  const source = searchResult || food.brand ? foodSource(food, candidate.sourceLabel) : '';
   const rowHeader = (
     <>
       <Animated.View pointerEvents="none" style={[styles.holdWash, holdWashStyle]} />
@@ -1410,7 +1413,7 @@ export function FoodRow({
         <Pressable
           disabled={disabled}
           accessibilityRole="button"
-          accessibilityLabel={expanded ? 'Collapse ' + food.name : 'Add ' + food.name}
+          accessibilityLabel={foodRowLabel((expanded ? 'Collapse ' : 'Add ') + food.name, source, labelOf(display), energy(nutrients?.kcal, energyUnit), loggedMeals)}
           accessibilityHint={pinReady
             ? `Tap to choose portion and meal, hold for full nutrition, or slide right to ${pinned ? 'unpin' : 'pin'}`
             : 'Tap to choose portion and meal, or hold for full nutrition'}
@@ -1449,8 +1452,8 @@ export function FoodRow({
           </View>
           <View style={styles.rowCopy}>
             <Text numberOfLines={1} style={styles.rowName}>{food.name}</Text>
-            <Text numberOfLines={1} style={styles.meta}>
-              {searchResult && !loggedMeals.length ? `${kindOf(food) === 'meal' ? 'Saved meal' : candidate.sourceLabel} · ` : ''}
+            <Text style={styles.meta}>
+              {source ? `${source} · ` : ''}
               {labelOf(display)}
               {loggedMeals.length ? <> · <Text style={styles.loggedMeal}>In {loggedMeals.join(', ')}</Text></> : null}
             </Text>
@@ -1633,7 +1636,7 @@ export function FoodSearchSections({
   resetPortionOnCollapse = false,
   searchResult = true,
   yoursLabel = 'Your items',
-  databaseLabel = 'Food database',
+  databaseLabel = 'Food packs',
 }: FoodSearchSectionsProps) {
   const cfg = useMemo(() => normalizeSearchDisclosureConfig(disclosureConfig), [disclosureConfig]);
   const paginated = Boolean(disclosure && onShowMore);
@@ -1657,7 +1660,7 @@ export function FoodSearchSections({
   const visibleYours = yoursSlice ? yoursSlice.visible : yours;
   const visibleDatabase = databaseSlice ? databaseSlice.visible : database;
   const packFailureMessage = failedPackIds && failedPackIds.length > 0
-    ? 'Some food databases could not be read.'
+    ? 'Some food packs are unavailable.'
     : null;
 
   const prevDisclosureRef = useRef<{ query: string; yours: number; database: number }>({
@@ -1905,8 +1908,8 @@ const styles = StyleSheet.create({
   holdWash: { position: 'absolute', top: 2, bottom: 2, left: 0, right: 0, borderRadius: radius.r12, backgroundColor: colors.surface, borderWidth: 1, borderColor: 'rgba(122,162,247,0.34)' },
   holdTrack: { position: 'absolute', bottom: 0, left: 38, right: 0, height: 2, overflow: 'hidden', borderRadius: 1 },
   holdProgress: { height: '100%', backgroundColor: colors.accent, borderRadius: 1 },
-  row: { height: 68, flexDirection: 'row', alignItems: 'center' },
-  rowBody: { flex: 1, minWidth: 0, height: '100%', flexDirection: 'row', alignItems: 'center' },
+  row: { minHeight: 68, flexDirection: 'row', alignItems: 'center' },
+  rowBody: { flex: 1, minWidth: 0, minHeight: 68, paddingVertical: 6, flexDirection: 'row', alignItems: 'center' },
   iconCol: { width: 38, alignItems: 'flex-start', justifyContent: 'center' },
   glyphWell: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', marginLeft: -3 },
   glyphOrbit: { position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center' },

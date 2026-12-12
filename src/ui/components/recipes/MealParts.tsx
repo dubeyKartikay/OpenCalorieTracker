@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { availableUnits } from '../../../app/controller';
 import { calculateNutrition, type NutrientProfile, type RecipeIngredient } from '../../../domain';
+import { foodBrand } from '../../foodLabels';
 import { macroShare } from '../../format';
 import { hapticLight, hapticSelection, hapticWarning } from '../../haptics';
 import { colors, fontFace, macroColors, radius, spacing, tabularNums } from '../../tokens';
@@ -147,6 +148,7 @@ export function RecIngredientRow({
   const delta = formatIngredientDelta(ingredient, original);
   const canEdit = Boolean(onChange);
   const canOpen = Boolean(onChange || review?.details);
+  const brand = foodBrand(ingredient.food);
   const portion = `${number(appliedAmount, 2)} ${appliedUnit}`;
   const energy = number(energyValue(kcal, energyUnit));
 
@@ -161,7 +163,7 @@ export function RecIngredientRow({
     <View style={styles.ingredient}>
       <Pressable
         accessibilityRole={canOpen ? 'button' : 'text'}
-        accessibilityLabel={`${ingredient.food.name}, ${review?.estimatedPortion ? 'about ' : ''}${portion}, ${review?.estimated ? 'about ' : ''}${energy} ${energyUnit}`}
+        accessibilityLabel={`${ingredient.food.name}, ${brand ? brand + ', ' : ''}${review?.estimatedPortion ? 'about ' : ''}${portion}, ${review?.estimated ? 'about ' : ''}${energy} ${energyUnit}`}
         accessibilityState={canOpen ? { expanded: editing, disabled } : undefined}
         disabled={!canOpen || disabled}
         onPress={toggleEdit}
@@ -172,6 +174,7 @@ export function RecIngredientRow({
         </View>
         <View style={styles.ingredientMain}>
           <Text numberOfLines={1} style={styles.ingredientName}>{ingredient.food.name}</Text>
+          {brand && <Text style={styles.ingredientBrand}>{brand}</Text>}
           {delta ? <Text style={styles.deltaText}>{delta}</Text> : null}
         </View>
         <View style={[styles.qtyPill, editing && styles.qtyPillActive, delta && styles.qtyPillChanged]}>
@@ -273,6 +276,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   ingredientMain: { flex: 1, minWidth: 0, gap: 1 },
+  ingredientBrand: { ...fontFace('medium'), fontSize: 11, color: colors.muted },
   ingredientName: { ...fontFace('semibold'), color: colors.ink, fontSize: 14 },
   deltaText: { ...fontFace('semibold'), ...tabularNums, fontSize: 11, color: colors.accent },
   qtyPill: {

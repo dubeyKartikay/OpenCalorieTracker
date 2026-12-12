@@ -3,6 +3,7 @@ import { Image, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime } from '../../../app/AppRuntimeContext';
 import { suggestMealName, sumNutrients, type DiaryEntrySnapshot, type OfflinePhotoDraft, type Quantity } from '../../../domain';
+import { foodPackSource } from '../../foodLabels';
 import { colors, fontFace, radius } from '../../tokens';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
 import { RecIngredientRow } from '../recipes/MealParts';
@@ -133,7 +134,7 @@ export function MealActiveDraftBlock({
                 <View style={styles.ingredientDetails}>
                   <Text style={ui.muted}>
                     {formatExpandedCertaintyLine({
-                      sourceLabel: item.sourceLabel,
+                      sourceLabel: foodPackSource(item.food, item.sourceLabel) || 'Food pack',
                       isEstimatedSource: estimatedFood,
                       portionCertainty: item.portion_certainty,
                       estimateRangeGrams: range,

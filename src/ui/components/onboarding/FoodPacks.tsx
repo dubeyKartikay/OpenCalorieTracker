@@ -2,18 +2,19 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { usePacksManager, type useAction } from '../../../app/AppRuntimeContext';
-import { formatByteSize, type PackDownloadProgress, type RemotePackEntry } from '../../../catalog/remotePacks';
+import { formatByteSize, type PackDownloadProgress, type RemotePackCatalog, type RemotePackEntry } from '../../../catalog/remotePacks';
 import { hapticSelection } from '../../haptics';
 import { colors, fontFace, SCREEN_GUTTER, tabularNums } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
 import { ErrorMessage } from '../primitives';
 import { ConsolePrimaryButton } from '../settings/shared';
-import { cuisineSummary, deviceRegion, packAction, suggestPacks } from './packSuggestions';
+import { presentCatalog, includedInAllFoods } from '../../../catalog/packPresentation';
+import { deviceCountry, deviceRegion, packAction, suggestPacks } from './packSuggestions';
 
 const actionLabels = {
-  download: 'Download & start tracking',
-  update: 'Update & start tracking',
-  enable: 'Enable & start tracking',
+  download: 'Download and continue',
+  update: 'Update and continue',
+  enable: 'Enable and continue',
   start: 'Start tracking',
 };
 
@@ -40,14 +41,16 @@ interface Props {
 export function FoodPacks(props: Props) {
   // Retry both the local inventory and the remote list, including after a failed local read.
   const [attempt, setAttempt] = useState(0);
-  return <PackPicker key={attempt} {...props} retry={() => setAttempt(previous => previous + 1)} />;
+  return <PackPicker key={`${props.catalogUrl ?? ''}:${attempt}`} {...props} retry={() => setAttempt(previous => previous + 1)} />;
 }
 
 function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () => void }) {
   const { runtime, value: installed, error: installedError, loading } = usePacksManager();
   const { remotePacks, controller } = runtime;
   const url = catalogUrl ?? remotePacks.defaultCatalogUrl;
-  const [packs, setPacks] = useState<RemotePackEntry[] | null>(null);
+  const [catalog, setCatalog] = useState<RemotePackCatalog | null | undefined>();
+  const region = useMemo(() => deviceRegion(), []);
+  const packs = useMemo(() => catalog ? presentCatalog(catalog, deviceCountry(region)) : catalog === null ? [] : null, [catalog, region]);
   const [choice, setChoice] = useState<string | null>(null);
   const [regionId, setRegionId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -60,9 +63,9 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
   useEffect(() => {
     const request = new AbortController();
     remotePacks.fetchCatalog(url, request.signal).then(catalog => {
-      if (!request.signal.aborted) setPacks(catalog.packs);
+      if (!request.signal.aborted) setCatalog(catalog);
     }).catch(() => {
-      if (!request.signal.aborted) setPacks([]);
+      if (!request.signal.aborted) setCatalog(null);
     });
     const cancel = () => {
       request.abort();
@@ -70,13 +73,13 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
     };
     const unsubscribe = controller.subscribeDataReset(() => {
       cancel();
-      setPacks([]);
+      setCatalog(null);
     });
     return () => { cancel(); unsubscribe(); };
   }, [controller, remotePacks, url]);
 
   const { global, local, cuisines, recommended } = useMemo(
-    () => suggestPacks(packs ?? [], deviceRegion()), [packs],
+    () => suggestPacks(packs ?? [], region), [packs, region],
   );
   const available = [global, ...cuisines].filter((pack): pack is RemotePackEntry => !!pack);
   const current = available.find(pack => installed?.some(item => item.pack_id === pack.pack_id && item.mounted && item.enabled));
@@ -85,8 +88,10 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
     ?? (current && current !== global ? current : local ?? (!global ? recommended : undefined));
   const visible = [regional, global].filter((pack): pack is RemotePackEntry => !!pack);
   const others = cuisines.filter(pack => pack !== regional);
-  const next = selected && installed && packAction(selected, installed);
+  const covered = (pack: RemotePackEntry) => !!catalog && includedInAllFoods(catalog, pack, installed ?? []);
+  const next = selected && installed && (covered(selected) ? 'start' : packAction(selected, installed));
   const sizeLabel = (pack: RemotePackEntry) => {
+    if (covered(pack)) return 'Included';
     const status = packAction(pack, installed ?? []);
     if (status === 'start' || status === 'enable') return 'Installed';
     return formatByteSize(pack.size_bytes);
@@ -101,7 +106,7 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
   };
 
   const start = () => void action.run(async () => {
-    if (!selected || !next || loading) return;
+    if (!selected || !next || loading || download.current) return;
     setFailed(false);
     if (next === 'download' || next === 'update') {
       const abort = new AbortController();
@@ -117,7 +122,7 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
         setProgress(null);
       }
     }
-    if (installed?.some(pack => pack.pack_id === selected.pack_id && !pack.enabled)) {
+    if (next !== 'start' && installed?.some(pack => pack.pack_id === selected.pack_id && !pack.enabled)) {
       await controller.setPackEnabled(selected.pack_id, true);
     }
     await finish();
@@ -132,7 +137,7 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
 
   return <>
     <ScrollView ref={scroll} contentContainerStyle={styles.content} pointerEvents={action.busy ? 'none' : 'auto'}>
-      <Text style={styles.intro}>Choose a pack to search foods offline. You can add more in Settings anytime.</Text>
+      <Text style={styles.intro}>Choose a food pack to search offline. You can add more in Settings.</Text>
       {!installedError && (!packs || !installed) ? <View style={styles.status}>
         <ActivityIndicator color={colors.accent} />
         <Text accessibilityLiveRegion="polite" style={styles.note}>Finding food packs…</Text>
@@ -145,10 +150,11 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
           {visible.map(pack => {
             const world = pack === global;
             const checked = selected === pack;
-            const name = world ? 'All-in-One' : pack.name;
-            const summary = world ? 'All regional cuisines plus Indian restaurant menus.' : cuisineSummary(pack);
-            const hint = pack === local ? 'Suggested for your region' : pack === recommended ? 'Recommended' : '';
-            const details = `${pack.food_count.toLocaleString('en-US')} foods  ·  ${sizeLabel(pack)}`;
+            const name = pack.name;
+            const summary = pack.description ?? 'Search these foods offline.';
+            const hint = covered(pack) ? 'Included in All foods'
+              : pack === local ? 'Suggested for your region' : pack === recommended ? 'Recommended' : '';
+            const details = `${pack.food_count.toLocaleString()} foods${covered(pack) ? '' : '  ·  ' + sizeLabel(pack)}`;
             return (
               <Pressable key={pack.pack_id} accessibilityRole="radio" accessibilityState={{ checked }}
                 aria-checked={checked} accessibilityLabel={[name, hint, summary + ' ' + details].filter(Boolean).join('. ')}
@@ -171,7 +177,7 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
         {!!others.length && <View>
           <Pressable accessibilityRole="button" accessibilityState={{ expanded }} disabled={action.busy}
             onPress={() => setExpanded(!expanded)} style={styles.link}>
-            <Text style={styles.linkText}>{expanded ? 'Hide other regions' : 'Choose another region'}</Text>
+            <Text style={styles.linkText}>{expanded ? 'Hide other cuisines' : 'Browse other cuisines'}</Text>
             <DoopIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={16} color={colors.accent} />
           </Pressable>
           {expanded && others.map(pack => (

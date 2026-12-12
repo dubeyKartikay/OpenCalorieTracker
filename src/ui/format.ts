@@ -7,14 +7,29 @@ const DECIMAL = '.';
 export const number = (value: number | null | undefined, digits = 0) =>
   value == null || !Number.isFinite(value) ? '—' : value.toLocaleString(undefined, { maximumFractionDigits: digits });
 
-/** Group integer digits of an in-progress numeric draft without disturbing a trailing decimal point. */
-export function formatDraftNumber(raw: string): string {
+// Keep keypad state in ASCII for storage and calculations, even when the
+// displayed decimal separator is a comma. Barcodes bypass this formatting.
+export function decimalSeparator(locale?: string) {
+  const formatter = new Intl.NumberFormat(locale, { numberingSystem: 'latn' });
+  return formatter.formatToParts?.(1.5).find(part => part.type === 'decimal')?.value
+    ?? formatter.format(1.5).match(/[.,٫]/)?.[0] ?? '.';
+}
+
+export const deviceDecimal = decimalSeparator();
+
+export function parseDecimalInput(text: string, separator = deviceDecimal): number {
+  return Number(separator === '.' ? text : text.replace(separator, '.'));
+}
+
+/** Preserve trailing decimal separators and fractional zeros while typing. */
+export function formatDraftNumber(raw: string, locale?: string): string {
   if (raw === '' || raw === '.') return '0';
   const dot = raw.indexOf('.');
   const whole = dot < 0 ? raw : raw.slice(0, dot);
   const fraction = dot < 0 ? '' : raw.slice(dot + 1);
-  const grouped = whole === '' ? '0' : whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return dot < 0 ? grouped : `${grouped}.${fraction}`;
+  const grouped = Number.isSafeInteger(Number(whole))
+    ? Number(whole).toLocaleString(locale, { numberingSystem: 'latn' }) : whole;
+  return dot < 0 ? grouped : `${grouped}${locale ? decimalSeparator(locale) : deviceDecimal}${fraction}`;
 }
 
 export const energyValue = (kcal: number | null | undefined, unit: 'kcal' | 'kJ' = 'kcal') =>
@@ -44,10 +59,10 @@ const parseCalendarDate = (value: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date(value);
 
 export const formatShortDate = (value: string) =>
-  parseCalendarDate(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  parseCalendarDate(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
 export const formatWeekdayDate = (value: string) =>
-  parseCalendarDate(value).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  parseCalendarDate(value).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
 /**
  * Pure numeric-entry state machine shared by every keypad surface.

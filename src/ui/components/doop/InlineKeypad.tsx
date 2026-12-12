@@ -14,7 +14,7 @@ import {
 } from '../../tokens';
 
 import { DoopIcon } from '../DoopIcons';
-import { applyKeypadKey, formatDraftNumber } from '../../format';
+import { applyKeypadKey, deviceDecimal, formatDraftNumber } from '../../format';
 import { hapticLight, hapticSelection } from '../../haptics';
 
 export { applyKeypadKey };
@@ -247,12 +247,12 @@ export function InlineKeypad({
                   accessibilityRole="button"
                   accessibilityState={keyDisabled ? { disabled: true } : undefined}
                   accessibilityLabel={
-                    key === BACKSPACE ? 'Delete last digit' : key === DECIMAL ? 'Decimal point' : key
+                    key === BACKSPACE ? 'Delete last digit' : key === DECIMAL ? (deviceDecimal === ',' ? 'Decimal comma' : 'Decimal point') : key
                   }
                   onPress={() => handleKey(key)}
                   style={({ pressed }) => [styles.key, keyDisabled && styles.keyDisabled, pressed && styles.pressed]}
                 >
-                  {muted ? <DoopIcon name="backspace" size={18} color={colors.muted} /> : <Text style={[styles.keyLabel, keyDisabled && styles.keyLabelMuted]}>{key}</Text>}
+                  {muted ? <DoopIcon name="backspace" size={18} color={colors.muted} /> : <Text style={[styles.keyLabel, keyDisabled && styles.keyLabelMuted]}>{key === DECIMAL ? deviceDecimal : key}</Text>}
                 </Pressable>
               );
             })}

@@ -194,7 +194,7 @@ export function computeGuidedBounds(
       status: 'infeasible',
       minimumKcal: policy.minimumKcal,
       maxWeeklyRateKg: policy.maxWeeklyRateKg,
-      reason: `Maintenance (${Math.round(maintenanceKcal).toLocaleString('en-US')} kcal) conflicts with the ${Math.round(policy.minimumKcal).toLocaleString('en-US')} kcal floor and ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk cap. Enter a target manually or turn off Daily calorie target.`,
+      reason: `Maintenance (${Math.round(maintenanceKcal).toLocaleString()} kcal) conflicts with the ${Math.round(policy.minimumKcal).toLocaleString()} kcal floor and ${policy.maxWeeklyRateKg.toFixed(1)} kg/wk cap. Enter a target manually or turn off Daily calorie target.`,
     };
   }
   return {
@@ -215,7 +215,7 @@ export function describeManualPolicyNotice(
   if (targetKcal == null || !Number.isFinite(targetKcal)) return null;
   const floor = policy?.minimumKcal ?? RULER_FLOOR_KCAL;
   if (targetKcal < floor) {
-    return `Manual target is below the ${Math.round(floor).toLocaleString('en-US')} kcal starter minimum.`;
+    return `Manual target is below the ${Math.round(floor).toLocaleString()} kcal starter minimum.`;
   }
   if (maintenanceKcal != null && Number.isFinite(maintenanceKcal) && policy != null && policy.kcalPerKg > 0) {
     const impliedWeeklyKg = Math.abs(((targetKcal - maintenanceKcal) * 7) / policy.kcalPerKg);
@@ -347,7 +347,7 @@ export function formatDeltaPace(
       return { text: deltaKcal === 0 ? 'At maintenance' : 'Near maintenance', tone: 'accent' };
     }
     const displayDelta = Math.round(energyUnit === 'kJ' ? kcalToKj(deltaKcal) : deltaKcal);
-    const absE = Math.abs(displayDelta).toLocaleString('en-US');
+    const absE = Math.abs(displayDelta).toLocaleString();
     const direction = deltaKcal < 0 ? 'deficit' : 'surplus';
     const tone: PaceTone =
       targetKcal < RULER_FLOOR_KCAL ? 'warning' : deltaKcal < 0 ? 'danger' : 'success';
@@ -359,8 +359,8 @@ export function formatDeltaPace(
   if (targetKcal != null && Number.isFinite(targetKcal) && targetKcal < RULER_FLOOR_KCAL) {
     const floorDisplay =
       energyUnit === 'kJ'
-        ? `${Math.round(kcalToKj(RULER_FLOOR_KCAL)).toLocaleString('en-US')} kJ`
-        : `${RULER_FLOOR_KCAL.toLocaleString('en-US')} kcal`;
+        ? `${Math.round(kcalToKj(RULER_FLOOR_KCAL)).toLocaleString()} kJ`
+        : `${RULER_FLOOR_KCAL.toLocaleString()} kcal`;
     return { text: `Below ${floorDisplay} floor`, tone: 'warning' };
   }
   return { text: '', tone: 'muted' };
@@ -548,9 +548,9 @@ export function formatCompactCount(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return '0';
   if (count >= 1000) {
     const k = count / 1000;
-    return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')}k`;
+    return `${k.toLocaleString(undefined, { maximumFractionDigits: k >= 100 ? 0 : 1 })}k`;
   }
-  return Math.round(count).toLocaleString('en-US');
+  return Math.round(count).toLocaleString();
 }
 
 /** Safely extract a displayable host label from a catalog manifest URL. */

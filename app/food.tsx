@@ -1,3 +1,5 @@
+import { foodBrand } from '../src/ui/foodLabels';
+import { packDisplayName } from '../src/catalog/packPresentation';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -58,7 +60,7 @@ function formatShareText(
   nutrients: NutrientProfile | undefined,
   energyUnit: 'kcal' | 'kJ',
 ): string {
-  const lines = [`${food.name}${food.brand ? ` (${food.brand})` : ''}`, `Portion: ${labelOf(portion)}`];
+  const lines = [`${food.name}${food.brand ? ` (${foodBrand(food)})` : ''}`, `Portion: ${labelOf(portion)}`];
   if (!nutrients) return lines.join('\n');
   lines.push(`Energy: ${energy(nutrients.kcal, energyUnit)}`);
   lines.push(`Protein: ${number(nutrients.protein_g, 1)} g · Carbs: ${number(nutrients.carbs_g, 1)} g · Fat: ${number(nutrients.fat_g, 1)} g`);
@@ -523,8 +525,8 @@ function FoodDetail({
   }));
 
   const subtitleParts = [
+    foodBrand(displayedFood),
     data.sourceName,
-    displayedFood.brand,
     displayedFood.category,
     prepLabel(displayedFood.prep_state),
   ].filter((part, index, list): part is string => Boolean(part) && list.findIndex(item => item?.toLowerCase() === part?.toLowerCase()) === index);
@@ -1049,7 +1051,7 @@ function FoodDetail({
               </Pressable>
             )
           ) : displayedFood.brand ? (
-            <Text style={styles.metaLine}>Brand: {displayedFood.brand}</Text>
+            <Text style={styles.metaLine}>Brand: {foodBrand(displayedFood)}</Text>
           ) : null}
 
           {displayedFood.category ? <Text style={styles.metaLine}>Category: {displayedFood.category}</Text> : null}
@@ -1302,7 +1304,7 @@ export default function FoodDetailScreen() {
       );
       const kind = kindOf(food);
       const packMeta = food.source_pack_id ? packs.find(item => item.pack_id === food.source_pack_id) : undefined;
-      const sourceName = kind === 'meal' ? 'Saved meal' : packMeta?.meta.name ?? food.source_pack_id ?? 'Your food';
+      const sourceName = kind === 'meal' ? 'Saved meal' : packMeta ? packDisplayName(packMeta.meta) : food.source_pack_id ? 'Food pack' : 'Your food';
 
       return {
         food,

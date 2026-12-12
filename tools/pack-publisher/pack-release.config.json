@@ -1,209 +1,70 @@
 {
   "catalog_id": "opencalorietracker-official",
   "name": "OpenCalorieTracker Food Packs",
-  "description": "Offline SQLite food packs with validated FTS5 indexes, typo-tolerant search vocabulary, and deterministic 11-nutrient profiles.",
+  "description": "Download food packs to search offline.",
   "packs": [
     {
       "source": "../../dist/broad-packs/all-in-one.octpack.sqlite",
       "asset_name": "all-in-one.octpack.sqlite",
-      "description": "Complete offline database ({food_count} foods): all 7 world cuisine regions, IFCT 2017 Indian base ingredients, and Indian restaurant menus in one pack.",
-      "tags": [
-        "all-in-one",
-        "aio",
-        "complete",
-        "world",
-        "global",
-        "india",
-        "indian",
-        "south-asian",
-        "restaurants",
-        "ifct",
-        "cuisines",
-        "dishes"
-      ],
       "recommended": true,
-      "default_priority": 100
+      "default_priority": 100,
+      "official_pack": "all-in-one"
     },
     {
       "source": "../../dist/broad-packs/south-asian.octpack.sqlite",
       "asset_name": "south-asian.octpack.sqlite",
-      "description": "{food_count} foods: curated Indian dishes, 542 IFCT 2017 base ingredients, plus Pakistani, Nepalese & Bangladeshi cuisines.",
-      "tags": [
-        "india",
-        "indian",
-        "south-asian",
-        "pakistani",
-        "nepalese",
-        "bangladeshi",
-        "ifct",
-        "ingredients",
-        "dishes",
-        "regional"
-      ],
-      "recommended": true,
-      "default_priority": 150
+      "recommended": false,
+      "default_priority": 150,
+      "official_pack": "south-asian"
     },
     {
       "source": "../../dist/broad-packs/indian-restaurants.octpack.sqlite",
       "asset_name": "indian-restaurants.octpack.sqlite",
-      "description": "{food_count} menu items from popular restaurants and chains across India (also included in the All-in-One pack).",
-      "tags": [
-        "india",
-        "indian",
-        "restaurants",
-        "chains",
-        "fast-food",
-        "branded"
-      ],
-      "recommended": true,
-      "default_priority": 200
+      "recommended": false,
+      "default_priority": 200,
+      "official_pack": "indian-restaurants"
     },
     {
       "source": "../../dist/broad-packs/east-southeast-asian.octpack.sqlite",
       "asset_name": "east-southeast-asian.octpack.sqlite",
-      "description": "{food_count} dishes across Chinese, Japanese, Korean, Thai, Vietnamese, Filipino, Indonesian, Malaysian, Cambodian, Mongolian & Laotian cuisines.",
-      "tags": [
-        "asian",
-        "east-asian",
-        "southeast-asian",
-        "chinese",
-        "japanese",
-        "korean",
-        "thai",
-        "vietnamese",
-        "filipino",
-        "indonesian",
-        "malaysian",
-        "cambodian",
-        "mongolian",
-        "laotian",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 300
+      "default_priority": 300,
+      "official_pack": "east-southeast-asian"
     },
     {
       "source": "../../dist/broad-packs/european.octpack.sqlite",
       "asset_name": "european.octpack.sqlite",
-      "description": "{food_count} dishes across Italian, French, Greek, Spanish, Portuguese, British, Irish, German, Nordic, Central & Eastern European cuisines.",
-      "tags": [
-        "european",
-        "mediterranean",
-        "italian",
-        "french",
-        "greek",
-        "spanish",
-        "portuguese",
-        "british",
-        "english",
-        "irish",
-        "scottish",
-        "welsh",
-        "german",
-        "swedish",
-        "swiss",
-        "dutch",
-        "danish",
-        "norwegian",
-        "austrian",
-        "belgian",
-        "finnish",
-        "icelandic",
-        "russian",
-        "polish",
-        "hungarian",
-        "czech",
-        "eastern-european",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 310
+      "default_priority": 310,
+      "official_pack": "european"
     },
     {
       "source": "../../dist/broad-packs/north-american-oceania.octpack.sqlite",
       "asset_name": "north-american-oceania.octpack.sqlite",
-      "description": "{food_count} dishes across American, Canadian, Australian & New Zealander cuisines.",
-      "tags": [
-        "north-american",
-        "oceania",
-        "american",
-        "us",
-        "usa",
-        "canadian",
-        "australian",
-        "new-zealander",
-        "western",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 320
+      "default_priority": 320,
+      "official_pack": "north-american-oceania"
     },
     {
       "source": "../../dist/broad-packs/latin-american-caribbean.octpack.sqlite",
       "asset_name": "latin-american-caribbean.octpack.sqlite",
-      "description": "{food_count} dishes across Mexican, Argentine, Caribbean, Cuban, Brazilian, Peruvian, Puerto Rican & Central/South American cuisines.",
-      "tags": [
-        "latin-american",
-        "caribbean",
-        "mexican",
-        "argentine",
-        "brazilian",
-        "cuban",
-        "peruvian",
-        "puerto-rican",
-        "honduran",
-        "chilean",
-        "colombian",
-        "jamaican",
-        "venezuelan",
-        "guatemalan",
-        "costa-rican",
-        "ecuadorean",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 330
+      "default_priority": 330,
+      "official_pack": "latin-american-caribbean"
     },
     {
       "source": "../../dist/broad-packs/middle-eastern-north-african.octpack.sqlite",
       "asset_name": "middle-eastern-north-african.octpack.sqlite",
-      "description": "{food_count} dishes across Middle Eastern, Moroccan, Turkish, Lebanese, Egyptian, Iraqi, Palestinian, Saudi, Libyan & Israeli cuisines.",
-      "tags": [
-        "middle-eastern",
-        "north-african",
-        "mena",
-        "arabic",
-        "moroccan",
-        "turkish",
-        "lebanese",
-        "egyptian",
-        "iraqi",
-        "palestinian",
-        "saudi-arabian",
-        "libyan",
-        "israeli",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 340
+      "default_priority": 340,
+      "official_pack": "middle-eastern-north-african"
     },
     {
       "source": "../../dist/broad-packs/sub-saharan-african.octpack.sqlite",
       "asset_name": "sub-saharan-african.octpack.sqlite",
-      "description": "{food_count} dishes across Nigerian, Ethiopian, Sudanese, Somalian, Angolan & Namibian cuisines.",
-      "tags": [
-        "african",
-        "sub-saharan-african",
-        "nigerian",
-        "ethiopian",
-        "sudanese",
-        "somalian",
-        "angolan",
-        "namibian",
-        "regional"
-      ],
       "recommended": false,
-      "default_priority": 350
+      "default_priority": 350,
+      "official_pack": "sub-saharan-african"
     }
   ]
 }

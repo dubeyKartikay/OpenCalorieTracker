@@ -1,6 +1,6 @@
 import { foodRecordSchema } from '../../domain';
 import type { FoodRecord, NutrientKey, NutrientProfile } from '../../domain';
-import { energyValue, toCanonicalKcal } from '../format';
+import { deviceDecimal, energyValue, parseDecimalInput, toCanonicalKcal } from '../format';
 import { parseNonNegativeNumber, type CustomFoodBasis } from './capture/customFoodForm';
 
 export type EditableFoodField = 'name' | 'brand' | 'basis' | NutrientKey;
@@ -85,7 +85,7 @@ function roundClean(value: number, decimals = 2): number {
 function formatEditableNumber(value: number | null | undefined, digits: number): string {
   if (value == null || !Number.isFinite(value)) return '';
   const rounded = roundClean(value, Math.max(digits, 1));
-  return String(rounded);
+  return String(rounded).replace('.', deviceDecimal);
 }
 
 /** Initialize an inline edit draft matching the values currently displayed on screen. */
@@ -171,7 +171,7 @@ export function buildLivePreviewFood(
       if (!row.required) assignNutrient(nextNutrients, row.key, null);
       continue;
     }
-    const parsed = Number(text);
+    const parsed = parseDecimalInput(text);
     if (!Number.isFinite(parsed) || parsed < 0) continue;
     const stored = toStoredNutrient(row, parsed, basisFactor, energyUnit);
     if (stored != null || !row.required) {

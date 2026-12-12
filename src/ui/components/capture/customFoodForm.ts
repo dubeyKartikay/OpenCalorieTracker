@@ -1,4 +1,4 @@
-import { toCanonicalKcal } from '../../format';
+import { parseDecimalInput, toCanonicalKcal } from '../../format';
 
 export type CustomFoodBasis = 'per_100g' | 'per_100ml' | 'per_serving';
 
@@ -32,7 +32,7 @@ export function parseNonNegativeNumber(value: string, label: string, required = 
     if (required) throw new Error(`Enter ${label} before saving.`);
     return null;
   }
-  const parsed = Number(value.trim());
+  const parsed = parseDecimalInput(value.trim());
   if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`Enter a valid non-negative ${label}.`);
   return parsed;
 }
