@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseDecimalInput } from '../../format';
 import { calculateNutrition, foodRecordSchema, kcalToKj } from '../../../domain';
 import {
   applyInlineFoodDraft,
@@ -109,7 +110,7 @@ describe('foodInlineEditMath', () => {
 
     it('converts kJ edits back to canonical kcal', () => {
       let draft = createInlineFoodDraft(baseFood, baseFood.nutrients, 'kJ');
-      expect(Number(draft.nutrients.kcal)).toBeCloseTo(kcalToKj(380), 0);
+      expect(parseDecimalInput(draft.nutrients.kcal)).toBeCloseTo(kcalToKj(380), 0);
 
       draft = updateInlineFoodDraft(draft, 'kcal', String(Math.round(kcalToKj(420))));
       const result = applyInlineFoodDraft(baseFood, draft, 1, 'kJ');

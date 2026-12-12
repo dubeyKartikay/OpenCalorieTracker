@@ -10,7 +10,8 @@ import { defaultQuantity, MEALS } from '../../../app/controller';
 import { calculateNutrition, type DiaryEntrySnapshot, type FoodRecord } from '../../../domain';
 import { parseCalorieQuery, type SearchCandidate } from '../../../catalog';
 import { foodKey } from '../../../storage';
-import { paginateList } from '../../format';
+import { foodRowLabel, foodSource, packPrompt } from '../../foodLabels';
+import { energy, paginateList } from '../../format';
 import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
@@ -330,8 +331,8 @@ export function useMealInlineComposer({
 export type MealInlineComposerController = ReturnType<typeof useMealInlineComposer>;
 
 const RESULTS_PER_PAGE = 4;
-const RESULT_ROW_HEIGHT = 52;
-const FILL_RESULT_ROW_HEIGHT = 56;
+const RESULT_ROW_HEIGHT = 64;
+const FILL_RESULT_ROW_HEIGHT = 64;
 const PAGER_BODY_HEIGHT = RESULTS_PER_PAGE * RESULT_ROW_HEIGHT;
 const PAGER_FOOTER_HEIGHT = 36;
 const SPARKLE_SLOT_HEIGHT = 44;
@@ -708,12 +709,13 @@ export function LocalFoodSearchPager({
                     const portion = defaultQuantity(candidate.food);
                     const nutrients = calculateNutrition(candidate.food, portion);
                     const portionText = formatQuantityLabel(portion);
+                    const source = foodSource(candidate.food, candidate.sourceLabel);
                     const loggedMeals = loggedMealsForFood ? loggedMealsForFood(candidate.food) : [];
                     return (
                       <Pressable
                         key={`${candidate.food.source_pack_id ?? 'yours'}:${candidate.food.id}`}
                         accessibilityRole="button"
-                        accessibilityLabel={addLabel(candidate.food)}
+                        accessibilityLabel={foodRowLabel(addLabel(candidate.food), source, portionText, energy(nutrients.kcal, energyUnit), loggedMeals)}
                         accessibilityHint={onLongPress ? 'Tap to choose portion and meal, hold for full nutrition' : undefined}
                         accessibilityActions={onLongPress ? [{ name: 'longpress', label: longPressLabel?.(candidate.food) ?? `Open full nutrition for ${candidate.food.name}` }] : undefined}
                         onAccessibilityAction={onLongPress ? event => {
@@ -730,8 +732,8 @@ export function LocalFoodSearchPager({
                         </View>
                         <View style={styles.resultCopy}>
                           <Text numberOfLines={1} style={styles.resultName}>{candidate.food.name}</Text>
-                          <Text numberOfLines={1} style={styles.resultMeta}>
-                            {candidate.sourceLabel} · {portionText}
+                          <Text numberOfLines={2} style={styles.resultMeta}>
+                            {source ? `${source} · ` : ''}{portionText}
                             {loggedMeals.length ? <> · <Text style={styles.resultLogged}>In {loggedMeals.join(', ')}</Text></> : null}
                           </Text>
                         </View>
@@ -892,14 +894,12 @@ export function MealComposerField({
   }, [closeExpandedFood]);
 
   const hasMatches = yoursMatches.length > 0 || databaseMatches.length > 0;
-  const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
+  const prompt = packPrompt(controller.deps.catalog.listMountedPacks());
   const emptyMessage = calorieQuery
     ? (calorieQuery.isRange
       ? 'No meals found in that calorie range.'
       : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
-    : hasEnabledPacks
-      ? 'No local matches. Try another search or log with AI.'
-      : 'No food databases installed yet.';
+    : prompt?.message ?? 'No matches. Try another search or log with AI.';
 
   const capturingForMeal = activeDraft.capturing
     && activeDraft.capturing.meal === meal
@@ -1009,9 +1009,9 @@ export function MealComposerField({
           {!searchPending && !hasMatches && (
             <View style={styles.resultsEmptyState}>
               <Muted>{emptyMessage}</Muted>
-              {!hasEnabledPacks ? (
+              {prompt ? (
                 <Button
-                  label="Download food packs"
+                  label={prompt.action}
                   quiet
                   onPress={() => {
                     closeField();

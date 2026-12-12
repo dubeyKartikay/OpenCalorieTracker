@@ -1,3 +1,4 @@
+import officialPacks from '../../../src/catalog/officialPacks.json' with { type: 'json' };
 import { statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -16,15 +17,14 @@ export const DEFAULT_BROAD_PACK_VERSION = '2026.4-v2';
 export const BROAD_REGIONAL_PACKS = [
   {
     packId: 'south-asian',
-    name: 'Indian & South Asian',
+    name: officialPacks['south-asian'].name,
     region: 'IN',
     includesIndiaCurated: true,
     cuisines: ['Indian', 'Pakistani', 'Nepalese', 'Bangladeshi'],
-    descriptionSummary: 'Curated Indian dishes, IFCT 2017 base ingredients, plus Pakistani, Nepalese & Bangladeshi cuisines',
   },
   {
     packId: 'east-southeast-asian',
-    name: 'East & Southeast Asian',
+    name: officialPacks['east-southeast-asian'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: [
@@ -40,11 +40,10 @@ export const BROAD_REGIONAL_PACKS = [
       'Mongolian',
       'Laotian',
     ],
-    descriptionSummary: 'Chinese, Japanese, Korean, Thai, Vietnamese, Filipino, Indonesian, Malaysian, Cambodian, Mongolian & Laotian dishes',
   },
   {
     packId: 'european',
-    name: 'European',
+    name: officialPacks['european'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: [
@@ -74,19 +73,17 @@ export const BROAD_REGIONAL_PACKS = [
       'Eastern European',
       'Icelandic',
     ],
-    descriptionSummary: 'Italian, French, Greek, Spanish, British, Irish, German, Nordic, Central & Eastern European dishes',
   },
   {
     packId: 'north-american-oceania',
-    name: 'North American & Oceania',
+    name: officialPacks['north-american-oceania'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: ['Canadian', 'American', 'Australian', 'New Zealander'],
-    descriptionSummary: 'American, Canadian, Australian & New Zealander dishes',
   },
   {
     packId: 'latin-american-caribbean',
-    name: 'Latin American & Caribbean',
+    name: officialPacks['latin-american-caribbean'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: [
@@ -106,11 +103,10 @@ export const BROAD_REGIONAL_PACKS = [
       'Costa Rican',
       'Ecuadorean',
     ],
-    descriptionSummary: 'Mexican, Argentine, Caribbean, Cuban, Brazilian, Peruvian & Central/South American dishes',
   },
   {
     packId: 'middle-eastern-north-african',
-    name: 'Middle Eastern & North African',
+    name: officialPacks['middle-eastern-north-african'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: [
@@ -125,15 +121,13 @@ export const BROAD_REGIONAL_PACKS = [
       'Libyan',
       'Israeli',
     ],
-    descriptionSummary: 'Middle Eastern, Moroccan, Turkish, Lebanese, Egyptian, Iraqi, Palestinian, Saudi, Libyan & Israeli dishes',
   },
   {
     packId: 'sub-saharan-african',
-    name: 'Sub-Saharan African',
+    name: officialPacks['sub-saharan-african'].name,
     region: null,
     includesIndiaCurated: false,
     cuisines: ['Nigerian', 'Ethiopian', 'Sudanese', 'Somalian', 'Angolan', 'Namibian'],
-    descriptionSummary: 'Nigerian, Ethiopian, Sudanese, Somalian, Angolan & Namibian dishes',
   },
 ];
 
@@ -405,13 +399,13 @@ export async function buildConsolidatedPacks(options) {
       const merged = mergeSouthAsianFoods(indiaSrc.foods, worldFoods);
       foods = merged.foods;
       extraStats = merged.stats;
-      license = 'Local research build. Underlying source terms apply (IFCT 2017, USDA SR Legacy, IndicRecipeNutri CC BY-NC-SA 4.0, RecipeDB CC BY-NC-SA 3.0).';
-      attributionText = `${foods.length.toLocaleString('en-US')} foods combining curated Indian dishes (IndicRecipeNutri, CC BY-NC-SA 4.0), 542 IFCT 2017 base ingredients (Longvah et al., ICMR-NIN), and South Asian dishes (Indian, Pakistani, Nepalese, Bangladeshi) from RecipeDB (Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0). Nutrients calculated deterministically using IFCT 2017 and USDA FoodData Central SR Legacy.`;
+      license = 'Source licenses apply (IFCT 2017, USDA SR Legacy, IndicRecipeNutri CC BY-NC-SA 4.0, RecipeDB CC BY-NC-SA 3.0).';
+      attributionText = `${foods.length.toLocaleString('en-US')} foods combining curated Indian dishes (IndicRecipeNutri, CC BY-NC-SA 4.0), 542 IFCT 2017 base ingredients (Longvah et al., ICMR-NIN), and South Asian dishes (Indian, Pakistani, Nepalese, Bangladeshi) from RecipeDB (Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0). Nutrients calculated using IFCT 2017 and USDA FoodData Central SR Legacy.`;
       attributionUrl = 'https://www.nin.res.in/ebooks/IFCT2017.pdf';
     } else {
       foods = worldFoods.map(cloneFood);
-      license = 'Local research build. Underlying source terms apply (RecipeDB CC BY-NC-SA 3.0, USDA SR Legacy, IFCT 2017).';
-      attributionText = `${foods.length.toLocaleString('en-US')} dishes across ${def.cuisines.length} ${def.name} cuisines (${def.cuisines.join(', ')}) sourced from RecipeDB (Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0). All 11 nutrients calculated deterministically from quantified ingredients using USDA FoodData Central SR Legacy and IFCT 2017 reference profiles.`;
+      license = 'Source licenses apply (RecipeDB CC BY-NC-SA 3.0, USDA SR Legacy, IFCT 2017).';
+      attributionText = `${foods.length.toLocaleString('en-US')} dishes across ${def.cuisines.length} ${def.name} cuisines (${def.cuisines.join(', ')}) sourced from RecipeDB (Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0). Nutrition calculated from ingredients using USDA FoodData Central SR Legacy and IFCT 2017 reference profiles.`;
       attributionUrl = 'https://cosylab.iiitd.edu.in/recipedb/';
     }
 
@@ -459,7 +453,7 @@ export async function buildConsolidatedPacks(options) {
     {
       meta: {
         pack_id: 'indian-restaurants',
-        name: 'Indian Restaurants',
+        name: officialPacks['indian-restaurants'].name,
         version: restSrc.meta.version ? `${restSrc.meta.version}` : version,
         kind: 'branded',
         region: 'IN',
@@ -475,7 +469,7 @@ export async function buildConsolidatedPacks(options) {
   );
   summary.push({
     pack_id: 'indian-restaurants',
-    name: 'Indian Restaurants',
+    name: officialPacks['indian-restaurants'].name,
     kind: 'branded',
     file: 'indian-restaurants.octpack.sqlite',
     food_count: restResult.report.counts.foods,
@@ -489,12 +483,12 @@ export async function buildConsolidatedPacks(options) {
     {
       meta: {
         pack_id: 'all-in-one',
-        name: 'All-in-One (World + India)',
+        name: officialPacks['all-in-one'].name,
         version,
         kind: 'reference',
         region: null,
-        license: 'Local research build. Underlying source terms apply (IFCT 2017, USDA SR Legacy, IndicRecipeNutri CC BY-NC-SA 4.0, RecipeDB CC BY-NC-SA 3.0, restaurant nutrition guides).',
-        attribution_text: `${allInOneFoods.length.toLocaleString('en-US')} foods combining all 7 broad world cuisine regions (75 cuisines from RecipeDB, Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0), curated Indian dishes (IndicRecipeNutri, CC BY-NC-SA 4.0), 542 IFCT 2017 base ingredients (Longvah et al., ICMR-NIN), and ${restaurantFoods.length.toLocaleString('en-US')} Indian restaurant menu items with deterministic USDA SR Legacy & IFCT 2017 nutrition profiles.`,
+        license: 'Source licenses apply (IFCT 2017, USDA SR Legacy, IndicRecipeNutri CC BY-NC-SA 4.0, RecipeDB CC BY-NC-SA 3.0, restaurant nutrition guides).',
+        attribution_text: `${allInOneFoods.length.toLocaleString('en-US')} foods from RecipeDB (75 cuisines, Batra et al., IIIT-Delhi, CC BY-NC-SA 3.0), curated Indian dishes (IndicRecipeNutri, CC BY-NC-SA 4.0), 542 IFCT 2017 base ingredients (Longvah et al., ICMR-NIN), and ${restaurantFoods.length.toLocaleString('en-US')} menu items from restaurants in India. Recipe nutrition calculated using USDA SR Legacy and IFCT 2017.`,
         attribution_url: 'https://cosylab.iiitd.edu.in/recipedb/',
       },
       foods: allInOneFoods,
@@ -505,7 +499,7 @@ export async function buildConsolidatedPacks(options) {
   );
   summary.unshift({
     pack_id: 'all-in-one',
-    name: 'All-in-One (World + India)',
+    name: officialPacks['all-in-one'].name,
     kind: 'reference',
     file: 'all-in-one.octpack.sqlite',
     food_count: aioResult.report.counts.foods,

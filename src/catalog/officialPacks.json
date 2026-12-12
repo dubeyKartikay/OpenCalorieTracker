@@ -1,0 +1,142 @@
+{
+  "all-in-one": {
+    "name": "All foods",
+    "description": "Get every food pack in one download.",
+    "legacyName": "All-in-One (World + India)",
+    "countries": [],
+    "tags": ["all-in-one", "global", "world", "restaurants"]
+  },
+  "south-asian": {
+    "name": "South Asian",
+    "description": "Everyday ingredients and dishes from India, Pakistan, Nepal and Bangladesh.",
+    "legacyName": "Indian & South Asian",
+    "countries": ["IN", "PK", "NP", "BD"],
+    "tags": ["india", "indian", "south-asian", "pakistani", "nepalese", "bangladeshi", "ingredients", "dishes", "regional", "भारत", "پاکستان", "Pakistan", "Nepal", "नेपाल", "Bangladesh", "বাংলাদেশ", "biryani", "chapati"],
+    "examples": {
+      "IN": "chapati, biryani and chaat",
+      "PK": "naan, haleem and biryani",
+      "NP": "egg bara and duck tareko",
+      "BD": "Bengali dhal and beef samosas"
+    }
+  },
+  "indian-restaurants": {
+    "name": "Restaurants in India",
+    "description": "Menus from McDonald’s, KFC, Domino’s and other chains in India.",
+    "legacyName": "Indian Restaurants",
+    "countries": ["IN"],
+    "tags": ["india", "indian", "restaurants", "chains", "fast-food", "branded", "भारत", "McDonalds", "Dominos", "KFC", "Starbucks"]
+  },
+  "east-southeast-asian": {
+    "name": "East & Southeast Asian",
+    "description": "Dishes such as sushi, pho, pad thai and fried rice.",
+    "countries": ["CN", "HK", "MO", "TW", "JP", "KR", "TH", "VN", "PH", "ID", "MY", "KH", "MN", "LA"],
+    "tags": ["asian", "east-asian", "southeast-asian", "chinese", "japanese", "korean", "thai", "vietnamese", "filipino", "indonesian", "malaysian", "cambodian", "mongolian", "laotian", "regional", "China", "中国", "中國", "Taiwan", "台灣", "Hong Kong", "Macau", "Macao", "澳門", "Japan", "日本", "South Korea", "한국", "Thailand", "ไทย", "Vietnam", "Việt Nam", "Philippines", "Pilipinas", "Indonesia", "Malaysia", "Cambodia", "កម្ពុជា", "Mongolia", "Монгол", "Laos", "ລາວ"],
+    "examples": {
+      "CN": "congee, jiaozi and wontons",
+      "JP": "gyoza, gyudon and omurice",
+      "KR": "kimchi, bulgogi and bibimbap",
+      "TH": "pad thai, larb and tom yum",
+      "VN": "pho, banh mi and banh xeo",
+      "PH": "adobo, lumpia and pancit",
+      "ID": "rendang, opor ayam and beef satay",
+      "MY": "nasi lemak, mee goreng and roti canai",
+      "KH": "beef lok lak and Khmer beef",
+      "LA": "papaya salad and Lao steak"
+    }
+  },
+  "european": {
+    "name": "European",
+    "description": "Dishes from across Europe, including pierogi, risotto and goulash.",
+    "countries": ["GB", "IE", "FR", "ES", "IT", "DE", "GR", "PT", "SE", "CH", "RU", "PL", "NL", "HU", "DK", "NO", "AT", "BE", "CZ", "FI", "IS"],
+    "tags": ["european", "mediterranean", "italian", "french", "greek", "spanish", "portuguese", "british", "english", "irish", "scottish", "welsh", "german", "swedish", "swiss", "dutch", "danish", "norwegian", "austrian", "belgian", "finnish", "icelandic", "russian", "polish", "hungarian", "czech", "eastern-european", "regional", "United Kingdom", "UK", "Britain", "England", "Scotland", "Wales", "Cymru", "Ireland", "Éire", "France", "España", "Spain", "Italia", "Italy", "Deutschland", "Germany", "Greece", "Ελλάδα", "Portugal", "Sweden", "Sverige", "Switzerland", "Schweiz", "Suisse", "Svizzera", "Russia", "Россия", "Poland", "Polska", "Polskie", "bigos", "żurek", "Netherlands", "Nederland", "Hungary", "Magyarország", "Denmark", "Danmark", "Norway", "Norge", "Austria", "Österreich", "Belgium", "België", "Belgique", "Czechia", "Česko", "Finland", "Suomi", "Iceland", "Ísland"],
+    "examples": {
+      "GB": "haggis, leek soup and trifle",
+      "IE": "boxty and scones",
+      "FR": "crêpes, aligot and aioli",
+      "ES": "paella, pisto and flan",
+      "IT": "risotto, pizza and pesto",
+      "DE": "knödel, kuchen and obatzda",
+      "GR": "gyros, dolma and baklava",
+      "PT": "canja and cozido",
+      "SE": "glögg and granola",
+      "CH": "raclette and zopf",
+      "RU": "blini and borscht",
+      "PL": "pierogi, bigos and żurek",
+      "NL": "hutspot, stamppot and kroketten",
+      "HU": "goulash, lángos and pörkölt",
+      "DK": "koldskål and aebleskiver",
+      "NO": "lefse and krumkake",
+      "AT": "spätzle and kugelhopf",
+      "BE": "waterzooi and stoofvlees",
+      "CZ": "houska and kolaches",
+      "FI": "pulla and tippaleipä",
+      "IS": "skyr and Icelandic rice pudding"
+    }
+  },
+  "north-american-oceania": {
+    "name": "US, Canada, Australia & New Zealand",
+    "description": "Recipes from pancakes and poutine to pavlova.",
+    "legacyName": "North American & Oceania",
+    "countries": ["US", "CA", "AU", "NZ"],
+    "tags": ["north-american", "oceania", "american", "us", "usa", "canadian", "australian", "new-zealander", "western", "regional", "United States", "USA", "Australia", "New Zealand", "Aotearoa"],
+    "examples": {
+      "US": "bagels and pancakes",
+      "CA": "poutine and bannock",
+      "AU": "pavlova and scones",
+      "NZ": "pikelets and pavlova"
+    }
+  },
+  "latin-american-caribbean": {
+    "name": "Latin American & Caribbean",
+    "description": "Dishes from Mexico, Central and South America and the Caribbean, including tacos, arepas and feijoada.",
+    "countries": ["MX", "AR", "CU", "BR", "HN", "PE", "PR", "CL", "CO", "JM", "VE", "GT", "CR", "EC", "DO", "HT", "TT"],
+    "tags": ["latin-american", "caribbean", "mexican", "argentine", "brazilian", "cuban", "peruvian", "puerto-rican", "honduran", "chilean", "colombian", "jamaican", "venezuelan", "guatemalan", "costa-rican", "ecuadorean", "regional", "México", "Argentina", "Cuba", "Brazil", "Brasil", "Honduras", "Perú", "Puerto Rico", "Chile", "Colombia", "Jamaica", "Venezuela", "Guatemala", "Costa Rica", "Ecuador", "Dominican Republic", "República Dominicana", "Haiti", "Haïti", "Trinidad and Tobago"],
+    "examples": {
+      "MX": "tacos, mole and birria",
+      "AR": "empanadas and chimichurri",
+      "CU": "picadillo and sofrito",
+      "BR": "feijoada and acarajé",
+      "HN": "baleadas and pupusas",
+      "PE": "picarones and tacu tacu",
+      "PR": "mofongo and jibarito",
+      "CL": "chapaleles and leche asada",
+      "CO": "arepas, ajiaco and sancocho",
+      "JM": "jerk chicken and Jamaican rice",
+      "VE": "arepas and cachapas",
+      "GT": "pepián de pollo and green rice",
+      "CR": "gallo pinto and gallitos de papa",
+      "EC": "llapingachos and caldo de bolas"
+    }
+  },
+  "middle-eastern-north-african": {
+    "name": "Middle Eastern & North African",
+    "description": "Dishes such as hummus, couscous and falafel.",
+    "countries": ["TR", "MA", "EG", "LB", "IQ", "PS", "SA", "LY", "IL"],
+    "tags": ["middle-eastern", "north-african", "mena", "arabic", "moroccan", "turkish", "lebanese", "egyptian", "iraqi", "palestinian", "saudi-arabian", "libyan", "israeli", "regional", "Turkey", "Türkiye", "Morocco", "المغرب", "Egypt", "مصر", "Lebanon", "لبنان", "Iraq", "العراق", "Palestine", "فلسطين", "Saudi Arabia", "السعودية", "Libya", "ليبيا", "Israel", "ישראל"],
+    "examples": {
+      "TR": "baklava and ashure",
+      "MA": "harira and merguez",
+      "EG": "dukkah and falafel",
+      "LB": "hummus, kibbeh and toum",
+      "IQ": "kebab iroog and Iraqi fish curry",
+      "PS": "falafel, hashweh and hummus",
+      "SA": "fish kabsa and chicken mandy",
+      "LY": "Libyan soup and zemmeetah",
+      "IL": "shakshuka and Israeli salad"
+    }
+  },
+  "sub-saharan-african": {
+    "name": "Sub-Saharan African",
+    "description": "Dishes from Nigeria, Ethiopia, Sudan, Somalia, Angola and Namibia, including jollof rice and injera.",
+    "countries": ["NG", "ET", "SD", "SO", "AO", "NA"],
+    "tags": ["african", "sub-saharan-african", "nigerian", "ethiopian", "sudanese", "somalian", "angolan", "namibian", "regional", "Somali", "Soomaaliya", "ኢትዮጵያ", "السودان"],
+    "examples": {
+      "NG": "jollof rice and fufu",
+      "ET": "injera and doro wat",
+      "SD": "Sudani rice and Sudanese tamia",
+      "SO": "chicken suqaar and Somali tea",
+      "AO": "moamba stew and noodles muamba",
+      "NA": "veldt bread and chicken potjie"
+    }
+  }
+}

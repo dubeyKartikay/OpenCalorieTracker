@@ -21,8 +21,8 @@ import { colors, fontFace, macroColors, radius, tabularNums, TwoPane } from '../
 const entryTime = (entry: DiaryEntrySnapshot) => {
   const date = new Date(entry.occurred_at);
   if (Number.isNaN(date.getTime())) return '—';
-  try { return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: entry.time_zone }); }
-  catch { return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
+  try { return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: entry.time_zone }); }
+  catch { return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); }
 };
 
 export default function History() {
@@ -157,7 +157,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   const days = Array.from({ length: 7 }, (_, index) => {
     const value = shiftDate(weekEnd, index - 6);
     const saved = week.value?.find(day => day.date === value);
-    return { date: value, weekdayInitial: ['M', 'T', 'W', 'T', 'F', 'S', 'S'][index] ?? '', dayNumber: value.slice(8), completeness: saved?.completeness ?? 'none' as const, kcal: saved?.kcal ?? 0 };
+    return { date: value, weekdayInitial: new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { weekday: 'narrow' }), dayNumber: value.slice(8), completeness: saved?.completeness ?? 'none' as const, kcal: saved?.kcal ?? 0 };
   });
 
   const handleDragMoveEntry = (entry: DiaryEntrySnapshot, targetMeal: string) => {

@@ -16,9 +16,9 @@ describe('DRY shared helpers', () => {
 
   it('formatDraftNumber formats integer groups while preserving trailing decimal points', () => {
     expect(formatDraftNumber('')).toBe('0');
-    expect(formatDraftNumber('1250')).toBe('1,250');
-    expect(formatDraftNumber('1250.')).toBe('1,250.');
-    expect(formatDraftNumber('1250.5')).toBe('1,250.5');
+    expect(formatDraftNumber('1250', 'en-US')).toBe('1,250');
+    expect(formatDraftNumber('1250.', 'en-US')).toBe('1,250.');
+    expect(formatDraftNumber('1250.5', 'en-US')).toBe('1,250.5');
   });
 
   it('parseCustomFoodNutrients converts kJ via domain kjToKcal and leaves optional fiber null', () => {

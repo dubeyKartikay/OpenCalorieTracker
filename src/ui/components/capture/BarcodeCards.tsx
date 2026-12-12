@@ -4,6 +4,7 @@ import { hapticSelection } from '../../haptics';
 import { colors, fontFace, macroColors, radius, tabularNums } from '../../tokens';
 import { InlineKeypad, LearnedPortionChips, MealDestinationPills } from '../doop';
 import { DoopIcon } from '../DoopIcons';
+import { formatDraftNumber } from '../../format';
 import { number, toCanonicalKcal } from '../primitives';
 import { customFoodNutrientFields, type CustomFoodBasis } from './customFoodForm';
 
@@ -93,22 +94,22 @@ export function CustomFoodFormCard({ initialBarcode, initialValues, energyUnit =
   };
   const fields = customFoodNutrientFields(energyUnit, true);
   return <View style={styles.card}>
-    <View style={styles.formHead}><Text style={styles.title}>New food</Text><Pressable accessibilityRole="button" accessibilityLabel="Edit food brand" onPress={() => setBrandOpen(open => !open)} style={styles.source}><DoopIcon name="user" size={11} color={colors.muted} /><Text style={styles.sourceText}>You entered</Text></Pressable></View>
+    <View style={styles.formHead}><Text style={styles.title}>New food</Text><Pressable accessibilityRole="button" accessibilityLabel="Edit food brand" onPress={() => setBrandOpen(open => !open)} style={styles.source}><DoopIcon name="user" size={11} color={colors.muted} /><Text style={styles.sourceText}>{brandOpen ? 'Hide brand' : 'Add brand'}</Text></Pressable></View>
     <View style={styles.field}><Text style={styles.fieldLabel}>NAME</Text><TextInput accessibilityLabel="Food name" value={values.name} onChangeText={name => setValues(old => ({ ...old, name }))} editable={!busy && !loggedMeal} placeholder="Food name" placeholderTextColor={colors.muted} style={styles.input} /></View>
     {brandOpen && <View style={styles.field}><Text style={styles.fieldLabel}>BRAND</Text><TextInput accessibilityLabel="Brand" value={values.brand} onChangeText={brand => setValues(old => ({ ...old, brand }))} editable={!busy && !loggedMeal} placeholder="Optional" placeholderTextColor={colors.muted} style={styles.input} /></View>}
     {!!initialBarcode && <View style={styles.field}><Text style={styles.fieldLabel}>BARCODE</Text><View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Text style={styles.inputText}>{initialBarcode}</Text><DoopIcon name="link" size={13} color={colors.muted} /></View></View>}
     <View style={styles.basisRow}><Text style={styles.fieldLabel}>BASIS</Text><View style={{ flex: 1, maxWidth: 240 }}><SegmentedSwitch options={[{ value: values.basis === 'per_100ml' ? 'per_100ml' : 'per_100g', label: values.basis === 'per_100ml' ? 'per 100 ml' : 'per 100 g' }, { value: 'per_serving', label: 'per serving' }]} value={values.basis} disabled={busy || !!loggedMeal} onChange={basis => setValues(old => ({ ...old, basis: basis as CustomFoodBasis }))} /></View></View>
     <Pressable accessibilityRole="button" disabled={busy || !!loggedMeal} accessibilityLabel="Change gram or volume basis" onPress={() => setValues(old => ({ ...old, basis: old.basis === 'per_100ml' ? 'per_100g' : 'per_100ml' }))} style={{ alignSelf: 'flex-end' }}><Text style={[styles.note, { fontSize: 10 }]}>Use {values.basis === 'per_100ml' ? 'grams' : 'millilitres'}</Text></Pressable>
-    <Pressable accessibilityRole="button" disabled={busy || !!loggedMeal} onPress={() => setActive(current => current === 'servingAmount' ? null : 'servingAmount')} style={styles.field}><Text style={styles.fieldLabel}>SERVING</Text><Text style={styles.inputText}>{values.servingAmount ? `1 serving = ${values.servingAmount} ${values.basis === 'per_100ml' ? 'ml' : 'g'}` : 'Set serving size (optional)'}</Text></Pressable>
-    <View style={styles.nutrientGrid}>{fields.map(field => <Pressable key={field.key} accessibilityRole="button" accessibilityLabel={`${field.label}, ${values[field.key] || 'unknown'}`} disabled={busy || !!loggedMeal} onPress={() => setActive(current => current === field.key ? null : field.key)} style={[styles.nutrient, active === field.key && { borderColor: colors.accent }]}>
-      <Text style={styles.fieldLabel}>{field.label.toUpperCase()}</Text><Text style={[styles.nutrientValue, !values[field.key] && styles.unknown]}>{values[field.key] || 'unknown'}{values[field.key] ? <Text style={styles.unit}> {field.unit}</Text> : null}</Text>
+    <Pressable accessibilityRole="button" disabled={busy || !!loggedMeal} onPress={() => setActive(current => current === 'servingAmount' ? null : 'servingAmount')} style={styles.field}><Text style={styles.fieldLabel}>SERVING</Text><Text style={styles.inputText}>{values.servingAmount ? `1 serving = ${formatDraftNumber(values.servingAmount)} ${values.basis === 'per_100ml' ? 'ml' : 'g'}` : 'Set serving size (optional)'}</Text></Pressable>
+    <View style={styles.nutrientGrid}>{fields.map(field => <Pressable key={field.key} accessibilityRole="button" accessibilityLabel={`${field.label}, ${values[field.key] ? formatDraftNumber(values[field.key]) : 'unknown'}`} disabled={busy || !!loggedMeal} onPress={() => setActive(current => current === field.key ? null : field.key)} style={[styles.nutrient, active === field.key && { borderColor: colors.accent }]}>
+      <Text style={styles.fieldLabel}>{field.label.toUpperCase()}</Text><Text style={[styles.nutrientValue, !values[field.key] && styles.unknown]}>{values[field.key] ? formatDraftNumber(values[field.key]) : 'unknown'}{values[field.key] ? <Text style={styles.unit}> {field.unit}</Text> : null}</Text>
     </Pressable>)}</View>
     {active && <View style={{ gap: 4 }}><InlineKeypad bare showReadout={false} allowEmpty value={values[active]} onChange={next => setValues(old => ({ ...old, [active]: next }))} maxDecimals={active === 'kcal' ? 1 : 2} />
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Pressable accessibilityRole="button" onPress={() => { setValues(old => ({ ...old, [active]: '' })); setActive(null); }} style={styles.quiet}><Text style={styles.note}>Clear</Text></Pressable><Pressable accessibilityRole="button" onPress={() => setActive(null)} style={styles.quiet}><Text style={styles.undoText}>Done</Text></Pressable></View></View>}
     <LearnedPortionChips
       portions={[1, 2].map(value => ({
         label: `${value} serving${value === 1 ? '' : 's'}`,
-        energyLabel: values.servingAmount ? `${Number(values.servingAmount) * value} ${values.basis === 'per_100ml' ? 'ml' : 'g'}` : values.basis === 'per_serving' ? `${value} × serving` : `${100 * value} ${values.basis === 'per_100ml' ? 'ml' : 'g'}`,
+        energyLabel: values.servingAmount ? `${number(Number(values.servingAmount) * value, 2)} ${values.basis === 'per_100ml' ? 'ml' : 'g'}` : values.basis === 'per_serving' ? `${value} × serving` : `${100 * value} ${values.basis === 'per_100ml' ? 'ml' : 'g'}`,
         selected: multiplier === value,
       }))}
       disabled={busy || !!loggedMeal}

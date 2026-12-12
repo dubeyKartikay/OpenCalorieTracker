@@ -12,6 +12,8 @@ import {
   type RemotePackCatalog,
   type RemotePackEntry,
 } from '../../../catalog';
+import { includedInAllFoods, packDisplayName, presentCatalog } from '../../../catalog/packPresentation';
+import { deviceCountry, deviceRegion } from '../onboarding/packSuggestions';
 import { hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { ErrorMessage } from '../primitives';
@@ -41,6 +43,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   const [catalogState, setCatalogState] = useState<{ url: string; data: RemotePackCatalog } | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
   const [catalogQuery, setCatalogQuery] = useState('');
@@ -53,6 +56,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   if (activeCatalogUrl !== lastCatalogUrl) {
     setLastCatalogUrl(activeCatalogUrl);
+    setDownloadError(null);
     setCatalogLoading(false);
     setCatalogError(null);
     setCatalogState(prev => (prev && prev.url === activeCatalogUrl ? prev : null));
@@ -60,7 +64,6 @@ export function PacksSection({ preferences }: PacksSectionProps) {
   }
 
   const [downloadProgress, setDownloadProgress] = useState<PackDownloadProgress | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
   const catalogAbortRef = useRef<AbortController | null>(null);
   const catalogFetchIdRef = useRef(0);
@@ -79,9 +82,12 @@ export function PacksSection({ preferences }: PacksSectionProps) {
       runtime.controller.subscribeDataReset(() => {
         downloadAbortRef.current?.abort();
         catalogAbortRef.current?.abort();
+        catalogAbortRef.current = null;
         catalogFetchIdRef.current += 1;
         setCatalogState(null);
+        setCatalogLoading(false);
         setCatalogError(null);
+        setDownloadError(null);
         setSourceDraft(null);
         setSourceMessage(null);
       }),
@@ -93,6 +99,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
     catalogAbortRef.current?.abort();
     catalogAbortRef.current = null;
     catalogFetchIdRef.current += 1;
+    downloadAbortRef.current?.abort();
   }, [activeCatalogUrl]);
 
   const reorder = async (index: number, direction: -1 | 1) => {
@@ -111,19 +118,21 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   const loadCatalog = useCallback(
     async (url = activeCatalogUrl) => {
+      if (downloadAbortRef.current) return;
       catalogAbortRef.current?.abort();
       const abort = new AbortController();
       catalogAbortRef.current = abort;
       const fetchId = ++catalogFetchIdRef.current;
       setCatalogLoading(true);
       setCatalogError(null);
+      setDownloadError(null);
       try {
         const next = await runtime.remotePacks.fetchCatalog(url, abort.signal);
         if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
         setCatalogState({ url, data: next });
-      } catch (err) {
+      } catch {
         if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
-        setCatalogError(err instanceof Error ? err.message : String(err));
+        setCatalogError('Couldn’t load food packs. Check your connection or catalog address and try again.');
       } finally {
         if (catalogFetchIdRef.current === fetchId) {
           setCatalogLoading(false);
@@ -135,11 +144,12 @@ export function PacksSection({ preferences }: PacksSectionProps) {
   );
 
   const startDownload = async (entry: RemotePackEntry) => {
-    if (downloadProgress) return;
-    const downloadSourceUrl =
-      catalogState && catalogState.url === activeCatalogUrl ? catalogState.url : activeCatalogUrl;
+    if (downloadAbortRef.current || catalogAbortRef.current
+      || catalogState?.url !== activeCatalogUrl || entry.schema_version !== 2) return;
+    const downloadSourceUrl = catalogState.url;
     const abort = new AbortController();
     downloadAbortRef.current = abort;
+    setCatalogError(null);
     setDownloadError(null);
     setDownloadProgress({
       packId: entry.pack_id,
@@ -155,9 +165,8 @@ export function PacksSection({ preferences }: PacksSectionProps) {
         onProgress: progress => setDownloadProgress(progress),
       });
       hapticSuccess();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg !== 'Download cancelled') setDownloadError(msg);
+    } catch {
+      if (!abort.signal.aborted) setDownloadError(`Couldn’t install ${entry.name}. Check your connection and available storage, then try again.`);
     } finally {
       if (downloadAbortRef.current === abort) downloadAbortRef.current = null;
       setDownloadProgress(null);
@@ -167,7 +176,13 @@ export function PacksSection({ preferences }: PacksSectionProps) {
   const ladderStats = useMemo(() => computePackLadderStats(packs ?? []), [packs]);
   const catalog = catalogState && catalogState.url === activeCatalogUrl ? catalogState.data : null;
   const visibleRemotePacks = useMemo(
-    () => (catalog ? filterRemotePacks(catalog.packs, { query: catalogQuery, filter: catalogFilter }) : []),
+    () => {
+      if (!catalog) return [];
+      const entries = presentCatalog(catalog, deviceCountry(deviceRegion()));
+      // A search within Recommended must respect the same region as setup.
+      return filterRemotePacks(catalogFilter === 'recommended' ? entries.filter(entry => entry.recommended) : entries,
+        { query: catalogQuery, filter: catalogFilter });
+    },
     [catalog, catalogFilter, catalogQuery],
   );
   const busy = action.busy || !!downloadProgress;
@@ -192,6 +207,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
       <View style={styles.ladderList}>
         {packs?.map((pack, index) => {
+          const name = packDisplayName(pack.meta);
           const rankColor = RANK_COLORS[index % RANK_COLORS.length]!;
           const active = pack.enabled && pack.mounted;
           const barRatio = computePackBarRatio(pack.foodCount, ladderStats.maxFoods);
@@ -213,28 +229,28 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                   <Text style={[styles.rankNum, { color: active ? rankColor : colors.muted }]}>
                     {String(index + 1).padStart(2, '0')}
                   </Text>
-                  <Text numberOfLines={1} style={styles.packName}>
-                    {pack.meta.name}
+                  <Text style={styles.packName}>
+                    {name}
                   </Text>
                 </View>
 
                 <View style={styles.packControls}>
                   <NudgeButton
                     icon="arrowUp"
-                    accessibilityLabel={`Move ${pack.meta.name} higher`}
+                    accessibilityLabel={`Move ${name} higher`}
                     disabled={busy || index === 0 || !pack.mounted || !packs[index - 1]?.mounted}
                     onPress={() => void action.run(() => reorder(index, -1))}
                   />
                   <NudgeButton
                     icon="arrowDown"
-                    accessibilityLabel={`Move ${pack.meta.name} lower`}
+                    accessibilityLabel={`Move ${name} lower`}
                     disabled={busy || index === packs.length - 1 || !pack.mounted || !packs[index + 1]?.mounted}
                     onPress={() => void action.run(() => reorder(index, 1))}
                   />
                   <HardwareSwitch
                     value={active}
                     disabled={busy || !pack.mounted}
-                    accessibilityLabel={`Enable ${pack.meta.name}`}
+                    accessibilityLabel={`Use ${name} in search`}
                     onValueChange={enabled =>
                       void action.run(() => runtime.controller.setPackEnabled(pack.pack_id, enabled))
                     }
@@ -256,7 +272,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                   />
                 </View>
                 <Text style={styles.barMeta}>
-                  {pack.foodCount != null ? pack.foodCount.toLocaleString('en-US') : '—'} · v{pack.meta.version}
+                  {pack.foodCount != null ? pack.foodCount.toLocaleString() : '—'} · v{pack.meta.version}
                 </Text>
               </View>
 
@@ -264,7 +280,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
               <View style={styles.packMetaRow}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${pack.meta.name} license ${pack.meta.license}`}
+                  accessibilityLabel={`Sources and licenses for ${name}`}
                   accessibilityState={{ expanded: licenseOpen }}
                   onPress={() => {
                     hapticSelection();
@@ -273,7 +289,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                   style={({ pressed }) => [styles.licenseTag, pressed && styles.pressed]}
                 >
                   <Text numberOfLines={1} style={styles.licenseText}>
-                    {pack.meta.license}
+                    Sources and licenses
                   </Text>
                 </Pressable>
 
@@ -303,7 +319,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                     <NudgeButton
                       icon="trash"
                       color={colors.muted}
-                      accessibilityLabel={`Remove ${pack.meta.name}`}
+                      accessibilityLabel={`Remove ${name}`}
                       disabled={busy}
                       onPress={() => setConfirmRemoveId(pack.pack_id)}
                     />
@@ -313,6 +329,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
               {licenseOpen ? (
                 <Text selectable style={styles.attribution}>
+                  {pack.meta.license === 'NOASSERTION' ? 'License unavailable' : pack.meta.license}{'\n'}
                   {pack.meta.attribution_text}
                   {pack.meta.attribution_url ? ` · ${pack.meta.attribution_url}` : ''}
                 </Text>
@@ -320,7 +337,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
               {!pack.mounted ? (
                 <Text style={[styles.microText, { color: colors.warning, opacity: 1 }]}>
-                  File unavailable. Re-download from catalog or import again.
+                  File unavailable. Download or import this pack again.
                 </Text>
               ) : null}
             </View>
@@ -367,7 +384,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
       {sourceOpen ? (
         <View style={styles.sourceDrawer}>
           <TextInput
-            accessibilityLabel="Catalog manifest URL"
+            accessibilityLabel="Custom catalog address"
             value={sourceDraft ?? activeCatalogUrl}
             onChangeText={value => {
               setSourceDraft(value);
@@ -392,6 +409,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                     packCatalogUrl: normalized === runtime.remotePacks.defaultCatalogUrl ? null : normalized,
                   });
                   catalogAbortRef.current?.abort();
+                  catalogAbortRef.current = null;
                   catalogFetchIdRef.current += 1;
                   setCatalogLoading(false);
                   setSourceDraft(null);
@@ -408,6 +426,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                 void action.run(async () => {
                   await runtime.controller.updatePreferences({ packCatalogUrl: null });
                   catalogAbortRef.current?.abort();
+                  catalogAbortRef.current = null;
                   catalogFetchIdRef.current += 1;
                   setCatalogLoading(false);
                   setSourceDraft(null);
@@ -440,6 +459,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                 label={label}
                 compact
                 selected={catalogFilter === key}
+                disabled={!!downloadProgress}
                 onPress={() => setCatalogFilter(key)}
               />
             ))}
@@ -447,9 +467,10 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
           <TextInput
             accessibilityLabel="Filter downloadable packs"
-            placeholder="Filter packs (Indian, Italian, restaurants…)"
+            placeholder="Search by country or cuisine"
             placeholderTextColor={colors.muted}
             value={catalogQuery}
+            editable={!downloadProgress}
             onChangeText={setCatalogQuery}
             autoCapitalize="none"
             autoCorrect={false}
@@ -463,6 +484,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
           {visibleRemotePacks.map((entry, idx) => {
             const status = classifyRemotePackStatus(entry, packs ?? []);
             const activeDl = downloadProgress?.packId === entry.pack_id ? downloadProgress : null;
+            const included = status !== 'installed' && includedInAllFoods(catalog, entry, packs ?? []);
             const pct =
               activeDl && activeDl.totalBytes > 0
                 ? Math.min(100, Math.round((activeDl.bytesWritten / activeDl.totalBytes) * 100))
@@ -471,8 +493,8 @@ export function PacksSection({ preferences }: PacksSectionProps) {
               status === 'update_available'
                 ? 'Update'
                 : status === 'missing_file'
-                  ? 'Re-get'
-                  : 'Get';
+                  ? 'Download again'
+                  : 'Download';
 
             return (
               <FlatRow
@@ -482,12 +504,11 @@ export function PacksSection({ preferences }: PacksSectionProps) {
               >
                 <View style={styles.catalogRowTop}>
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text numberOfLines={1} style={styles.catalogName}>
+                    <Text style={styles.catalogName}>
                       {entry.name}
                     </Text>
                     <Text style={styles.microTabular}>
-                      {entry.food_count.toLocaleString('en-US')} foods · {formatByteSize(entry.size_bytes)} · v{entry.version}
-                      {entry.region ? ` · ${entry.region}` : ''}
+                      {entry.food_count.toLocaleString()} foods · {formatByteSize(entry.size_bytes)}
                     </Text>
                   </View>
 
@@ -498,24 +519,30 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                           ? `${pct}%`
                           : '…'
                         : activeDl.phase === 'verifying'
-                          ? 'SHA'
-                          : 'OK'}
+                          ? 'Checking…'
+                          : 'Installing…'}
                     </Text>
+                  ) : entry.schema_version !== 2 ? (
+                    <Text style={styles.microText}>Incompatible pack</Text>
                   ) : status === 'installed' ? (
                     <Text style={styles.installedTag}>Installed</Text>
                   ) : (
                     <BarePill
                       label={dlLabel}
+                      accessibilityLabel={`${dlLabel} ${entry.name}`}
                       icon="download"
                       compact
-                      disabled={busy}
+                      disabled={busy || catalogLoading}
                       onPress={() => void startDownload(entry)}
                     />
                   )}
                 </View>
 
+                {included && (
+                  <Text style={styles.installedTag}>Included in All foods. Download separately to use this pack on its own.</Text>
+                )}
                 {entry.description ? (
-                  <Text numberOfLines={2} style={styles.microText}>
+                  <Text style={styles.microText}>
                     {entry.description}
                   </Text>
                 ) : null}
@@ -538,14 +565,17 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                         {activeDl.phase === 'downloading'
                           ? `${formatByteSize(activeDl.bytesWritten)} / ${formatByteSize(activeDl.totalBytes)}`
                           : activeDl.phase === 'verifying'
-                            ? 'Verifying SHA-256 checksum…'
-                            : 'Validating & installing…'}
+                            ? 'Checking download…'
+                            : 'Installing…'}
                       </Text>
-                      <BarePill
-                        label="Cancel"
-                        compact
-                        onPress={() => downloadAbortRef.current?.abort()}
-                      />
+                      {activeDl.phase === 'downloading' && (
+                        <BarePill
+                          label="Cancel"
+                          accessibilityLabel={`Cancel download of ${entry.name}`}
+                          compact
+                          onPress={() => downloadAbortRef.current?.abort()}
+                        />
+                      )}
                     </View>
                   </View>
                 ) : null}
