@@ -23,14 +23,16 @@ export function advanceLaunchFrame(frame: LaunchFrame, event: LaunchEvent): Laun
 export function getLaunchFrame(mode: LaunchMode, frame: LaunchFrame, reducedMotion: boolean): LaunchFrame {
   if (frame !== 'poster' && frame !== 'animation') return frame;
   if (reducedMotion || mode === 'error' || mode === 'retry') return 'mark';
-  if (mode === 'onboarding' && frame === 'poster') return 'mark';
   return frame;
 }
 
-export function getLaunchPlacement(mode: LaunchMode, reducedMotion: boolean, elapsed: number) {
-  'worklet';
+export function isLaunchSettled(frame: LaunchFrame) {
+  return frame !== 'poster' && frame !== 'animation';
+}
+
+export function getLaunchPlacement(mode: LaunchMode, reducedMotion: boolean) {
   if (mode === 'launch' || mode === 'retry') return 'center';
-  if (mode === 'onboarding' && !reducedMotion && elapsed > 0) return 'glide';
+  if (mode === 'onboarding' && !reducedMotion) return 'glide';
   return 'header';
 }
 
@@ -54,6 +56,12 @@ const emblem = {
 export function getLaunchBrandHeight(windowHeight: number): number {
   if (!Number.isFinite(windowHeight) || windowHeight <= 0) return 0;
   return Math.min(windowHeight * 0.26, 164);
+}
+
+/** Reserve room for the wordmark and controls below the logo on short screens. */
+export function getLaunchBrandSpace(windowHeight: number): number {
+  if (!Number.isFinite(windowHeight)) return 0;
+  return getLaunchBrandHeight(windowHeight) + Math.max(0, (windowHeight - 390) * 0.4);
 }
 
 export function getLaunchLayout(width: number, height: number) {

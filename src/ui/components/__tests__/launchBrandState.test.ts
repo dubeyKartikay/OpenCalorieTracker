@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   advanceLaunchFrame,
   getLaunchBrandHeight,
+  getLaunchBrandSpace,
   getLaunchFrame,
   getLaunchLayout,
   getLaunchPlacement,
+  isLaunchSettled,
   LAUNCH_BRAND_LOCK_MS,
   LAUNCH_BRAND_MORPH_DURATION_MS,
   phase,
@@ -21,23 +23,34 @@ describe('launch playback', () => {
     expect(advanceLaunchFrame(finished, 'loaded')).toBe('mark');
   });
 
-  it('skips a late poster or pending intro when onboarding is ready', () => {
-    expect(getLaunchFrame('onboarding', 'poster', false)).toBe('mark');
-    expect(getLaunchPlacement('onboarding', false, 0)).toBe('header');
-    expect(getLaunchPlacement('onboarding', false, 1)).toBe('glide');
+  it('keeps first launch gated when storage is ready before the artwork or during the reading hold', () => {
+    const poster = getLaunchFrame('onboarding', 'poster', false);
+    expect(isLaunchSettled(poster)).toBe(false);
+    const playing = getLaunchFrame('onboarding', advanceLaunchFrame(poster, 'loaded'), false);
+    expect(playing).toBe('animation');
+    expect(isLaunchSettled(playing)).toBe(false);
+    expect(getLaunchPlacement('onboarding', false)).toBe('glide');
+    expect(isLaunchSettled(advanceLaunchFrame(playing, 'finished'))).toBe(true);
+  });
+
+  it('does not replay a settled intro or block on artwork failures', () => {
+    for (const frame of ['mark', 'icon', 'text'] as const) {
+      expect(isLaunchSettled(getLaunchFrame('onboarding', frame, false))).toBe(true);
+    }
+    expect(isLaunchSettled(getLaunchFrame('onboarding', 'animation', true))).toBe(true);
   });
 
   it('stops motion on errors and keeps the logo still on retry', () => {
     expect(getLaunchFrame('error', 'animation', false)).toBe('mark');
-    expect(getLaunchPlacement('error', false, 500)).toBe('header');
+    expect(getLaunchPlacement('error', false)).toBe('header');
     expect(getLaunchFrame('retry', 'animation', false)).toBe('mark');
-    expect(getLaunchPlacement('retry', false, 500)).toBe('center');
+    expect(getLaunchPlacement('retry', false)).toBe('center');
   });
 
   it('respects reduced motion during launch and handoff', () => {
     expect(getLaunchFrame('launch', 'poster', true)).toBe('mark');
     expect(getLaunchFrame('launch', 'animation', true)).toBe('mark');
-    expect(getLaunchPlacement('onboarding', true, 500)).toBe('header');
+    expect(getLaunchPlacement('onboarding', true)).toBe('header');
   });
 
   it('falls back on stalled or broken artwork without letting stale callbacks undo recovery', () => {
@@ -54,6 +67,12 @@ describe('launch playback', () => {
 });
 
 describe('getLaunchBrandHeight', () => {
+  it('keeps the welcome controls clear of the logo on short and tall screens', () => {
+    for (const height of [320, 390, 568, 844, 1200]) {
+      expect(getLaunchBrandSpace(height)).toBeGreaterThanOrEqual(getLaunchBrandHeight(height));
+      expect(height - getLaunchBrandSpace(height)).toBeGreaterThan(220);
+    }
+  });
   it('scales proportionally on shorter viewports and caps at 164pt on tall viewports', () => {
     expect(getLaunchBrandHeight(400)).toBeCloseTo(104);
     expect(getLaunchBrandHeight(844)).toBe(164);

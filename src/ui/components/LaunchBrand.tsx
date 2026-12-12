@@ -4,12 +4,12 @@ import Animated, {
   cancelAnimation, Easing, interpolate, useAnimatedStyle, useReducedMotion,
   useSharedValue, withDelay, withTiming, type SharedValue,
 } from 'react-native-reanimated';
-import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
+import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
 import { colors, fontFace, SCREEN_GUTTER } from '../tokens';
 import {
-  advanceLaunchFrame, getLaunchBrandHeight, getLaunchFrame, getLaunchLayout, getLaunchPlacement,
+  advanceLaunchFrame, getLaunchBrandHeight, getLaunchBrandSpace, getLaunchFrame, getLaunchLayout, getLaunchPlacement, isLaunchSettled,
   LAUNCH_BRAND_LOCK_MS, LAUNCH_BRAND_MAX_WIDTH, LAUNCH_BRAND_MORPH_DURATION_MS,
   LAUNCH_BRAND_START_DELAY_MS, LAUNCH_BRAND_SWAP_MS, phase, sampleGlyph, WORDMARK_WIDTH,
   type GlyphLayout, type LaunchLayout, type LaunchMode,
@@ -191,8 +191,7 @@ function useLaunchPlayback(mode: LaunchMode) {
   const placement = useSharedValue(loading ? 1 : 0);
   const finish = useCallback(() => dispatch('finished'), []);
 
-  // A missing image callback must not leave an empty splash. This timer
-  // affects artwork only and is discarded as soon as startup hands off.
+  // Keep the fallback armed across fast startup-to-onboarding handoffs.
   useEffect(() => {
     if (frame !== 'poster') return;
     const timeout = setTimeout(() => dispatch('timeout'), POSTER_TIMEOUT_MS);
@@ -208,45 +207,44 @@ function useLaunchPlayback(mode: LaunchMode) {
       { duration: LAUNCH_BRAND_MORPH_DURATION_MS, easing: Easing.linear },
       completed => { if (completed) scheduleOnRN(finish); },
     )));
-    return () => cancelAnimation(clock);
+    // Recover if a suspended UI thread loses the completion callback.
+    const timeout = setTimeout(finish, 8000);
+    return () => {
+      clearTimeout(timeout);
+      cancelAnimation(clock);
+    };
   }, [clock, finish, frame]);
 
   useEffect(() => {
-    // Read the clock on the UI thread so a handoff during the reading
-    // hold cancels playback before the first animated frame.
-    scheduleOnUI(() => {
-      'worklet';
-      const target = getLaunchPlacement(mode, skip, clock.get());
-      if (target === 'glide') {
-        if (placement.get() === 1) {
-          placement.set(withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) }));
-        }
-        return;
-      }
-      placement.set(target === 'center' ? 1 : 0);
-      if (target === 'header' && frame === 'animation') {
-        clock.set(LAUNCH_BRAND_MORPH_DURATION_MS);
-        scheduleOnRN(finish);
-      }
-    });
-  }, [clock, finish, frame, mode, placement, skip]);
+    // Moving the stage must never fast-forward the reading hold or the morph.
+    const target = getLaunchPlacement(mode, skip);
+    placement.set(target === 'glide'
+      ? withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) })
+      : target === 'center' ? 1 : 0);
+  }, [mode, placement, skip]);
 
   return { clock, placement, loading, frame, dispatch };
 }
 
-export function LaunchBrand({ mode }: { mode: LaunchMode }) {
+export function LaunchBrand({ mode, onSettled }: { mode: LaunchMode; onSettled: () => void }) {
   const { top, bottom } = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const { clock, placement, loading, frame, dispatch } = useLaunchPlayback(mode);
   const onArtError = useCallback(() => dispatch('artFailed'), [dispatch]);
   const animating = frame === 'animation';
-  const still = !animating && frame !== 'poster';
+  const still = isLaunchSettled(frame);
+  useEffect(() => {
+    if (mode === 'onboarding' && still) onSettled();
+  }, [mode, onSettled, still]);
   const stageHeight = getLaunchBrandHeight(height);
   const stageWidth = Math.min(LAUNCH_BRAND_MAX_WIDTH, Math.max(0, width - 2 * SCREEN_GUTTER));
   const layout = useMemo(() => getLaunchLayout(stageWidth, stageHeight), [stageWidth, stageHeight]);
 
   const travel = Math.max(0, (height - top - bottom) * 0.47 - stageHeight / 2);
-  const position = useAnimatedStyle(() => ({ transform: [{ translateY: placement.value * travel }] }));
+  const offset = mode === 'error' ? 0 : getLaunchBrandSpace(height) - stageHeight;
+  const position = useAnimatedStyle(() => ({
+    transform: [{ translateY: offset + placement.value * (travel - offset) }],
+  }));
   const lock = useAnimatedStyle(() => ({
     opacity: still ? 1 : phase(clock.value, LAUNCH_BRAND_LOCK_MS, LAUNCH_BRAND_SWAP_MS),
   }));

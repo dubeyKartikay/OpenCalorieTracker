@@ -17,6 +17,7 @@ const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' || Platform.OS !== 'web' ? useLayoutEffect : useEffect;
 
 interface LaunchBrandContextValue {
+  settled: boolean;
   acquire: () => () => void;
   releaseStartupHandoff: () => void;
 }
@@ -37,6 +38,8 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [brandHolders, setBrandHolders] = useState(0);
+  const [brandSettled, setBrandSettled] = useState(false);
+  const settleBrand = useCallback(() => setBrandSettled(true), []);
   const [pendingOnboardingHandoff, setPendingOnboardingHandoff] = useState(false);
 
   const acquireLaunchBrand = useCallback(() => {
@@ -49,8 +52,8 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
   }, []);
 
   const launchBrandContextValue = useMemo<LaunchBrandContextValue>(
-    () => ({ acquire: acquireLaunchBrand, releaseStartupHandoff }),
-    [acquireLaunchBrand, releaseStartupHandoff],
+    () => ({ acquire: acquireLaunchBrand, releaseStartupHandoff, settled: brandSettled }),
+    [acquireLaunchBrand, releaseStartupHandoff, brandSettled],
   );
 
   useEffect(() => {
@@ -133,7 +136,7 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
           </ScrollView>
         </SafeAreaView>
       ) : null}
-      {brandVisible && <LaunchBrand key={attempt} mode={brandMode} />}
+      {brandVisible && <LaunchBrand key={attempt} mode={brandMode} onSettled={settleBrand} />}
     </View>
   );
 }
@@ -141,10 +144,11 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
 /** Keeps the shared launch brand overlay visible while `active` is true, without resizing screens. */
 export function useLaunchBrand(active: boolean) {
   const brand = useContext(LaunchBrandContext);
+  const acquire = brand?.acquire;
   useIsomorphicLayoutEffect(() => {
-    if (!active || !brand) return;
-    return brand.acquire();
-  }, [active, brand]);
+    if (active) return acquire?.();
+  }, [active, acquire]);
+  return brand?.settled ?? true;
 }
 
 /** Releases the startup-to-onboarding brand hold once the active route has mounted and taken ownership. */
