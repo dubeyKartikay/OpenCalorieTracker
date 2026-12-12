@@ -205,34 +205,36 @@ export function classifyRemotePackStatus(
   return match.meta.version === entry.version ? 'installed' : 'update_available';
 }
 
+function catalogSearchText(value: string) {
+  return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l').replace(/['’]/g, '');
+}
+
 export function filterRemotePacks(
   packs: readonly RemotePackEntry[],
   options: { query?: string; filter?: 'recommended' | 'all' | 'regional' | 'restaurants' } = {},
 ): RemotePackEntry[] {
   const filter = options.filter ?? 'recommended';
-  const tokens = (options.query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return packs.filter(pack => {
-    if (tokens.length === 0) {
-      if (filter === 'recommended' && !pack.recommended) return false;
-      if (filter === 'regional' && pack.kind !== 'regional') return false;
-      if (filter === 'restaurants' && pack.kind !== 'branded' && !pack.tags.some(t => t.toLowerCase().includes('restaurant'))) return false;
-    } else {
-      if (filter === 'regional' && pack.kind !== 'regional') return false;
-      if (filter === 'restaurants' && pack.kind !== 'branded' && !pack.tags.some(t => t.toLowerCase().includes('restaurant'))) return false;
-      const haystack = [pack.name, pack.pack_id, pack.description ?? '', pack.region ?? '', pack.kind, ...pack.tags]
-        .join(' ')
-        .toLowerCase();
-      if (!tokens.every(token => haystack.includes(token))) return false;
-    }
-    return true;
+  const tokens = catalogSearchText(options.query ?? '').trim().split(/\s+/).filter(Boolean);
+  // A country code such as IN or US also occurs inside many unrelated words.
+  const code = tokens.length === 1 && /^[a-z]{2}$/.test(tokens[0]!) ? tokens[0] : undefined;
+  const exact = code ? packs.filter(pack =>
+    pack.region?.toLowerCase() === code || pack.tags.some(tag => tag.toLowerCase() === code)) : [];
+  return (exact.length ? exact : packs).filter(pack => {
+    if (!tokens.length && filter === 'recommended' && !pack.recommended) return false;
+    if (filter === 'regional' && pack.kind !== 'regional') return false;
+    if (filter === 'restaurants' && pack.kind !== 'branded' && !pack.tags.some(t => t.toLowerCase().includes('restaurant'))) return false;
+    if (!tokens.length || exact.length) return true;
+    const haystack = catalogSearchText([pack.name, pack.pack_id, pack.description ?? '', pack.region ?? '', pack.kind, ...pack.tags].join(' '));
+    return tokens.every(token => haystack.includes(token));
   });
 }
 
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const kb = bytes < 1024 * 1024;
+  const size = bytes / (kb ? 1024 : 1024 * 1024);
+  return `${size.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${kb ? 'KB' : 'MB'}`;
 }
 
 /**

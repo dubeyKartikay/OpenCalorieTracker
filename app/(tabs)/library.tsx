@@ -11,6 +11,7 @@ import { foodKey } from '../../src/storage';
 import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
 import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext, usePaginatedFoodSearch } from '../../src/ui/components/FoodSearch';
+import { packPrompt } from '../../src/ui/foodLabels';
 import { isCalorieSearchQuery, isStaleQueryResults, parsePinIdList, reconcileExpandedFoodKey } from '../../src/ui/components/foodSearchState';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
@@ -88,7 +89,7 @@ export default function Library() {
     Keyboard.dismiss();
   });
   const { isExpanded } = useLayoutClass();
-  const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
+  const prompt = packPrompt(controller.deps.catalog.listMountedPacks());
   const searchKind = filter === 'Meals' ? 'meal' : filter === 'Foods' ? 'food' : 'all';
   const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === query.trim();
   const search = usePaginatedFoodSearch(query, { kind: searchKind, disableTypoCorrection });
@@ -314,16 +315,16 @@ export default function Library() {
         {initialSearchLoading && <Muted>Searching local foods…</Muted>}
         {!initialSearchLoading && !yours.length && !database.length && <View style={{ gap: 8 }}>
           <Muted>{filter === 'Meals' ? 'No matching meals.' : 'No matching foods.'}</Muted>
-          {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
-            <Text style={styles.linkText}>Download food packs →</Text>
+          {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
+            <Text style={styles.linkText}>{prompt.action} →</Text>
           </Pressable>}
         </View>}
       </> : <>
         {!!pinnedItems.length && <><FoodSectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />{pinnedItems.map(renderRow)}</>}
-        {!!likelyItems.length && <><FoodSectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Likely now'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
-        {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : hasEnabledPacks ? 'Your saved foods and meals will appear here. Search to find food.' : 'No food databases installed yet. Download only the packs you need in Settings.'}</Muted>}
-        {!hasEnabledPacks && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
-          <Text style={styles.linkText}>Download food packs →</Text>
+        {!!likelyItems.length && <><FoodSectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Suggested for you'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
+        {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : prompt?.message ?? 'Search for a food or add your own.'}</Muted>}
+        {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
+          <Text style={styles.linkText}>{prompt.action} →</Text>
         </Pressable>}
         {filter !== 'Meals' && <View style={styles.create}><NewCustomFood key={energyUnit} open={customFoodOpen} onOpenChange={open => { if (open) setExpanded(null); setCustomFoodOpen(open); }} onEnsureVisible={ensureVisible} /></View>}
       </>}

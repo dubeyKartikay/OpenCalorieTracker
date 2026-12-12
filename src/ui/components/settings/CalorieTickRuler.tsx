@@ -283,7 +283,7 @@ export function CalorieTickRuler({
       ? `${(Math.round((energyValue(RULER_FLOOR_KCAL, 'kJ') ?? 6276) / 100) / 10).toFixed(1)}k floor`
       : '1.5k floor';
   const tdeeDisplay =
-    tdeeKcal != null ? Math.round(energyValue(tdeeKcal, energyUnit) ?? tdeeKcal).toLocaleString('en-US') : '';
+    tdeeKcal != null ? Math.round(energyValue(tdeeKcal, energyUnit) ?? tdeeKcal).toLocaleString() : '';
   const tdeeLabel = tdeeKcal != null ? `Maint ${tdeeDisplay}` : '';
 
   const effectiveWidth = width || 320;
@@ -315,14 +315,14 @@ export function CalorieTickRuler({
   const manualBelowGuided = !isUnset && guidedBounds != null && valueKcal < guidedBounds.minKcal;
   const manualAboveGuided = !isUnset && guidedBounds != null && valueKcal > guidedBounds.maxKcal;
   const valueText = isUnset
-    ? `Unset, tap to set ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}`
+    ? `Unset, tap to set ${actualDisplayNow.toLocaleString()} ${energyUnit}`
     : manualBelowGuided
-      ? `Manual override ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit} (below ${displayMin.toLocaleString('en-US')} ${energyUnit} guided minimum)`
+      ? `Manual override ${actualDisplayNow.toLocaleString()} ${energyUnit} (below ${displayMin.toLocaleString()} ${energyUnit} guided minimum)`
       : manualAboveGuided
-        ? `Manual override ${actualDisplayNow.toLocaleString('en-US')} ${energyUnit} (above ${displayMax.toLocaleString('en-US')} ${energyUnit} guided maximum)`
+        ? `Manual override ${actualDisplayNow.toLocaleString()} ${energyUnit} (above ${displayMax.toLocaleString()} ${energyUnit} guided maximum)`
         : thumbPace
-          ? `${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}, ${thumbPace.text}`
-          : `${actualDisplayNow.toLocaleString('en-US')} ${energyUnit}`;
+          ? `${actualDisplayNow.toLocaleString()} ${energyUnit}, ${thumbPace.text}`
+          : `${actualDisplayNow.toLocaleString()} ${energyUnit}`;
 
   const webSliderProps =
     Platform.OS === 'web'

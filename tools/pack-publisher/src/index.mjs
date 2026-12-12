@@ -1,3 +1,4 @@
+import officialPacks from '../../../src/catalog/officialPacks.json' with { type: 'json' };
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -72,11 +73,14 @@ export async function resolvePackSpecsFromConfig(config, baseDir) {
     }
     if (seenSources.has(sourcePath)) continue;
     seenSources.add(sourcePath);
+    const copy = Object.hasOwn(officialPacks, item.official_pack) ? officialPacks[item.official_pack] : undefined;
+    if (item.official_pack && !copy) throw new Error(`Unknown official pack: ${item.official_pack}`);
     specs.push({
+      officialId: item.official_pack,
       sourcePath,
       assetName: item.asset_name ?? null,
-      description: item.description ?? null,
-      tags: Array.isArray(item.tags) ? item.tags : [],
+      description: copy?.description ?? item.description ?? null,
+      tags: copy ? [...copy.tags, ...copy.countries, ...Object.values(copy.examples ?? {})] : (Array.isArray(item.tags) ? item.tags : []),
       recommended: Boolean(item.recommended),
       defaultPriority: Number.isFinite(item.default_priority) ? item.default_priority : 200,
     });
@@ -150,6 +154,7 @@ export async function buildReleaseBundle(options) {
       throw new Error(`Refusing to publish invalid pack ${resolvedSource}: ${report.errors.join('; ')}`);
     }
     const meta = readPackMeta(resolvedSource);
+    if (spec.officialId && spec.officialId !== meta.pack_id) throw new Error(`Expected ${spec.officialId}, found ${meta.pack_id}`);
     if (seenPackIds.has(meta.pack_id)) {
       throw new Error(`Duplicate pack_id in release bundle: ${meta.pack_id} (${resolvedSource})`);
     }
@@ -198,7 +203,7 @@ export async function buildReleaseBundle(options) {
       : null;
     catalogPacks.push({
       pack_id: meta.pack_id,
-      name: meta.name,
+      name: spec.officialId ? officialPacks[spec.officialId].name : meta.name,
       description,
       version: meta.version,
       kind: meta.kind,

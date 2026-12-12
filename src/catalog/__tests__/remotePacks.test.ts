@@ -162,7 +162,7 @@ describe('remote food pack pipeline', () => {
     expect(filterRemotePacks(entries, { filter: 'recommended' }).map(p => p.pack_id)).toEqual(['india-curated', 'indian-restaurants']);
     expect(filterRemotePacks(entries, { filter: 'restaurants' }).map(p => p.pack_id)).toEqual(['indian-restaurants']);
     expect(filterRemotePacks(entries, { filter: 'recommended', query: 'italian' }).map(p => p.pack_id)).toEqual(['world-italian']);
-    expect(formatByteSize(1_855_488)).toBe('1.8 MB');
+    expect(formatByteSize(1_855_488)).toBe(`${(1.8).toLocaleString()} MB`);
   });
 
   it('falls back across mirrors, rejects SHA-256 corruption, and cleans up temp files', async () => {

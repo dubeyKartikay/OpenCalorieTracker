@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { packPrompt } from '../../foodLabels';
 import { useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
 import { defaultQuantity } from '../../../app/controller';
 import { scaleNutrients, type NutrientAggregate, type RecipeIngredient } from '../../../domain';
@@ -206,7 +207,7 @@ function IngredientSearch({
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const liveQuery = query.trim();
-  const hasEnabledPacks = controller.deps.catalog.listMountedPacks().some(pack => pack.enabled);
+  const prompt = packPrompt(controller.deps.catalog.listMountedPacks());
   const search = useCatalogSearch(liveQuery);
   const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
   const candidates = liveQuery && search.value ? [...search.value.yours, ...search.value.database] : [];
@@ -266,14 +267,14 @@ function IngredientSearch({
         error={search.error}
         energyUnit={energyUnit}
         disabled={disabled}
-        emptyMessage={hasEnabledPacks ? 'No matches' : 'No food databases installed yet.'}
-        emptyAction={!hasEnabledPacks ? (
+        emptyMessage={prompt?.message ?? 'No matches'}
+        emptyAction={prompt ? (
           <Pressable
             accessibilityRole="link"
             onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })}
             style={{ paddingVertical: 6 }}
           >
-            <Text style={{ ...fontFace('semibold'), color: colors.accent, fontSize: 13 }}>Download food packs →</Text>
+            <Text style={{ ...fontFace('semibold'), color: colors.accent, fontSize: 13 }}>{prompt.action} →</Text>
           </Pressable>
         ) : undefined}
         trailingIcon="plus"

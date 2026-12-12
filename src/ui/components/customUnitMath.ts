@@ -6,6 +6,7 @@ import {
   type FoodUnit,
   type Quantity,
 } from '../../domain';
+import { parseDecimalInput } from '../format';
 
 export const CUSTOM_BASE_UNITS = ['g', 'oz', 'ml', 'l', 'serving'] as const;
 export type CustomBaseUnit = (typeof CUSTOM_BASE_UNITS)[number];
@@ -114,10 +115,10 @@ export function buildCustomFoodUnit(
 ): BuiltCustomUnit {
   const label = labelInput.trim();
   if (!label) {
-    throw new Error('Enter a unit name such as bowl or katori.');
+    throw new Error('Enter a unit name such as bowl or scoop.');
   }
   if (RESERVED_UNIT_NAMES.has(label.toLowerCase())) {
-    throw new Error('Choose a unit name such as bowl, katori, or scoop.');
+    throw new Error('That unit is already in use. Try a name like bowl or scoop.');
   }
   if (!Number.isFinite(amountInput) || amountInput <= 0) {
     throw new Error('Enter a positive amount.');
@@ -144,7 +145,7 @@ export function previewCustomUnitKcal(
 ): number | null {
   const trimmedAmount = amountText.trim();
   if (!trimmedAmount) return null;
-  const amount = Number(trimmedAmount);
+  const amount = parseDecimalInput(trimmedAmount);
   if (!Number.isFinite(amount) || amount <= 0) return null;
   try {
     return buildCustomFoodUnit(food, labelInput.trim() || 'unit', amount, baseUnit).previewKcal;

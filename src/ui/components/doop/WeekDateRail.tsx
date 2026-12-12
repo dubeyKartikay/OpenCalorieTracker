@@ -9,7 +9,8 @@ import { energy, formatShortDate } from '../primitives';
 import { CompletenessMark } from './CompletenessMark';
 import type { CompletenessStatus } from './CompletenessMark';
 
-const INITIALS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const INITIALS = Array.from({ length: 7 }, (_, index) =>
+  new Date(2024, 0, 1 + index).toLocaleDateString(undefined, { weekday: 'narrow' }));
 const dateObject = (date: string) => new Date(`${date}T12:00:00`);
 const isoDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export const shortRailDate = formatShortDate;
@@ -24,7 +25,7 @@ export function railRangeLabel(start: string, end: string): string {
   const a = dateObject(start);
   const b = dateObject(end);
   return a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear()
-    ? `${a.getDate()}–${b.getDate()} ${b.toLocaleDateString('en-GB', { month: 'short' })}`
+    ? `${a.getDate()}–${b.getDate()} ${b.toLocaleDateString(undefined, { month: 'short' })}`
     : `${shortRailDate(start)} – ${shortRailDate(end)}`;
 }
 
@@ -44,7 +45,7 @@ export interface RailTrendDayCellProps {
 }
 
 export function RailTrendDayCell({ day, selected, onPress, disabled, energyUnit = 'kcal' }: RailTrendDayCellProps) {
-  const label = dateObject(day.date).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  const label = dateObject(day.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   return <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${day.completeness === 'none' ? 'nothing logged' : 'logged'}, ${energy(day.kcal, energyUnit)}`}
     accessibilityState={{ selected, disabled: !!disabled }} disabled={disabled} onPress={() => { hapticSelection(); onPress(); }}
     style={({ pressed }) => [styles.cell, selected && styles.cellSelected, pressed && styles.pressed]}>
@@ -139,7 +140,7 @@ export function RailMonthSheet({ selectedDate, maxDate, days = [], loadMonth, on
     d.setDate(d.getDate() - 6);
     return isoDate(d);
   })();
-  const selectedDayLabel = dateObject(selectedDate).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  const selectedDayLabel = dateObject(selectedDate).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   const selectedWeekRange = railRangeLabel(selectedWeekStart, selectedWeekEnd);
 
   const step = (amount: number) => {
@@ -150,7 +151,7 @@ export function RailMonthSheet({ selectedDate, maxDate, days = [], loadMonth, on
 
   return <View style={styles.calendar}>
     <View style={styles.head}>
-      <Text style={styles.monthTitle}>{first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</Text>
+      <Text style={styles.monthTitle}>{first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Previous month" onPress={() => step(-1)} style={styles.nav}><DoopIcon name="chevronLeft" size={18} color={colors.muted} /></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Next month" disabled={month >= maxDate.slice(0, 7)} accessibilityState={{ disabled: month >= maxDate.slice(0, 7) }} onPress={() => step(1)} style={[styles.nav, month >= maxDate.slice(0, 7) && { opacity: 0.34 }]}><DoopIcon name="chevronRight" size={18} color={colors.muted} /></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Close calendar" onPress={onClose} style={styles.nav}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>

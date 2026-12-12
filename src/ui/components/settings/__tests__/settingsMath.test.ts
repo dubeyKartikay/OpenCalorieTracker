@@ -345,10 +345,10 @@ describe('pack ladder helpers', () => {
 
   it('formats compact counts and URL hosts safely', () => {
     expect(formatCompactCount(0)).toBe('0');
-    expect(formatCompactCount(840)).toBe('840');
-    expect(formatCompactCount(48240)).toBe('48.2k');
-    expect(formatCompactCount(12000)).toBe('12k');
-    expect(formatCompactCount(145000)).toBe('145k');
+    expect(formatCompactCount(840)).toBe((840).toLocaleString());
+    expect(formatCompactCount(48240)).toBe(`${(48.2).toLocaleString()}k`);
+    expect(formatCompactCount(12000)).toBe(`${(12).toLocaleString()}k`);
+    expect(formatCompactCount(145000)).toBe(`${(145).toLocaleString()}k`);
 
     expect(hostLabel('https://cdn.example.com/packs/manifest.json')).toBe('cdn.example.com');
     expect(hostLabel('not-a-url')).toBe('not-a-url');

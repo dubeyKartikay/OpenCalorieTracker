@@ -36,8 +36,8 @@ These are the highest-value sources: structured, full-menu, and usually refreshe
 
 | Brand | Segment | Grade | Basis | Published fields | Source |
 |---|---|---|---|---|---|
-| McDonald's India (CPRL — West & South) | Burgers, QSR | A | serve | Energy, protein, fat, sat fat, trans fat, carbs, sugars, sodium, allergens | [Nutrition page](https://mcdindia.com/nutritional-information/) · [CPRL PDF](https://mcdindia.com/wp-content/uploads/2022/07/product-nutritional-information_cprl_complete-menu.pdf) |
-| McDonald's India (HRPL — North & East) | Burgers, QSR | A | serve | Same as above, separate menu and booklet | [Nutrition page](https://mcdindia.com/nutritional-information/) · [2025/26 PDF](https://mcdindia.com/wp-content/uploads/2025/12/product-nutritional-information-bookletpdf.pdf) |
+| McDonald's India (2022 guide, stored as CPRL) | Burgers, QSR | A | serve | Energy, protein, fat, sat fat, trans fat, carbs, sugars, sodium, allergens | [Nutrition page](https://mcdindia.com/nutritional-information/) · [CPRL PDF](https://mcdindia.com/wp-content/uploads/2022/07/product-nutritional-information_cprl_complete-menu.pdf) |
+| McDonald's India (2025 guide, stored as HRPL) | Burgers, QSR | A | serve | Same as above, separate menu and booklet | [Nutrition page](https://mcdindia.com/nutritional-information/) · [2025/26 PDF](https://mcdindia.com/wp-content/uploads/2025/12/product-nutritional-information-bookletpdf.pdf) |
 | KFC India | Fried chicken, QSR | A | serve | Portion weight, servings, energy, carbs, protein, fat, trans fat, MUFA, PUFA, sat fat, sugar, sodium, allergens, MSG/caffeine flags | [Nutrition booklet V6, Mar 2026](https://about.kfc.co.in/assets/files/nutrition-booklet.pdf) · [Menu with kcal](https://online.kfc.co.in/menu) |
 | Burger King India | Burgers, QSR | A | serve | Energy, carbs, protein, fat, sat fat, trans fat, sugar, sodium, allergens | [Nutrition chart, Feb 2026](https://d1rgpf387mknul.cloudfront.net/1771400941pdfNI18Feb26pdf) |
 | Domino's India | Pizza, QSR | A | serve / slice | Energy, protein, carbs, sugar, fat, sat fat, trans fat, sodium; 33 pizzas × crust/size, sides, beverages | [Nutrition page](https://m.dominos.co.in/jfl-discovery-ui/en/pwa/nutritional-info) · [PDF](https://carbon-v2.ipsator.com/static/assets/dominos/dominos-nutritional-information.pdf) |
@@ -174,9 +174,10 @@ coverage table there before writing one off.
 
 ## Build notes
 
-1. **Do not merge McDonald's CPRL and HRPL.** They are separate master franchisees with
-   separate menus and nutrition booklets. Key the brand as `mcdonalds-in-cprl` and
-   `mcdonalds-in-hrpl`, then map to a parent brand for display.
+1. **Keep both McDonald's nutrition guides.** The imported CPRL and HRPL labels identify the
+   2022 and 2025 guides respectively. Both PDFs are hosted on mcdindia.com.
+   [HRPL operates in West and South India](https://mcdonaldsindia.com/our_story.html),
+   but the second PDF's operator is unconfirmed. Display guide years until verified.
 2. **Normalise the basis before comparing.** Absolute Barbecues and La Pino'z report per 100 g.
    Barbeque Nation gives a serving size in each row. McDonald's, KFC, Burger King, Subway, Taco Bell
    and Starbucks are per serve. Domino's and Pizza Hut mix per-slice and per-pizza. Store
