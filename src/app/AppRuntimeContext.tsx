@@ -17,6 +17,7 @@ const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' || Platform.OS !== 'web' ? useLayoutEffect : useEffect;
 
 interface LaunchBrandContextValue {
+  settled: boolean;
   acquire: () => () => void;
   releaseStartupHandoff: () => void;
 }
@@ -37,6 +38,8 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [brandHolders, setBrandHolders] = useState(0);
+  const [brandSettled, setBrandSettled] = useState(false);
+  const settleBrand = useCallback(() => setBrandSettled(true), []);
   const [pendingOnboardingHandoff, setPendingOnboardingHandoff] = useState(false);
 
   const acquireLaunchBrand = useCallback(() => {
@@ -49,8 +52,8 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
   }, []);
 
   const launchBrandContextValue = useMemo<LaunchBrandContextValue>(
-    () => ({ acquire: acquireLaunchBrand, releaseStartupHandoff }),
-    [acquireLaunchBrand, releaseStartupHandoff],
+    () => ({ acquire: acquireLaunchBrand, releaseStartupHandoff, settled: brandSettled }),
+    [acquireLaunchBrand, releaseStartupHandoff, brandSettled],
   );
 
   useEffect(() => {
@@ -108,6 +111,7 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
     pathname === '/library' ||
     pathname === '/onboarding';
   const brandVisible = !runtime || (pendingOnboardingHandoff && isOnboardingStartupPath) || brandHolders > 0;
+  const brandMode = runtime ? 'onboarding' : error !== null ? 'error' : attempt > 0 ? 'retry' : 'launch';
 
   return (
     <View style={runtimeStyles.root}>
@@ -117,7 +121,7 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
             {children}
           </LaunchBrandContext.Provider>
         </RuntimeContext.Provider>
-      ) : (
+      ) : error !== null ? (
         <SafeAreaView style={runtimeStyles.loadingScreen}>
           <View style={{ height: brandHeight }} />
           <ScrollView
@@ -125,22 +129,14 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
             contentContainerStyle={runtimeStyles.loading}
             showsVerticalScrollIndicator={false}
           >
-            {error ? (
-              <>
-                <Text accessibilityRole="alert" style={runtimeStyles.errorText}>{error}</Text>
-                <Pressable accessibilityRole="button" onPress={handleRetry} style={runtimeStyles.retryButton}>
-                  <Text style={runtimeStyles.retryText}>Retry storage initialization</Text>
-                </Pressable>
-              </>
-            ) : (
-              <Text accessibilityLiveRegion="polite" style={runtimeStyles.statusText}>
-                Opening your local diary…
-              </Text>
-            )}
+            <Text accessibilityRole="alert" style={runtimeStyles.errorText}>{error}</Text>
+            <Pressable accessibilityRole="button" onPress={handleRetry} style={runtimeStyles.retryButton}>
+              <Text style={runtimeStyles.retryText}>Retry storage initialization</Text>
+            </Pressable>
           </ScrollView>
         </SafeAreaView>
-      )}
-      <LaunchBrand visible={brandVisible} />
+      ) : null}
+      {brandVisible && <LaunchBrand key={attempt} mode={brandMode} onSettled={settleBrand} />}
     </View>
   );
 }
@@ -148,10 +144,11 @@ export function AppRuntimeProvider({ children }: React.PropsWithChildren) {
 /** Keeps the shared launch brand overlay visible while `active` is true, without resizing screens. */
 export function useLaunchBrand(active: boolean) {
   const brand = useContext(LaunchBrandContext);
+  const acquire = brand?.acquire;
   useIsomorphicLayoutEffect(() => {
-    if (!active || !brand) return;
-    return brand.acquire();
-  }, [active, brand]);
+    if (active) return acquire?.();
+  }, [active, acquire]);
+  return brand?.settled ?? true;
 }
 
 /** Releases the startup-to-onboarding brand hold once the active route has mounted and taken ownership. */
@@ -171,7 +168,6 @@ const runtimeStyles = StyleSheet.create({
   errorText: { color: colors.muted, lineHeight: 24 },
   retryButton: { minHeight: MIN_TOUCH_TARGET, paddingVertical: spacing.s8, justifyContent: 'center' },
   retryText: { color: colors.accent },
-  statusText: { color: colors.muted, textAlign: 'center' },
 });
 export function useAppRuntime() {
   const runtime = useContext(RuntimeContext);

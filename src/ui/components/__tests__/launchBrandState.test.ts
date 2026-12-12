@@ -1,32 +1,78 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  createLaunchBrandTimerCoordinator,
+  advanceLaunchFrame,
   getLaunchBrandHeight,
-  LAUNCH_BRAND_HIDDEN_FALLBACK_MS,
-  LAUNCH_BRAND_INTRO_DURATION_MS,
-  resolveLaunchBrandState,
-  type LaunchBrandStateInput,
+  getLaunchBrandSpace,
+  getLaunchFrame,
+  getLaunchLayout,
+  getLaunchPlacement,
+  isLaunchSettled,
+  LAUNCH_BRAND_LOCK_MS,
+  LAUNCH_BRAND_MORPH_DURATION_MS,
+  phase,
+  sampleGlyph,
 } from '../launchBrandState';
 
-function state(overrides: Partial<LaunchBrandStateInput> = {}) {
-  return resolveLaunchBrandState({
-    visible: true,
-    introLoaded: false,
-    introFailed: false,
-    playbackDone: false,
-    introUnmounted: false,
-    markLoaded: false,
-    markFailed: false,
-    reducedMotion: false,
-    ...overrides,
+describe('launch playback', () => {
+  it('plays once after decode and ignores late poster callbacks', () => {
+    const ready = advanceLaunchFrame('poster', 'loaded');
+    expect(ready).toBe('animation');
+    expect(advanceLaunchFrame(ready, 'timeout')).toBe('animation');
+    const finished = advanceLaunchFrame(ready, 'finished');
+    expect(finished).toBe('mark');
+    expect(advanceLaunchFrame(finished, 'loaded')).toBe('mark');
   });
-}
 
-afterEach(() => {
-  vi.useRealTimers();
+  it('keeps first launch gated when storage is ready before the artwork or during the reading hold', () => {
+    const poster = getLaunchFrame('onboarding', 'poster', false);
+    expect(isLaunchSettled(poster)).toBe(false);
+    const playing = getLaunchFrame('onboarding', advanceLaunchFrame(poster, 'loaded'), false);
+    expect(playing).toBe('animation');
+    expect(isLaunchSettled(playing)).toBe(false);
+    expect(getLaunchPlacement('onboarding', false)).toBe('glide');
+    expect(isLaunchSettled(advanceLaunchFrame(playing, 'finished'))).toBe(true);
+  });
+
+  it('does not replay a settled intro or block on artwork failures', () => {
+    for (const frame of ['mark', 'icon', 'text'] as const) {
+      expect(isLaunchSettled(getLaunchFrame('onboarding', frame, false))).toBe(true);
+    }
+    expect(isLaunchSettled(getLaunchFrame('onboarding', 'animation', true))).toBe(true);
+  });
+
+  it('stops motion on errors and keeps the logo still on retry', () => {
+    expect(getLaunchFrame('error', 'animation', false)).toBe('mark');
+    expect(getLaunchPlacement('error', false)).toBe('header');
+    expect(getLaunchFrame('retry', 'animation', false)).toBe('mark');
+    expect(getLaunchPlacement('retry', false)).toBe('center');
+  });
+
+  it('respects reduced motion during launch and handoff', () => {
+    expect(getLaunchFrame('launch', 'poster', true)).toBe('mark');
+    expect(getLaunchFrame('launch', 'animation', true)).toBe('mark');
+    expect(getLaunchPlacement('onboarding', true)).toBe('header');
+  });
+
+  it('falls back on stalled or broken artwork without letting stale callbacks undo recovery', () => {
+    const fallback = advanceLaunchFrame('poster', 'timeout');
+    expect(fallback).toBe('icon');
+    expect(advanceLaunchFrame(fallback, 'loaded')).toBe('icon');
+    expect(advanceLaunchFrame('animation', 'artFailed')).toBe('icon');
+    expect(advanceLaunchFrame(fallback, 'finished')).toBe('icon');
+    const text = advanceLaunchFrame(fallback, 'iconFailed');
+    expect(text).toBe('text');
+    expect(advanceLaunchFrame(text, 'artFailed')).toBe('text');
+    expect(getLaunchFrame('onboarding', text, true)).toBe('text');
+  });
 });
 
 describe('getLaunchBrandHeight', () => {
+  it('keeps the welcome controls clear of the logo on short and tall screens', () => {
+    for (const height of [320, 390, 568, 844, 1200]) {
+      expect(getLaunchBrandSpace(height)).toBeGreaterThanOrEqual(getLaunchBrandHeight(height));
+      expect(height - getLaunchBrandSpace(height)).toBeGreaterThan(220);
+    }
+  });
   it('scales proportionally on shorter viewports and caps at 164pt on tall viewports', () => {
     expect(getLaunchBrandHeight(400)).toBeCloseTo(104);
     expect(getLaunchBrandHeight(844)).toBe(164);
@@ -36,233 +82,80 @@ describe('getLaunchBrandHeight', () => {
   });
 });
 
-describe('resolveLaunchBrandState', () => {
-  it('shows the text wordmark while the intro GIF is still loading and waits for onLoad before starting playback timer', () => {
-    expect(state()).toEqual({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: false,
-      showMark: true,
-      markVisible: false,
-      showTextFallback: true,
-      settleTimerMode: 'none',
-    });
-
-    // Even if the small static PNG finishes loading first, keep the text wordmark
-    // (which matches frame 0) until the intro GIF is ready instead of flashing the final logo early.
-    expect(state({ markLoaded: true })).toEqual({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: false,
-      showMark: true,
-      markVisible: false,
-      showTextFallback: true,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('uses a separate hidden-fallback timer when unloaded and switches to playback timer on load (hide -> load -> show)', () => {
-    expect(state({ visible: false, introLoaded: false })).toMatchObject({
-      shouldRender: true,
-      showIntro: true,
-      settleTimerMode: 'hidden-fallback',
-    });
-
-    expect(state({ visible: false, introLoaded: true })).toMatchObject({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: true,
-      settleTimerMode: 'playback',
-    });
-
-    expect(state({ visible: true, introLoaded: true })).toMatchObject({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: true,
-      settleTimerMode: 'playback',
-    });
-  });
-
-  it('keeps the GIF visible until the static PNG finishes loading so the swap never flashes blank', () => {
-    expect(state({ introLoaded: true, playbackDone: true, markLoaded: false })).toEqual({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: true,
-      showMark: true,
-      markVisible: false,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-
-    expect(state({ introLoaded: true, playbackDone: true, markLoaded: true })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: true,
-      markVisible: true,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('keeps the settled GIF visible if the static PNG fails to load', () => {
-    expect(state({ introLoaded: true, playbackDone: true, markFailed: true })).toEqual({
-      shouldRender: true,
-      showIntro: true,
-      introVisible: true,
-      showMark: false,
-      markVisible: false,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('falls back to the text wordmark when neither asset is available', () => {
-    expect(state({ introFailed: true, markFailed: true })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: false,
-      markVisible: false,
-      showTextFallback: true,
-      settleTimerMode: 'none',
-    });
-    expect(state({ reducedMotion: true, markFailed: true })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: false,
-      markVisible: false,
-      showTextFallback: true,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('unmounts when hidden after settling and shows wordmark until the remounted PNG loads when returning to Step 1', () => {
-    expect(state({ visible: false, introLoaded: true, playbackDone: true, markLoaded: true })).toEqual({
-      shouldRender: false,
-      showIntro: false,
-      introVisible: false,
-      showMark: false,
-      markVisible: false,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-
-    // Returning to Step 1 after unmounting resets markLoaded; show wordmark until fresh PNG loads, never replay GIF.
-    expect(state({ visible: true, introLoaded: true, playbackDone: true, introUnmounted: true, markLoaded: false })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: true,
-      markVisible: false,
-      showTextFallback: true,
-      settleTimerMode: 'none',
-    });
-
-    expect(state({ visible: true, introLoaded: true, playbackDone: true, introUnmounted: true, markLoaded: true })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: true,
-      markVisible: true,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('treats introUnmounted as terminal even if Reduce Motion is toggled back off before playbackDone', () => {
-    // Reduce Motion enabled -> intro unmounted.
-    expect(state({ visible: true, reducedMotion: true, markLoaded: true })).toMatchObject({
-      showIntro: false,
-      markVisible: true,
-      settleTimerMode: 'none',
-    });
-
-    // Reduce Motion disabled later -> introUnmounted stays terminal (no GIF replay, no stale timer).
-    expect(
-      state({
-        visible: true,
-        introLoaded: true,
-        playbackDone: false,
-        introUnmounted: true,
-        markLoaded: true,
-        reducedMotion: false,
-      }),
-    ).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: true,
-      markVisible: true,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-  });
-
-  it('uses the static mark immediately and never starts a timer under reduced motion', () => {
-    expect(state({ visible: true, reducedMotion: true, markLoaded: true })).toEqual({
-      shouldRender: true,
-      showIntro: false,
-      introVisible: false,
-      showMark: true,
-      markVisible: true,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
-    expect(state({ visible: false, reducedMotion: true })).toEqual({
-      shouldRender: false,
-      showIntro: false,
-      introVisible: false,
-      showMark: false,
-      markVisible: false,
-      showTextFallback: false,
-      settleTimerMode: 'none',
-    });
+describe('launch animation timing', () => {
+  it('holds each pose before and after its part of the animation', () => {
+    expect(phase(0, 100, 300)).toBe(0);
+    expect(phase(200, 100, 300)).toBe(0.5);
+    expect(phase(400, 100, 300)).toBe(1);
   });
 });
 
-describe('createLaunchBrandTimerCoordinator', () => {
-  it('cancels a near-deadline hidden-fallback timer synchronously on onLoad and runs the full playback duration', () => {
-    vi.useFakeTimers();
-    const onSettle = vi.fn();
-    const coordinator = createLaunchBrandTimerCoordinator();
-
-    // Hidden while unloaded starts the fallback timer.
-    coordinator.sync('hidden-fallback', onSettle);
-    vi.advanceTimersByTime(LAUNCH_BRAND_HIDDEN_FALLBACK_MS - 10);
-    expect(onSettle).not.toHaveBeenCalled();
-
-    // onLoad fires right before the fallback deadline, before React effect sync runs.
-    coordinator.markIntroLoaded();
-    vi.advanceTimersByTime(20);
-    expect(onSettle).not.toHaveBeenCalled();
-
-    // React effect syncs to 'playback' mode and starts the full playback duration.
-    coordinator.sync('playback', onSettle);
-    vi.advanceTimersByTime(LAUNCH_BRAND_INTRO_DURATION_MS - 1);
-    expect(onSettle).not.toHaveBeenCalled();
-
-    // Keeping 'playback' mode across hide -> show does not reset the deadline.
-    coordinator.sync('playback', onSettle);
-    vi.advanceTimersByTime(1);
-    expect(onSettle).toHaveBeenCalledTimes(1);
-
-    coordinator.dispose();
+describe('launch artwork', () => {
+  it.each([[336, 164], [225, 104], [240, 60], [0, 0]])('fits the opening and lands on the icon at %i × %i', (width, height) => {
+    const { glyphs, wordWidth } = getLaunchLayout(width, height);
+    expect(wordWidth).toBeLessThanOrEqual(width);
+    for (const glyph of Object.values(glyphs)) {
+      const start = sampleGlyph(glyph, 0);
+      expect(start.x).toBeCloseTo(glyph.startX);
+      expect(start.y).toBeCloseTo(0);
+      expect(start.scale).toBeCloseTo(glyph.startScale);
+      const end = sampleGlyph(glyph, LAUNCH_BRAND_MORPH_DURATION_MS);
+      expect(end.x).toBeCloseTo(glyph.targetX);
+      expect(end.y).toBeCloseTo(glyph.targetY);
+      expect(end.scale).toBe(1);
+      expect(end.rotateY).toBeCloseTo(0);
+      expect(end.rotateZ).toBeCloseTo(glyph.id === 'C' ? 360 : 0);
+    }
   });
 
-  it('releases an unloaded hidden instance once the fallback timeout expires', () => {
-    vi.useFakeTimers();
-    const onSettle = vi.fn();
-    const coordinator = createLaunchBrandTimerCoordinator();
+  it('turns the C clockwise once and holds the finished pose for the lighting pass', () => {
+    const { glyphs: { C } } = getLaunchLayout(336, 164);
+    let previous = sampleGlyph(C, 480).rotateZ;
+    for (let ms = 480; ms < LAUNCH_BRAND_LOCK_MS; ms += 5) {
+      const angle = sampleGlyph(C, ms).rotateZ;
+      expect(angle).toBeGreaterThanOrEqual(previous);
+      previous = angle;
+    }
+    const locked = sampleGlyph(C, LAUNCH_BRAND_LOCK_MS);
+    expect(locked.rotateZ).toBe(360);
+    expect(locked).toEqual(sampleGlyph(C, LAUNCH_BRAND_MORPH_DURATION_MS));
+  });
 
-    coordinator.sync('hidden-fallback', onSettle);
-    vi.advanceTimersByTime(LAUNCH_BRAND_HIDDEN_FALLBACK_MS - 1);
-    expect(onSettle).not.toHaveBeenCalled();
+  it('aims the gap at the O throughout entry, before the second half-turn', () => {
+    const { glyphs: { O, C } } = getLaunchLayout(336, 164);
+    let entering = false;
+    let threaded = false;
+    for (let ms = 480; ms <= LAUNCH_BRAND_LOCK_MS; ms += 5) {
+      const o = sampleGlyph(O, ms);
+      const c = sampleGlyph(C, ms);
+      // The rotated oval is widest when its long axis points sideways.
+      const angle = c.rotateZ * Math.PI / 180;
+      const radius = Math.hypot(C.width * Math.cos(angle), C.height * Math.sin(angle)) * c.scale / 2;
+      const leftTip = c.x - radius;
+      const oWidth = O.width * o.scale;
+      if (leftTip > o.x + oWidth / 2) continue;
+      // The inside edge of the right stroke is 56px from the center
+      // of the 232px sprite. Leave a little clearance before rolling.
+      if (leftTip < o.x + oWidth * 0.2) {
+        threaded = true;
+        break;
+      }
+      entering = true;
+      expect(c.y).toBeCloseTo(o.y);
+      expect(Math.abs(c.rotateZ - 180)).toBeLessThan(15);
+    }
+    expect(entering).toBe(true);
+    expect(threaded).toBe(true);
+  });
 
-    vi.advanceTimersByTime(1);
-    expect(onSettle).toHaveBeenCalledTimes(1);
-
-    coordinator.dispose();
+  it('keeps all three initials readable on the same baseline before they weave together', () => {
+    const { glyphs } = getLaunchLayout(336, 164);
+    const poses = [glyphs.O, glyphs.C, glyphs.T].map(g => {
+      const pose = sampleGlyph(g, 480);
+      expect(pose.y).toBeCloseTo(0);
+      return { left: pose.x - g.width * pose.scale / 2, right: pose.x + g.width * pose.scale / 2 };
+    });
+    expect(poses[0]!.right).toBeLessThan(poses[1]!.left);
+    expect(poses[1]!.right).toBeLessThan(poses[2]!.left);
   });
 });
