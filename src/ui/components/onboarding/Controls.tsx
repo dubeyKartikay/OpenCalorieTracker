@@ -1,10 +1,11 @@
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { Easing, FadeInUp, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { hapticSelection } from '../../haptics';
 import { colors, fontFace, MIN_TOUCH_TARGET } from '../../tokens';
 import { NumericEditor } from '../doop/InlineKeypad';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
-import { parseEntry, type NumericField } from './setup';
+import { activityLevels, parseEntry, type NumericField } from './setup';
 import { DoopIcon } from '../DoopIcons';
 import { DottedValue, number } from '../primitives';
 import { BarePill, DimLabel } from '../settings/shared';
@@ -25,6 +26,29 @@ export function Choices<T extends string | number>({ label, options, value, onCh
             onPress={() => onChange(option.value)} />
         ))}
       </View>
+    </View>
+  );
+}
+
+const tipEntrance = FadeInUp.duration(200).withInitialValues({ transform: [{ translateY: -8 }] });
+
+export function ActivityPicker({ value, onChange }: { value: number | null; onChange: (factor: number) => void }) {
+  const level = activityLevels.find(item => item.value === value);
+  const reducedMotion = useReducedMotion();
+  const height = useSharedValue(0);
+  const style = useAnimatedStyle(() => ({ height: height.value }));
+  return (
+    <View>
+      <Choices label="Activity" options={activityLevels} value={value} onChange={onChange} />
+      <Animated.View style={[styles.clip, style]}>
+        {level && <View style={styles.measure} onLayout={({ nativeEvent: { layout } }) => {
+          height.set(reducedMotion ? layout.height : withTiming(layout.height, { duration: 220, easing: Easing.out(Easing.cubic) }));
+        }}>
+          <Animated.View key={level.label} entering={tipEntrance} style={styles.tip}>
+            <Text accessibilityLiveRegion="polite" style={styles.example}>{level.example}</Text>
+          </Animated.View>
+        </View>}
+      </Animated.View>
     </View>
   );
 }
@@ -143,6 +167,10 @@ const styles = StyleSheet.create({
   group: { gap: 10 },
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   pill: { flexGrow: 1, minHeight: MIN_TOUCH_TARGET, paddingHorizontal: 12 },
+  clip: { overflow: 'hidden' },
+  measure: { position: 'absolute', top: 0, left: 0, right: 0, paddingTop: 10 },
+  tip: { backgroundColor: colors.surface, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  example: { ...fontFace(), fontSize: 14, lineHeight: 21, color: colors.ink },
   strip: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   field: { flexGrow: 1, flexBasis: 0, gap: 6, paddingVertical: 8, minHeight: MIN_TOUCH_TARGET },
   fieldLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },

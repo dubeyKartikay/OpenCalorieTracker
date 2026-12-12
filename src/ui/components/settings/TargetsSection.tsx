@@ -10,6 +10,7 @@ import { MacroProportionBar, NumericEditor } from '../doop';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { DottedValue, energy, energyValue, ErrorMessage, number, toCanonicalKcal, useKeyboardHeight } from '../primitives';
 import { CalorieTickRuler } from './CalorieTickRuler';
+import { MacroPresets } from './MacroPresets';
 import {
   computeGuidedBounds,
   computeMacroBreakdown,
@@ -20,7 +21,6 @@ import {
   formatDeltaPace,
   KCAL_PER_KG,
   KG_TO_LB,
-  MACRO_PRESETS,
   nudgeMacroGrams,
   RULER_FLOOR_KCAL,
   type MacroPreset,
@@ -57,9 +57,6 @@ const ACTIVITY_LEVELS: readonly { factor: number; label: string }[] = [
   { factor: 1.55, label: 'Mod' },
   { factor: 1.725, label: 'High' },
 ];
-
-const PRESET_ROW_1 = MACRO_PRESETS.slice(0, 3);
-const PRESET_ROW_2 = MACRO_PRESETS.slice(3, 5);
 
 function parseNonNegative(raw: string): number | null {
   const trimmed = raw.trim();
@@ -841,48 +838,8 @@ export function TargetsSection({
           </View>
         </View>
 
-        <View style={styles.presetGrid} accessibilityRole="radiogroup" accessibilityLabel="Macro preset">
-          <View style={styles.presetRow}>
-            {PRESET_ROW_1.map(preset => (
-              <BarePill
-                key={preset.id}
-                label={preset.label}
-                compact
-                flex
-                selected={selectedMacroPreset?.id === preset.id}
-                accessibilityRole="radio"
-                accessibilityLabel={`${preset.label} macro preset (${preset.proteinPct}% protein, ${preset.carbsPct}% carbs, ${preset.fatPct}% fat)`}
-                disabled={action.busy}
-                onPress={() => applyMacroPreset(preset)}
-              />
-            ))}
-          </View>
-          <View style={styles.presetRow}>
-            {PRESET_ROW_2.map(preset => (
-              <BarePill
-                key={preset.id}
-                label={preset.label}
-                compact
-                flex
-                selected={selectedMacroPreset?.id === preset.id}
-                accessibilityRole="radio"
-                accessibilityLabel={`${preset.label} macro preset (${preset.proteinPct}% protein, ${preset.carbsPct}% carbs, ${preset.fatPct}% fat)`}
-                disabled={action.busy}
-                onPress={() => applyMacroPreset(preset)}
-              />
-            ))}
-            <BarePill
-              label="None"
-              compact
-              flex
-              selected={!hasAnyMacro}
-              accessibilityRole="radio"
-              accessibilityLabel="No macro targets"
-              disabled={action.busy}
-              onPress={clearMacros}
-            />
-          </View>
-        </View>
+        <MacroPresets selected={selectedMacroPreset} empty={!hasAnyMacro} disabled={action.busy}
+          onSelect={applyMacroPreset} onClear={clearMacros} />
 
         {hasAnyMacro || showMacroAdjust ? (
           <MacroProportionBar
@@ -1319,15 +1276,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  presetGrid: {
-    gap: 6,
-    marginBottom: 10,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
   },
   macroBar: {
     marginBottom: 10,

@@ -1,5 +1,5 @@
 import type { GoalPeriod, TargetEstimate, TargetInputs } from '../../../domain';
-import { KG_TO_LB } from '../settings/settingsMath';
+import { computeMacroPresetGrams, KG_TO_LB, type MacroPreset } from '../settings/settingsMath';
 
 export type Mode = GoalPeriod['mode'];
 export type Macros = Pick<GoalPeriod, 'protein_g' | 'carbs_g' | 'fat_g' | 'fiber_g'>;
@@ -21,6 +21,24 @@ export function resolveTarget(input: TargetInput, estimate: TargetEstimate | nul
   return input === 'estimate' ? estimate?.targetKcal ?? null : input;
 }
 export const emptyMacros: Macros = { protein_g: null, carbs_g: null, fat_g: null, fiber_g: null };
+export type MacroDraft = MacroPreset | Macros;
+type TargetDraft = { input: TargetInput; macros: MacroDraft };
+export const initialTargets: Record<'manual' | 'review', TargetDraft> = {
+  manual: { input: null, macros: emptyMacros },
+  review: { input: 'estimate', macros: emptyMacros },
+};
+
+export function editTarget(targets: typeof initialTargets, path: keyof typeof initialTargets, edit: Partial<TargetDraft>) {
+  return { ...targets, [path]: { ...targets[path], ...edit } };
+}
+
+export function resolveMacros(draft: MacroDraft, targetKcal: number | null): Macros {
+  if (!('id' in draft)) return draft;
+  if (targetKcal === null) return emptyMacros;
+  const { proteinG, carbsG, fatG, fiberG } = computeMacroPresetGrams(targetKcal, draft);
+  return { protein_g: proteinG, carbs_g: carbsG, fat_g: fatG, fiber_g: fiberG };
+}
+
 export const goals = {
   lose: 'Lose weight',
   maintain: 'Maintain weight',
@@ -29,16 +47,16 @@ export const goals = {
 } as const;
 
 export const activityLevels = [
-  { value: 1.2, label: 'Low' },
-  { value: 1.375, label: 'Light' },
-  { value: 1.55, label: 'Moderate' },
-  { value: 1.725, label: 'High' },
+  { value: 1.2, label: 'Low', example: 'You sit most of the day and mainly get up for meals, chores or short errands.' },
+  { value: 1.375, label: 'Light', example: 'You mostly sit at work or school, but you walk the dog or take a stroll after dinner most days.' },
+  { value: 1.55, label: 'Moderate', example: 'You’re on your feet for much of your shift, or you bike, walk briskly or work out several days a week.' },
+  { value: 1.725, label: 'High', example: 'You do physical work like carrying boxes all day, or you train hard for a sport most days.' },
 ] as const;
 
 export const coefficients = [
   { value: 5, label: 'Male' },
   { value: -161, label: 'Female' },
-  { value: -78, label: 'Midpoint' },
+  { value: -78, label: 'Unspecified' },
 ] as const;
 
 export interface Details {
