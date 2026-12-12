@@ -6,10 +6,11 @@ import { DoopIcon } from '../DoopIcons';
 import { MacroProportionBar } from '../doop/PortionAndMacro';
 import { DottedValue, energy, energyValue, number, toCanonicalKcal } from '../primitives';
 import { CalorieTickRuler } from '../settings/CalorieTickRuler';
+import { MacroPresets } from '../settings/MacroPresets';
 import { computeGuidedBounds, describeManualPolicyNotice } from '../settings/settingsMath';
 import { BarePill, DimLabel } from '../settings/shared';
 import { InlineEntry, type SetupEditor, ValueStrip } from './Controls';
-import { coefficients, displayWeight, goals, resolveTarget, type Macros, type Mode, type TargetInput } from './setup';
+import { coefficients, displayWeight, emptyMacros, goals, resolveMacros, resolveTarget, type MacroDraft, type Mode, type TargetInput } from './setup';
 
 const rows = [
   ['protein_g', 'Protein', macroColors.protein], ['carbs_g', 'Carbs', macroColors.carbs],
@@ -23,8 +24,8 @@ interface Props {
   estimate: TargetEstimate | null;
   targetInput: TargetInput;
   setTargetInput: (value: TargetInput) => void;
-  macros: Macros;
-  setMacros: (macros: Macros) => void;
+  macroDraft: MacroDraft;
+  setMacroDraft: (draft: MacroDraft) => void;
   editor: SetupEditor;
   setDragging: (dragging: boolean) => void;
 }
@@ -59,8 +60,10 @@ function Calculation({ estimate, weightUnit, energyUnit }: Pick<Props, 'weightUn
   );
 }
 
-export function Targets({ mode, energyUnit, weightUnit, estimate, targetInput, setTargetInput, macros, setMacros, editor, setDragging }: Props) {
+export function Targets({ mode, energyUnit, weightUnit, estimate, targetInput, setTargetInput, macroDraft, setMacroDraft, editor, setDragging }: Props) {
   const target = resolveTarget(targetInput, estimate);
+  const macros = resolveMacros(macroDraft, target);
+  const chooseMacros = (draft: MacroDraft) => { editor.close(); setMacroDraft(draft); };
   const editingEnergy = editor.active === 'energy';
   const maintenance = estimate?.maintenanceKcal ?? null;
   const policy = estimate?.breakdown.policy ?? null;
@@ -97,10 +100,14 @@ export function Targets({ mode, energyUnit, weightUnit, estimate, targetInput, s
         <Calculation estimate={estimate} weightUnit={weightUnit} energyUnit={energyUnit} />
       </>}
       <DimLabel style={styles.macroLabel}>Macros · optional</DimLabel>
+      {target === null && <Text style={styles.note}>Enter a daily target to use a preset.</Text>}
+      <MacroPresets selected={'id' in macroDraft ? macroDraft : null} hasTarget={target !== null}
+        empty={!('id' in macroDraft) && Object.values(macros).every(value => value === null)}
+        onSelect={chooseMacros} onClear={() => chooseMacros(emptyMacros)} />
       <MacroProportionBar proteinG={macros.protein_g ?? 0} carbsG={macros.carbs_g ?? 0} fatG={macros.fat_g ?? 0} height={6} gap={2} />
       <ValueStrip editor={editor} entries={rows.map(([field, label, color]) => ({
         field, label, color, value: macros[field], unit: 'g',
-        onChange: value => setMacros({ ...macros, [field]: value }),
+        onChange: value => setMacroDraft({ ...macros, [field]: value }),
       }))} />
     </View>
   );

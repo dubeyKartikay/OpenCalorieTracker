@@ -3,6 +3,8 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { BottomThumbDock } from '../BottomThumbDock';
 import { CalorieTickRuler } from '../CalorieTickRuler';
+import { MacroPresets } from '../MacroPresets';
+import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
 import { TargetsSection } from '../TargetsSection';
 import { NumericEditor } from '../../doop/InlineKeypad';
@@ -138,6 +140,17 @@ describe('Settings Web ARIA output', () => {
     expect(dockHtml).toContain('role="tab"');
     expect(dockHtml).toContain('aria-selected="true"');
     expect(dockHtml).toContain('aria-selected="false"');
+  });
+
+  it('keeps None available when the onboarding energy target is cleared', () => {
+    const html = renderToStaticMarkup(React.createElement(MacroPresets, {
+      selected: MACRO_PRESETS[0], empty: false, hasTarget: false, onSelect: vi.fn(), onClear: vi.fn(),
+    }));
+    const preset = html.match(/<[^>]+aria-label="Balanced macro preset[^>]+>/)?.[0];
+    const clear = html.match(/<[^>]+aria-label="No macro targets"[^>]*>/)?.[0];
+    expect(preset).toContain('aria-disabled="true"');
+    expect(clear).toContain('aria-checked="false"');
+    expect(clear).not.toContain('aria-disabled="true"');
   });
 
   it('renders CalorieTickRuler as a focusable Web slider with ARIA value attributes', () => {

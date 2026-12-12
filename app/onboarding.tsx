@@ -1,5 +1,5 @@
 import { router, useIsFocused } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BackHandler, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -8,10 +8,11 @@ import {
 import { DoopIcon } from '../src/ui/components/DoopIcons';
 import { RevealPanel } from '../src/ui/components/doop/Motion';
 import { getLaunchBrandSpace } from '../src/ui/components/launchBrandState';
-import { AdultConfirmation, Choices, useSetupEditor, ValueStrip } from '../src/ui/components/onboarding/Controls';
+import { ActivityPicker, AdultConfirmation, Choices, useSetupEditor, ValueStrip } from '../src/ui/components/onboarding/Controls';
+import { FoodPacks } from '../src/ui/components/onboarding/FoodPacks';
 import { GoalPicker } from '../src/ui/components/onboarding/GoalPicker';
 import {
-  activityLevels, coefficients, displayWeight, emptyMacros, initialDetails, onboardingGoal, previewTarget, resolveTarget, type Mode, type TargetInput,
+  coefficients, displayWeight, editTarget, initialDetails, initialTargets, onboardingGoal, previewTarget, resolveMacros, resolveTarget, type Mode,
 } from '../src/ui/components/onboarding/setup';
 import { Targets } from '../src/ui/components/onboarding/Targets';
 import { energy, ErrorMessage, number } from '../src/ui/components/primitives';
@@ -41,9 +42,8 @@ export default function Onboarding() {
   const [weightUnit, setWeightUnit] = useState(preferences?.weightUnit ?? 'kg');
   const [details, setDetails] = useState(initialDetails);
   // Keep the two drafts independent when navigating back through the estimator.
-  const [manualInput, setManualInput] = useState<TargetInput>(null);
-  const [reviewInput, setReviewInput] = useState<TargetInput>('estimate');
-  const [macros, setMacros] = useState(emptyMacros);
+  const [targets, setTargets] = useState(initialTargets);
+  const [choosingPacks, setChoosingPacks] = useState(false);
   const editor = useSetupEditor();
   const { active, close, attachScroll } = editor;
   const [dragging, setDragging] = useState(false);
@@ -51,32 +51,34 @@ export default function Onboarding() {
   const preview = useMemo(() => previewTarget(adult, mode, details, input => controller.estimateTargetPreview(input)),
     [adult, mode, details, controller]);
   const estimate = step === 'review' ? preview.estimate : null;
-  const targetInput = step === 'review' ? reviewInput : manualInput;
-  const reviewTarget = resolveTarget(reviewInput, preview.estimate);
+  const { input: targetInput, macros: macroDraft } = targets[step === 'review' ? 'review' : 'manual'];
+  const reviewTarget = resolveTarget(targets.review.input, preview.estimate);
   const target = resolveTarget(targetInput, estimate);
   const effectiveMode = typeof targetInput === 'number' && estimate && mode
     ? deriveGoalModeFromTarget(targetInput, estimate.maintenanceKcal, mode) : mode;
-  const goal = onboardingGoal(adult, effectiveMode, target, macros);
-  const finishing = step === 'manual' || step === 'review' || (step === 'goal' && mode === 'observe');
+  const goal = onboardingGoal(adult, effectiveMode, target, resolveMacros(macroDraft, target));
+  const readyForPacks = step === 'manual' || step === 'review' || (step === 'goal' && mode === 'observe');
 
   useEffect(() => {
     if (!focused || step === 'welcome') return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (active) close();
-      else if (!action.busy) setStep(previous);
+      else if (!action.busy) {
+        if (choosingPacks) setChoosingPacks(false);
+        else setStep(previous);
+      }
       return true;
     });
     return () => subscription.remove();
-  }, [action.busy, active, close, focused, previous, step]);
+  }, [action.busy, active, choosingPacks, close, focused, previous, step]);
 
-  const finish = (packs: boolean) => void action.run(async () => {
-    if (!goal || !finishing) return;
+  const finish = async () => {
+    if (!goal || !readyForPacks) return;
     const saved = await controller.completeOnboarding({ ageConfirmed18Plus: true, energyUnit, weightUnit, goal });
     cachePreferences(controller, saved);
     hapticSuccess();
-    if (packs) router.replace({ pathname: '/settings', params: { section: 'databases' } });
-    else router.replace('/(tabs)');
-  });
+    router.replace('/(tabs)');
+  };
 
   const navigate = (next: Step) => {
     close();
@@ -104,94 +106,100 @@ export default function Onboarding() {
   const goManual = () => {
     setManualFrom(step === 'estimate' ? 'estimate' : 'goal');
     setStep('manual');
-    if (typeof manualInput === 'number') close();
+    if (typeof targets.manual.input === 'number') close();
     else editor.toggle('energy');
   };
 
-  return (
+  const page = (children: ReactNode) => (
     <SafeAreaView style={styles.root}>
       <View style={styles.page}>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" accessibilityLabel="Back" disabled={action.busy}
-            onPress={() => navigate(previous)} style={styles.back}>
+            onPress={() => choosingPacks ? setChoosingPacks(false) : navigate(previous)} style={styles.back}>
             <DoopIcon name="back" size={28} />
           </Pressable>
-          <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>{titles[step]}</Text>
+          <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>{choosingPacks ? 'Food packs' : titles[step]}</Text>
         </View>
-        <ScrollView key={step} ref={attachScroll} scrollEventThrottle={16}
-          onScroll={event => editor.trackScroll(event.nativeEvent.contentOffset.y)}
-          scrollEnabled={!dragging} contentContainerStyle={styles.content}
-          pointerEvents={action.busy ? 'none' : 'auto'}>
-          {step === 'goal' && <>
-            <GoalPicker mode={mode} choose={next => {
-              if (mode !== next) {
-                setManualInput(null);
-                setReviewInput('estimate');
-              }
-              setMode(next);
-            }} />
-            <View style={styles.units}>
-              <View style={styles.unit}>
-                <Choices label="Weight" value={weightUnit} onChange={setWeightUnit}
-                  options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} />
-              </View>
-              <View style={styles.unit}>
-                <Choices label="Energy" value={energyUnit} onChange={setEnergyUnit}
-                  options={[{ value: 'kcal', label: 'kcal' }, { value: 'kJ', label: 'kJ' }]} />
-              </View>
-            </View>
-          </>}
-          {step === 'estimate' && <>
-            <Choices label="Estimation formula" options={coefficients} value={details.equationCoefficient}
-              onChange={equationCoefficient => setDetails({ ...details, equationCoefficient })} />
-            <Choices label="Activity" options={activityLevels} value={details.activityFactor}
-              onChange={activityFactor => setDetails({ ...details, activityFactor })} />
-            {(mode === 'lose' || mode === 'gain') && <Choices label={mode === 'lose' ? 'Weekly loss' : 'Weekly gain'}
-              options={[0.25, 0.4, 0.5].map(value => ({ value, label: `${number(displayWeight(value, weightUnit), 2)} ${weightUnit}` }))}
-              value={details.weeklyRateKg} onChange={weeklyRateKg => setDetails({ ...details, weeklyRateKg })} />}
-            <ValueStrip editor={editor} entries={[
-              { field: 'ageYears', label: 'Age', unit: 'yrs', value: details.ageYears,
-                onChange: ageYears => setDetails(prev => ({ ...prev, ageYears })) },
-              { field: 'heightCm', label: 'Height', unit: 'cm', value: details.heightCm,
-                onChange: heightCm => setDetails(prev => ({ ...prev, heightCm })) },
-              { field: 'weightKg', label: 'Weight', unit: weightUnit,
-                value: details.weightKg === null ? null : displayWeight(details.weightKg, weightUnit),
-                onChange: value => setDetails(prev => ({
-                  ...prev, weightKg: value === null ? null : weightUnit === 'lb' ? value / KG_TO_LB : value,
-                })) },
-            ]} />
-            <ErrorMessage message={preview.error} />
-          </>}
-          {(step === 'manual' || step === 'review') && effectiveMode &&
-            <Targets mode={effectiveMode} energyUnit={energyUnit} weightUnit={weightUnit} estimate={estimate}
-              targetInput={targetInput} setTargetInput={step === 'review' ? setReviewInput : setManualInput}
-              macros={macros} setMacros={setMacros}
-              editor={editor} setDragging={setDragging} />}
-        </ScrollView>
-        <View style={styles.footer}>
-          {finishing ? <>
-            <ErrorMessage message={action.error} />
-            <ConsolePrimaryButton label={action.busy ? 'Starting…' : 'Start tracking'}
-              disabled={action.busy || !goal} onPress={() => finish(false)} />
-            <Pressable accessibilityRole="button" disabled={action.busy || !goal} onPress={() => finish(true)}
-              style={[styles.secondary, (action.busy || !goal) && styles.disabled]}>
-              <DoopIcon name="database" color={colors.muted} size={17} />
-              <Text style={styles.secondaryText}>Start & choose food packs</Text>
-            </Pressable>
-          </> : <>
-            {step === 'goal'
-              ? <ConsolePrimaryButton label="Estimate target" disabled={!mode} onPress={() => setStep('estimate')} />
-              : <ConsolePrimaryButton disabled={!preview.estimate}
-                  label={preview.estimate && reviewTarget !== null ? `Review · ${energy(reviewTarget, energyUnit)}/day` : 'Review target'}
-                  onPress={() => navigate('review')} />}
-            <Pressable accessibilityRole="button" disabled={!mode} onPress={goManual} style={[styles.secondary, !mode && styles.disabled]}>
-              <DoopIcon name="edit" size={17} color={colors.muted} />
-              <Text style={styles.secondaryText}>Set target manually</Text>
-            </Pressable>
-          </>}
-        </View>
+        {children}
       </View>
     </SafeAreaView>
+  );
+
+  if (choosingPacks) {
+    return page(<FoodPacks key={preferences?.packCatalogUrl} catalogUrl={preferences?.packCatalogUrl} action={action} finish={finish} />);
+  }
+
+  return page(
+    <>
+      <ScrollView key={step} ref={attachScroll} scrollEventThrottle={16}
+        onScroll={event => editor.trackScroll(event.nativeEvent.contentOffset.y)}
+        scrollEnabled={!dragging} contentContainerStyle={styles.content}
+        pointerEvents={action.busy ? 'none' : 'auto'}>
+        {step === 'goal' && <>
+          <GoalPicker mode={mode} choose={next => {
+            if (mode !== next) setTargets(initialTargets);
+            setMode(next);
+          }} />
+          <View style={styles.units}>
+            <View style={styles.unit}>
+              <Choices label="Weight" value={weightUnit} onChange={setWeightUnit}
+                options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} />
+            </View>
+            <View style={styles.unit}>
+              <Choices label="Energy" value={energyUnit} onChange={setEnergyUnit}
+                options={[{ value: 'kcal', label: 'kcal' }, { value: 'kJ', label: 'kJ' }]} />
+            </View>
+          </View>
+        </>}
+        {step === 'estimate' && <>
+          <Choices label="Estimation formula" options={coefficients} value={details.equationCoefficient}
+            onChange={equationCoefficient => setDetails({ ...details, equationCoefficient })} />
+          <ActivityPicker value={details.activityFactor}
+            onChange={activityFactor => setDetails({ ...details, activityFactor })} />
+          {(mode === 'lose' || mode === 'gain') && <Choices label={mode === 'lose' ? 'Weekly loss' : 'Weekly gain'}
+            options={[0.25, 0.4, 0.5].map(value => ({ value, label: `${number(displayWeight(value, weightUnit), 2)} ${weightUnit}` }))}
+            value={details.weeklyRateKg} onChange={weeklyRateKg => setDetails({ ...details, weeklyRateKg })} />}
+          <ValueStrip editor={editor} entries={[
+            { field: 'ageYears', label: 'Age', unit: 'yrs', value: details.ageYears,
+              onChange: ageYears => setDetails(prev => ({ ...prev, ageYears })) },
+            { field: 'heightCm', label: 'Height', unit: 'cm', value: details.heightCm,
+              onChange: heightCm => setDetails(prev => ({ ...prev, heightCm })) },
+            { field: 'weightKg', label: 'Weight', unit: weightUnit,
+              value: details.weightKg === null ? null : displayWeight(details.weightKg, weightUnit),
+              onChange: value => setDetails(prev => ({
+                ...prev, weightKg: value === null ? null : weightUnit === 'lb' ? value / KG_TO_LB : value,
+              })) },
+          ]} />
+          <ErrorMessage message={preview.error} />
+        </>}
+        {(step === 'manual' || step === 'review') && effectiveMode &&
+          <Targets mode={effectiveMode} energyUnit={energyUnit} weightUnit={weightUnit} estimate={estimate}
+            targetInput={targetInput} setTargetInput={input => setTargets(prev => editTarget(prev, step, { input }))}
+            macroDraft={macroDraft} setMacroDraft={macros => setTargets(prev => editTarget(prev, step, { macros }))}
+            editor={editor} setDragging={setDragging} />}
+      </ScrollView>
+      <View style={styles.footer}>
+        {readyForPacks ? <>
+          <ErrorMessage message={action.error} />
+          <ConsolePrimaryButton label="Choose food packs" disabled={action.busy || !goal}
+            onPress={() => { close(); setChoosingPacks(true); }} />
+          <Pressable accessibilityRole="button" disabled={action.busy || !goal} onPress={() => void action.run(finish)}
+            style={[styles.secondary, (action.busy || !goal) && styles.disabled]}>
+            <Text style={styles.secondaryText}>Start without downloading</Text>
+          </Pressable>
+        </> : <>
+          {step === 'goal'
+            ? <ConsolePrimaryButton label="Estimate target" disabled={!mode} onPress={() => setStep('estimate')} />
+            : <ConsolePrimaryButton disabled={!preview.estimate}
+                label={preview.estimate && reviewTarget !== null ? `Review · ${energy(reviewTarget, energyUnit)}/day` : 'Review target'}
+                onPress={() => navigate('review')} />}
+          <Pressable accessibilityRole="button" disabled={!mode} onPress={goManual} style={[styles.secondary, !mode && styles.disabled]}>
+            <DoopIcon name="edit" size={17} color={colors.muted} />
+            <Text style={styles.secondaryText}>Set target manually</Text>
+          </Pressable>
+        </>}
+      </View>
+    </>
   );
 }
 
