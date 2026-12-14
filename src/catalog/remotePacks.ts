@@ -311,7 +311,7 @@ export async function fetchHttpsPackResource(
     if (response.type === 'opaqueredirect' || (response.status === 0 && !response.ok)) {
       cancelResponseBodySafely(response);
       throw new PackHttpsRequiredError(
-        'Blocked unverified redirect while loading food pack. Custom food packs require HTTPS and cannot verify browser redirects.',
+        'Blocked unverified redirect while loading food pack. Browser previews require a direct HTTPS URL (without redirects) with CORS enabled.',
       );
     }
 
