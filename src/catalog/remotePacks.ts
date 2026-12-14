@@ -7,11 +7,37 @@ export const REMOTE_PACK_CATALOG_SCHEMA_VERSION = 1;
 /**
  * Default static catalog URL. Uses a dedicated fixed GitHub release tag (`packs-v1`) today
  * so pre-releases and future app binary releases never break `/releases/latest` resolution.
- * Any static HTTPS/HTTP host (Cloudflare R2, S3, GitHub Pages, Nginx, Tailscale LAN) serving
+ * Any static HTTPS host (Cloudflare R2, S3, GitHub Pages, Nginx, Caddy) serving
  * the same JSON schema works identically without app code changes.
  */
 export const DEFAULT_PACK_CATALOG_URL =
   'https://github.com/dubeyKartikay/OpenCalorieTracker/releases/download/packs-v1/packs-catalog.v1.json';
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const DEFAULT_MAX_REDIRECTS = 10;
+const PROGRESS_THROTTLE_MS = 100;
+
+export class PackHttpsRequiredError extends Error {
+  readonly code = 'PACK_HTTPS_REQUIRED' as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PackHttpsRequiredError';
+  }
+}
+
+export function isPackHttpsRequiredError(error: unknown): error is PackHttpsRequiredError {
+  return (
+    error instanceof PackHttpsRequiredError
+    || (
+      error instanceof Error
+      && (
+        error.name === 'PackHttpsRequiredError'
+        || (error as { code?: unknown }).code === 'PACK_HTTPS_REQUIRED'
+      )
+    )
+  );
+}
 
 const nonEmptyText = z.string().trim().min(1);
 const sha256Hex = z.string().trim().regex(/^[a-fA-F0-9]{64}$/, 'Expected 64-character hex SHA-256 digest')
@@ -32,7 +58,7 @@ export const remotePackEntrySchema = z.strictObject({
   size_bytes: z.int().positive(),
   sha256: sha256Hex,
   /**
-   * Relative paths (resolved against the catalog JSON URL) or absolute http(s) URLs.
+   * Relative paths (resolved against the HTTPS catalog JSON URL) or absolute https:// URLs.
    * Multiple URLs act as ordered mirrors: if mirror 0 fails, the installer tries mirror 1, etc.
    */
   urls: z.array(nonEmptyText).min(1),
@@ -113,25 +139,62 @@ export interface RemotePackManager {
   uninstallPack(packId: string): Promise<void>;
 }
 
-/** Validate and normalize a user- or build-configured catalog URL (http/https only). */
-export function normalizeCatalogUrl(rawUrl: string): string {
+function assertHttpsUrl(rawUrl: string, kind: 'catalog' | 'asset' | 'redirect'): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed) throw new Error('Catalog URL cannot be empty');
+  if (!trimmed) {
+    if (kind === 'catalog') throw new Error('Catalog URL cannot be empty');
+    throw new PackHttpsRequiredError('Pack URL cannot be empty. Custom food packs require HTTPS.');
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Enter a valid http:// or https:// pack catalog URL');
+    if (kind === 'catalog') throw new Error('Enter a valid https:// pack catalog URL');
+    throw new PackHttpsRequiredError('Invalid pack URL. Custom food packs require HTTPS.');
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error(`Unsupported catalog URL protocol: ${parsed.protocol}`);
+  if (parsed.protocol !== 'https:') {
+    if (kind === 'catalog') {
+      throw new PackHttpsRequiredError(
+        parsed.protocol === 'http:'
+          ? 'Custom food pack catalogs require HTTPS (https://). HTTP sources are not supported.'
+          : `Unsupported catalog URL protocol: ${parsed.protocol} (HTTPS is required)`,
+      );
+    }
+    if (kind === 'redirect') {
+      throw new PackHttpsRequiredError(
+        parsed.protocol === 'http:'
+          ? 'Blocked redirect to insecure HTTP URL. Custom food packs require HTTPS.'
+          : `Blocked redirect to unsupported protocol: ${parsed.protocol} (HTTPS is required)`,
+      );
+    }
+    throw new PackHttpsRequiredError(
+      parsed.protocol === 'http:'
+        ? 'Pack download URLs must use HTTPS (http:// is not supported).'
+        : `Unsupported pack download protocol in catalog: ${parsed.protocol} (HTTPS is required)`,
+    );
   }
   return parsed.toString();
 }
 
+/** Validate and normalize a user- or build-configured catalog URL (https:// only). */
+export function normalizeCatalogUrl(rawUrl: string): string {
+  return assertHttpsUrl(rawUrl, 'catalog');
+}
+
+/** Return a user-facing validation error if a stored catalog URL is not a valid HTTPS URL. */
+export function getPackCatalogUrlError(rawUrl: string): string | null {
+  try {
+    normalizeCatalogUrl(rawUrl);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Enter a valid https:// pack catalog URL';
+  }
+}
+
 /**
- * Resolve every entry URL against the manifest URL so static folders can move freely
- * between GitHub Releases, Cloudflare R2, S3, GitHub Pages, or self-hosted servers.
+ * Resolve every entry URL against the HTTPS manifest URL so static folders can move freely
+ * between GitHub Releases, Cloudflare R2, S3, GitHub Pages, or self-hosted HTTPS servers.
+ * Rejects any resolved non-HTTPS URL before any network request is made.
  */
 export function resolvePackDownloadUrls(entry: Pick<RemotePackEntry, 'urls'>, catalogUrl: string): string[] {
   const base = normalizeCatalogUrl(catalogUrl);
@@ -144,8 +207,12 @@ export function resolvePackDownloadUrls(entry: Pick<RemotePackEntry, 'urls'>, ca
     } catch {
       continue;
     }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new Error(`Unsupported pack download protocol in catalog: ${url.protocol}`);
+    if (url.protocol !== 'https:') {
+      throw new PackHttpsRequiredError(
+        url.protocol === 'http:'
+          ? 'Pack download URLs must use HTTPS (http:// is not supported).'
+          : `Unsupported pack download protocol in catalog: ${url.protocol} (HTTPS is required)`,
+      );
     }
     const href = url.toString();
     if (!seen.has(href)) {
@@ -171,19 +238,206 @@ export function parseRemotePackCatalog(rawJson: unknown): RemotePackCatalog {
   return parsed;
 }
 
+/**
+ * Fetch a remote food-pack resource over HTTPS only, using `redirect: 'manual'` so redirects to
+ * non-HTTPS URLs are never followed. Follows verified HTTPS-to-HTTPS redirects up to `maxRedirects`
+ * when the transport exposes the Location header (native `expo/fetch`, Node `fetch`), and fails
+ * closed on opaque browser redirects (`opaqueredirect`) where the redirect target cannot be verified.
+ */
+export async function fetchHttpsPackResource(
+  url: string,
+  options: {
+    fetchImpl?: typeof globalThis.fetch | undefined;
+    headers?: Record<string, string> | undefined;
+    signal?: AbortSignal | undefined;
+    maxRedirects?: number | undefined;
+    urlKind?: 'catalog' | 'asset' | undefined;
+  } = {},
+): Promise<Response> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  if (!fetchFn) throw new Error('Network fetch is unavailable in this environment');
+
+  let currentUrl = assertHttpsUrl(url, options.urlKind ?? 'asset');
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (options.signal?.aborted) {
+      throw new Error('Download cancelled');
+    }
+
+    const response = await fetchFn(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      ...(options.headers ? { headers: options.headers } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    // In web browsers, `redirect: 'manual'` yields an `opaqueredirect` response (status 0, no
+    // readable Location header). Fail closed without following the redirect.
+    if (response.type === 'opaqueredirect' || (response.status === 0 && !response.ok)) {
+      void response.body?.cancel?.().catch(() => {});
+      throw new PackHttpsRequiredError(
+        'Blocked unverified redirect while loading food pack. Custom food packs require HTTPS and cannot verify browser redirects.',
+      );
+    }
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      void response.body?.cancel?.().catch(() => {});
+      const location = response.headers?.get('location')?.trim();
+      if (!location) {
+        throw new Error(`Pack server returned redirect (HTTP ${response.status}) without a Location header`);
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new PackHttpsRequiredError('Blocked redirect to invalid URL. Custom food packs require HTTPS.');
+      }
+      if (nextUrl.protocol !== 'https:') {
+        assertHttpsUrl(nextUrl.toString(), 'redirect');
+      }
+      if (hop >= maxRedirects) {
+        throw new Error('Too many redirects while loading food pack');
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    // Defense-in-depth: if an underlying fetch implementation ignored `redirect: 'manual'` and
+    // followed a redirect to a non-HTTPS URL, reject the response immediately.
+    if (response.url) {
+      let finalUrl: URL;
+      try {
+        finalUrl = new URL(response.url);
+      } catch {
+        void response.body?.cancel?.().catch(() => {});
+        throw new PackHttpsRequiredError('Blocked response from invalid URL. Custom food packs require HTTPS.');
+      }
+      if (finalUrl.protocol !== 'https:') {
+        void response.body?.cancel?.().catch(() => {});
+        throw new PackHttpsRequiredError(
+          finalUrl.protocol === 'http:'
+            ? 'Blocked insecure HTTP response. Custom food packs require HTTPS.'
+            : `Blocked response from unsupported protocol: ${finalUrl.protocol} (HTTPS is required)`,
+        );
+      }
+    }
+
+    return response;
+  }
+
+  throw new Error('Too many redirects while loading food pack');
+}
+
+/**
+ * Stream a verified HTTPS pack response body into `writeChunk` with optional chunk coalescing
+ * (to minimize native bridge overhead) and throttled progress reporting.
+ */
+export async function streamPackResponseBody(
+  response: Response,
+  writeChunk: (chunk: Uint8Array) => Promise<void> | void,
+  options: {
+    signal?: AbortSignal | undefined;
+    onProgress?: ((bytesWritten: number, totalBytes: number) => void) | undefined;
+    coalesceBytes?: number | undefined;
+  } = {},
+): Promise<{ bytesWritten: number; totalBytes: number }> {
+  const rawLength = response.headers?.get('content-length');
+  const parsedLength = rawLength != null && rawLength.trim() !== '' ? Number(rawLength) : -1;
+  const totalBytes = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : -1;
+
+  if (!response.body) {
+    if (options.signal?.aborted) {
+      throw new Error('Download cancelled');
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 0) {
+      await writeChunk(bytes);
+    }
+    options.onProgress?.(bytes.byteLength, totalBytes > 0 ? totalBytes : bytes.byteLength);
+    return { bytesWritten: bytes.byteLength, totalBytes };
+  }
+
+  const reader = response.body.getReader();
+  const coalesceLimit = options.coalesceBytes ?? 0;
+  let buffered: Uint8Array[] = [];
+  let bufferedBytes = 0;
+  let bytesWritten = 0;
+  let lastProgressAt = 0;
+
+  const flushBuffer = async () => {
+    if (bufferedBytes === 0) return;
+    let payload: Uint8Array;
+    if (buffered.length === 1) {
+      payload = buffered[0]!;
+    } else {
+      payload = new Uint8Array(bufferedBytes);
+      let offset = 0;
+      for (const part of buffered) {
+        payload.set(part, offset);
+        offset += part.byteLength;
+      }
+    }
+    buffered = [];
+    bufferedBytes = 0;
+    await writeChunk(payload);
+  };
+
+  try {
+    for (;;) {
+      if (options.signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Download cancelled');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      if (coalesceLimit > 0) {
+        buffered.push(value);
+        bufferedBytes += value.byteLength;
+        if (bufferedBytes >= coalesceLimit) {
+          await flushBuffer();
+        }
+      } else {
+        await writeChunk(value);
+      }
+
+      bytesWritten += value.byteLength;
+      if (options.onProgress) {
+        const now = Date.now();
+        if (now - lastProgressAt >= PROGRESS_THROTTLE_MS || (totalBytes > 0 && bytesWritten >= totalBytes)) {
+          lastProgressAt = now;
+          options.onProgress(bytesWritten, totalBytes);
+        }
+      }
+    }
+    await flushBuffer();
+    if (options.onProgress) {
+      options.onProgress(bytesWritten, totalBytes > 0 ? totalBytes : bytesWritten);
+    }
+    return { bytesWritten, totalBytes };
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function fetchRemotePackCatalog(
   catalogUrl: string,
   options: { fetchImpl?: typeof globalThis.fetch | undefined; signal?: AbortSignal | undefined } = {},
 ): Promise<RemotePackCatalog> {
   const normalizedUrl = normalizeCatalogUrl(catalogUrl);
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  if (!fetchFn) throw new Error('Network fetch is unavailable in this environment');
-  const response = await fetchFn(normalizedUrl, {
-    method: 'GET',
+  const response = await fetchHttpsPackResource(normalizedUrl, {
+    fetchImpl: options.fetchImpl,
     headers: { Accept: 'application/json' },
-    ...(options.signal ? { signal: options.signal } : {}),
+    signal: options.signal,
+    urlKind: 'catalog',
   });
   if (!response.ok) {
+    void response.body?.cancel?.().catch(() => {});
     throw new Error(`Could not load pack catalog (HTTP ${response.status})`);
   }
   let payload: unknown;
@@ -256,6 +510,7 @@ export async function downloadVerifyAndInstallPack(
   }
   const urls = resolvePackDownloadUrls(entry, catalogUrl);
   const errors: string[] = [];
+  let firstHttpsError: PackHttpsRequiredError | null = null;
 
   for (let index = 0; index < urls.length; index++) {
     if (options.signal?.aborted) {
@@ -330,9 +585,15 @@ export async function downloadVerifyAndInstallPack(
       if (options.signal?.aborted) {
         throw new Error('Download cancelled');
       }
+      if (isPackHttpsRequiredError(error) && !firstHttpsError) {
+        firstHttpsError = error;
+      }
       errors.push(`${url}: ${message}`);
     }
   }
 
+  if (firstHttpsError) {
+    throw new PackHttpsRequiredError(firstHttpsError.message);
+  }
   throw new Error(`Could not download ${entry.name}: ${errors.join(' | ')}`);
 }

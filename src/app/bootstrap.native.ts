@@ -2,14 +2,16 @@ import { Asset } from 'expo-asset';
 import * as Crypto from 'expo-crypto';
 import { fetch as expoFetch } from 'expo/fetch';
 import { AppState, Platform, Share } from 'react-native';
-import { File } from 'expo-file-system';
+import { File, FileMode } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import { openDatabaseAsync } from 'expo-sqlite';
 import {
   DEFAULT_PACK_CATALOG_URL,
   downloadVerifyAndInstallPack,
+  fetchHttpsPackResource,
   fetchRemotePackCatalog,
   FoodSourceRegistry,
+  streamPackResponseBody,
   validatePackDatabase,
   type RemotePackManager,
 } from '../catalog';
@@ -243,23 +245,43 @@ export async function bootstrap(): Promise<AppRuntime> {
           {
             downloadToTemp: async (url, dlOptions) => {
               const tempUri = `${dir}${generateId()}.download.tmp`;
-              const tempFile = new File(tempUri);
               const cleanup = async () => {
                 await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
               };
               try {
-                const task = File.createDownloadTask(url, tempFile, {
-                  ...(dlOptions.onProgress
-                    ? { onProgress: ({ bytesWritten, totalBytes }) => dlOptions.onProgress!(bytesWritten, totalBytes) }
-                    : {}),
-                  ...(dlOptions.signal ? { signal: dlOptions.signal } : {}),
+                // Stream via expo/fetch (`redirect: 'manual'`) rather than File.createDownloadTask:
+                // expo-file-system's native DownloadTask uses OkHttp/URLSession with automatic
+                // redirect following (including HTTPS->HTTP) and no redirect interception hook.
+                const response = await fetchHttpsPackResource(url, {
+                  fetchImpl: expoFetch as unknown as typeof globalThis.fetch,
+                  signal: dlOptions.signal,
                 });
-                const downloaded = await task.downloadAsync();
-                if (!downloaded) throw new Error('Download paused unexpectedly');
-                const sha256 = await downloaded.digest('SHA-256');
+                if (!response.ok) {
+                  void response.body?.cancel?.().catch(() => {});
+                  throw new Error(`Food pack could not be loaded (HTTP ${response.status})`);
+                }
+                const tempFile = new File(tempUri);
+                tempFile.create({ overwrite: true, intermediates: true });
+                const fileHandle = tempFile.open(FileMode.WriteOnly);
+                let bytesWritten = 0;
+                try {
+                  const streamed = await streamPackResponseBody(
+                    response,
+                    chunk => fileHandle.writeBytes(chunk),
+                    {
+                      signal: dlOptions.signal,
+                      onProgress: dlOptions.onProgress,
+                      coalesceBytes: 256 * 1024,
+                    },
+                  );
+                  bytesWritten = streamed.bytesWritten;
+                } finally {
+                  fileHandle.close();
+                }
+                const sha256 = await tempFile.digest('SHA-256');
                 return {
-                  localPath: downloaded.uri,
-                  sizeBytes: downloaded.size,
+                  localPath: tempFile.uri,
+                  sizeBytes: typeof tempFile.size === 'number' ? tempFile.size : bytesWritten,
                   sha256,
                   cleanup,
                 };

@@ -7,6 +7,8 @@ import {
   classifyRemotePackStatus,
   filterRemotePacks,
   formatByteSize,
+  getPackCatalogUrlError,
+  isPackHttpsRequiredError,
   normalizeCatalogUrl,
   type PackDownloadProgress,
   type RemotePackCatalog,
@@ -50,9 +52,11 @@ export function PacksSection({ preferences }: PacksSectionProps) {
 
   const [sourceOpen, setSourceOpen] = useState(false);
   const activeCatalogUrl = preferences?.packCatalogUrl ?? runtime.remotePacks.defaultCatalogUrl;
+  const activeCatalogUrlError = useMemo(() => getPackCatalogUrlError(activeCatalogUrl), [activeCatalogUrl]);
   const [lastCatalogUrl, setLastCatalogUrl] = useState(activeCatalogUrl);
   const [sourceDraft, setSourceDraft] = useState<string | null>(null);
   const [sourceMessage, setSourceMessage] = useState<string | null>(null);
+  const [sourceError, setSourceError] = useState<string | null>(null);
 
   if (activeCatalogUrl !== lastCatalogUrl) {
     setLastCatalogUrl(activeCatalogUrl);
@@ -61,6 +65,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
     setCatalogError(null);
     setCatalogState(prev => (prev && prev.url === activeCatalogUrl ? prev : null));
     setSourceDraft(null);
+    setSourceError(null);
   }
 
   const [downloadProgress, setDownloadProgress] = useState<PackDownloadProgress | null>(null);
@@ -90,6 +95,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
         setDownloadError(null);
         setSourceDraft(null);
         setSourceMessage(null);
+        setSourceError(null);
       }),
     [runtime.controller],
   );
@@ -126,13 +132,18 @@ export function PacksSection({ preferences }: PacksSectionProps) {
       setCatalogLoading(true);
       setCatalogError(null);
       setDownloadError(null);
+      setSourceError(null);
       try {
         const next = await runtime.remotePacks.fetchCatalog(url, abort.signal);
         if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
         setCatalogState({ url, data: next });
-      } catch {
+      } catch (err) {
         if (catalogFetchIdRef.current !== fetchId || abort.signal.aborted) return;
-        setCatalogError('Couldn’t load food packs. Check your connection or catalog address and try again.');
+        setCatalogError(
+          isPackHttpsRequiredError(err)
+            ? `${err.message} Update the source to an https:// URL or reset to default.`
+            : 'Couldn’t load food packs. Check your connection or catalog address and try again.',
+        );
       } finally {
         if (catalogFetchIdRef.current === fetchId) {
           setCatalogLoading(false);
@@ -165,8 +176,14 @@ export function PacksSection({ preferences }: PacksSectionProps) {
         onProgress: progress => setDownloadProgress(progress),
       });
       hapticSuccess();
-    } catch {
-      if (!abort.signal.aborted) setDownloadError(`Couldn’t install ${entry.name}. Check your connection and available storage, then try again.`);
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        setDownloadError(
+          isPackHttpsRequiredError(err)
+            ? err.message
+            : `Couldn’t install ${entry.name}. Check your connection and available storage, then try again.`,
+        );
+      }
     } finally {
       if (downloadAbortRef.current === abort) downloadAbortRef.current = null;
       setDownloadProgress(null);
@@ -376,7 +393,16 @@ export function PacksSection({ preferences }: PacksSectionProps) {
           label={sourceOpen ? 'Hide' : 'Source'}
           selected={sourceOpen}
           disabled={busy}
-          onPress={() => setSourceOpen(open => !open)}
+          onPress={() =>
+            setSourceOpen(open => {
+              if (open) {
+                setSourceDraft(null);
+                setSourceError(null);
+                setSourceMessage(null);
+              }
+              return !open;
+            })
+          }
         />
       </View>
 
@@ -389,6 +415,7 @@ export function PacksSection({ preferences }: PacksSectionProps) {
             onChangeText={value => {
               setSourceDraft(value);
               setSourceMessage(null);
+              setSourceError(null);
             }}
             autoCapitalize="none"
             autoCorrect={false}
@@ -404,7 +431,15 @@ export function PacksSection({ preferences }: PacksSectionProps) {
               disabled={busy}
               onPress={() =>
                 void action.run(async () => {
-                  const normalized = normalizeCatalogUrl(sourceDraft ?? activeCatalogUrl);
+                  setSourceMessage(null);
+                  setSourceError(null);
+                  let normalized: string;
+                  try {
+                    normalized = normalizeCatalogUrl(sourceDraft ?? activeCatalogUrl);
+                  } catch (err) {
+                    setSourceError(err instanceof Error ? err.message : 'Enter a valid https:// pack catalog URL');
+                    return;
+                  }
                   await runtime.controller.updatePreferences({
                     packCatalogUrl: normalized === runtime.remotePacks.defaultCatalogUrl ? null : normalized,
                   });
@@ -414,6 +449,8 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                   setCatalogLoading(false);
                   setSourceDraft(null);
                   setCatalogState(null);
+                  setCatalogError(null);
+                  setDownloadError(null);
                   setSourceMessage('Catalog source saved.');
                 })
               }
@@ -431,6 +468,9 @@ export function PacksSection({ preferences }: PacksSectionProps) {
                   setCatalogLoading(false);
                   setSourceDraft(null);
                   setCatalogState(null);
+                  setCatalogError(null);
+                  setDownloadError(null);
+                  setSourceError(null);
                   setSourceMessage('Reset to default catalog.');
                 })
               }
@@ -440,7 +480,16 @@ export function PacksSection({ preferences }: PacksSectionProps) {
         </View>
       ) : null}
 
-      <ErrorMessage message={catalogError ?? downloadError} />
+      <ErrorMessage
+        message={
+          sourceError
+          ?? catalogError
+          ?? downloadError
+          ?? (activeCatalogUrlError
+            ? `${activeCatalogUrlError} Update the source to an https:// URL or reset to default.`
+            : null)
+        }
+      />
 
       {/* Loaded Catalog Filters + Search + Rows */}
       {catalog ? (

@@ -18,13 +18,13 @@ The publisher and app share titles, summaries, country coverage and search terms
 
 ## Why It Has Zero Host Lock-In
 
-The app never talks to a GitHub API or any proprietary backend. It fetches a single static JSON file (`packs-catalog.v1.json`) and downloads `.octpack.sqlite` files over plain HTTP/HTTPS.
+The app never talks to a GitHub API or any proprietary backend. It fetches a single static JSON file (`packs-catalog.v1.json`) and downloads `.octpack.sqlite` files over HTTPS only.
 
-- **Relative URLs by default**: Each pack's `urls` entry defaults to its flat filename (for example `"all-in-one.octpack.sqlite"`). The app resolves relative URLs against the catalog URL, so the exact same output folder works unchanged on:
+- **Relative URLs by default**: Each pack's `urls` entry defaults to its flat filename (for example `"all-in-one.octpack.sqlite"`). The app resolves relative URLs against the HTTPS catalog URL, so the exact same output folder works unchanged on:
   - **GitHub Releases** (`https://github.com/<owner>/<repo>/releases/download/packs-v1/packs-catalog.v1.json`)
   - **Cloudflare R2 / AWS S3 / Backblaze B2** (`https://packs.example.com/packs-catalog.v1.json`)
   - **GitHub Pages / Netlify / Caddy / Nginx**
-  - **Local / Tailscale LAN server** (`npx serve dist/pack-release`)
+  - **Self-hosted HTTPS server / Tailscale Serve** (`https://<host>/packs-catalog.v1.json`)
 - **Multi-mirror failover**: Pass one or more `--mirror <base-url>` flags to embed fallback mirrors in each entry's `urls` array. If the primary host fails, the app automatically tries the next mirror.
 - **Cryptographic integrity**: Every pack entry carries exact `size_bytes` and `sha256`. The app verifies both before SQLite ever opens the file, and validates FTS5 + `pack_meta` before atomically swapping it into place.
 
@@ -67,9 +67,5 @@ Output directory contains:
 aws s3 sync dist/pack-release/ s3://my-bucket/packs/ --endpoint-url https://<account>.r2.cloudflarestorage.com
 ```
 
-### Local / Tailscale Testing
-```bash
-npx serve dist/pack-release -l 8787
-# Then in Settings -> Food databases -> Catalog source, enter:
-# http://<your-tailscale-ip>:8787/packs-catalog.v1.json
-```
+### Local / Tailscale HTTPS Testing
+Serve `dist/pack-release` behind a valid HTTPS endpoint (for example Tailscale Serve or Caddy with TLS), then enter `https://<your-host>/packs-catalog.v1.json` in **Settings -> Packs -> Source**. Plain `http://` catalog URLs and pack asset URLs are rejected.
