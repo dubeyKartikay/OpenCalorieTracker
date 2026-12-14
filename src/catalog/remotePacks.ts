@@ -17,6 +17,40 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const DEFAULT_MAX_REDIRECTS = 10;
 const PROGRESS_THROTTLE_MS = 100;
 
+function cancelResponseBodySafely(response: Response | null | undefined): void {
+  if (!response) return;
+  try {
+    const cancelPromise = response.body?.cancel?.();
+    if (cancelPromise && typeof cancelPromise.catch === 'function') {
+      void cancelPromise.catch(() => {});
+    }
+  } catch {
+    // Ignore body cancellation failures so cleanup never masks an earlier error.
+  }
+}
+
+async function cancelResponseBodyAsync(response: Response | null | undefined): Promise<void> {
+  if (!response) return;
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    // Ignore body cancellation failures so cleanup never masks an earlier error.
+  }
+}
+
+export interface PackTempFileHandle {
+  writeBytes(chunk: Uint8Array): Promise<void>;
+  close(): void | Promise<void>;
+}
+
+export interface PackTempFile {
+  readonly uri: string;
+  readonly size?: number | null | undefined;
+  create(options: { overwrite: boolean; intermediates: boolean }): void;
+  openForWrite(): PackTempFileHandle;
+  digestSha256(): Promise<string>;
+}
+
 export class PackHttpsRequiredError extends Error {
   readonly code = 'PACK_HTTPS_REQUIRED' as const;
 
@@ -275,14 +309,14 @@ export async function fetchHttpsPackResource(
     // In web browsers, `redirect: 'manual'` yields an `opaqueredirect` response (status 0, no
     // readable Location header). Fail closed without following the redirect.
     if (response.type === 'opaqueredirect' || (response.status === 0 && !response.ok)) {
-      void response.body?.cancel?.().catch(() => {});
+      cancelResponseBodySafely(response);
       throw new PackHttpsRequiredError(
         'Blocked unverified redirect while loading food pack. Custom food packs require HTTPS and cannot verify browser redirects.',
       );
     }
 
     if (REDIRECT_STATUSES.has(response.status)) {
-      void response.body?.cancel?.().catch(() => {});
+      cancelResponseBodySafely(response);
       const location = response.headers?.get('location')?.trim();
       if (!location) {
         throw new Error(`Pack server returned redirect (HTTP ${response.status}) without a Location header`);
@@ -310,11 +344,11 @@ export async function fetchHttpsPackResource(
       try {
         finalUrl = new URL(response.url);
       } catch {
-        void response.body?.cancel?.().catch(() => {});
+        cancelResponseBodySafely(response);
         throw new PackHttpsRequiredError('Blocked response from invalid URL. Custom food packs require HTTPS.');
       }
       if (finalUrl.protocol !== 'https:') {
-        void response.body?.cancel?.().catch(() => {});
+        cancelResponseBodySafely(response);
         throw new PackHttpsRequiredError(
           finalUrl.protocol === 'http:'
             ? 'Blocked insecure HTTP response. Custom food packs require HTTPS.'
@@ -386,7 +420,11 @@ export async function streamPackResponseBody(
   try {
     for (;;) {
       if (options.signal?.aborted) {
-        await reader.cancel().catch(() => {});
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel error so Download cancelled is preserved.
+        }
         throw new Error('Download cancelled');
       }
       const { done, value } = await reader.read();
@@ -418,10 +456,120 @@ export async function streamPackResponseBody(
     }
     return { bytesWritten, totalBytes };
   } catch (error) {
-    await reader.cancel().catch(() => {});
+    try {
+      await reader.cancel();
+    } catch {
+      // Never let stream cancellation failure mask the original error.
+    }
     throw error;
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release failures during teardown.
+    }
+  }
+}
+
+/**
+ * Download an HTTPS pack into a local temp file with linked abort propagation and error-safe
+ * teardown: if file create/open/write/digest fails after the response arrives, the underlying
+ * transfer is aborted/cancelled, any open file handle is closed, and temp state is deleted
+ * without masking the original error.
+ */
+export async function downloadHttpsPackToFile(
+  url: string,
+  options: {
+    fetchImpl?: typeof globalThis.fetch | undefined;
+    signal?: AbortSignal | undefined;
+    onProgress?: ((bytesWritten: number, totalBytes: number) => void) | undefined;
+    coalesceBytes?: number | undefined;
+    createTempFile: () => PackTempFile;
+    deleteTemp: () => Promise<void>;
+  },
+): Promise<RemotePackDownloadHandle> {
+  const transferAbort = new AbortController();
+  const onExternalAbort = () => {
+    if (!transferAbort.signal.aborted) {
+      transferAbort.abort(options.signal?.reason);
+    }
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      onExternalAbort();
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let response: Response | null = null;
+  let fileHandle: PackTempFileHandle | null = null;
+  let handleClosed = false;
+
+  const cancelTransferSafely = async () => {
+    if (!transferAbort.signal.aborted) {
+      transferAbort.abort();
+    }
+    await cancelResponseBodyAsync(response);
+  };
+
+  const closeHandleSafely = async () => {
+    if (!fileHandle || handleClosed) return;
+    handleClosed = true;
+    try {
+      await fileHandle.close();
+    } catch {
+      // Never let close failure mask the original error.
+    }
+  };
+
+  const deleteTempSafely = async () => {
+    try {
+      await options.deleteTemp();
+    } catch {
+      // Never let temp cleanup failure mask the original error.
+    }
+  };
+
+  try {
+    response = await fetchHttpsPackResource(url, {
+      fetchImpl: options.fetchImpl,
+      signal: transferAbort.signal,
+    });
+    if (!response.ok) {
+      await cancelTransferSafely();
+      throw new Error(`Food pack could not be loaded (HTTP ${response.status})`);
+    }
+    const tempFile = options.createTempFile();
+    tempFile.create({ overwrite: true, intermediates: true });
+    fileHandle = tempFile.openForWrite();
+    const streamed = await streamPackResponseBody(
+      response,
+      chunk => fileHandle!.writeBytes(chunk),
+      {
+        signal: transferAbort.signal,
+        onProgress: options.onProgress,
+        coalesceBytes: options.coalesceBytes,
+      },
+    );
+    handleClosed = true;
+    await fileHandle.close();
+    const sha256 = await tempFile.digestSha256();
+    return {
+      localPath: tempFile.uri,
+      sizeBytes: typeof tempFile.size === 'number' ? tempFile.size : streamed.bytesWritten,
+      sha256,
+      cleanup: deleteTempSafely,
+    };
+  } catch (error) {
+    await cancelTransferSafely();
+    await closeHandleSafely();
+    await deleteTempSafely();
+    throw error;
+  } finally {
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -437,7 +585,7 @@ export async function fetchRemotePackCatalog(
     urlKind: 'catalog',
   });
   if (!response.ok) {
-    void response.body?.cancel?.().catch(() => {});
+    cancelResponseBodySafely(response);
     throw new Error(`Could not load pack catalog (HTTP ${response.status})`);
   }
   let payload: unknown;

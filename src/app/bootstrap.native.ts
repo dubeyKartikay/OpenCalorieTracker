@@ -7,11 +7,10 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { openDatabaseAsync } from 'expo-sqlite';
 import {
   DEFAULT_PACK_CATALOG_URL,
+  downloadHttpsPackToFile,
   downloadVerifyAndInstallPack,
-  fetchHttpsPackResource,
   fetchRemotePackCatalog,
   FoodSourceRegistry,
-  streamPackResponseBody,
   validatePackDatabase,
   type RemotePackManager,
 } from '../catalog';
@@ -243,52 +242,28 @@ export async function bootstrap(): Promise<AppRuntime> {
           entry,
           catalogUrl,
           {
-            downloadToTemp: async (url, dlOptions) => {
+            downloadToTemp: (url, dlOptions) => {
               const tempUri = `${dir}${generateId()}.download.tmp`;
-              const cleanup = async () => {
-                await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
-              };
-              try {
-                // Stream via expo/fetch (`redirect: 'manual'`) rather than File.createDownloadTask:
-                // expo-file-system's native DownloadTask uses OkHttp/URLSession with automatic
-                // redirect following (including HTTPS->HTTP) and no redirect interception hook.
-                const response = await fetchHttpsPackResource(url, {
-                  fetchImpl: expoFetch as unknown as typeof globalThis.fetch,
-                  signal: dlOptions.signal,
-                });
-                if (!response.ok) {
-                  void response.body?.cancel?.().catch(() => {});
-                  throw new Error(`Food pack could not be loaded (HTTP ${response.status})`);
-                }
-                const tempFile = new File(tempUri);
-                tempFile.create({ overwrite: true, intermediates: true });
-                const fileHandle = tempFile.open(FileMode.WriteOnly);
-                let bytesWritten = 0;
-                try {
-                  const streamed = await streamPackResponseBody(
-                    response,
-                    chunk => fileHandle.writeBytes(chunk),
-                    {
-                      signal: dlOptions.signal,
-                      onProgress: dlOptions.onProgress,
-                      coalesceBytes: 256 * 1024,
-                    },
-                  );
-                  bytesWritten = streamed.bytesWritten;
-                } finally {
-                  fileHandle.close();
-                }
-                const sha256 = await tempFile.digest('SHA-256');
-                return {
-                  localPath: tempFile.uri,
-                  sizeBytes: typeof tempFile.size === 'number' ? tempFile.size : bytesWritten,
-                  sha256,
-                  cleanup,
-                };
-              } catch (error) {
-                await cleanup();
-                throw error;
-              }
+              // Stream via expo/fetch (`redirect: 'manual'`) rather than File.createDownloadTask:
+              // expo-file-system's native DownloadTask uses OkHttp/URLSession with automatic
+              // redirect following (including HTTPS->HTTP) and no redirect interception hook.
+              return downloadHttpsPackToFile(url, {
+                fetchImpl: expoFetch as unknown as typeof globalThis.fetch,
+                signal: dlOptions.signal,
+                onProgress: dlOptions.onProgress,
+                coalesceBytes: 256 * 1024,
+                createTempFile: () => {
+                  const tempFile = new File(tempUri);
+                  return {
+                    get uri() { return tempFile.uri; },
+                    get size() { return tempFile.size; },
+                    create: createOpts => tempFile.create(createOpts),
+                    openForWrite: () => tempFile.open(FileMode.WriteOnly),
+                    digestSha256: () => tempFile.digest('SHA-256'),
+                  };
+                },
+                deleteTemp: () => FileSystem.deleteAsync(tempUri, { idempotent: true }),
+              });
             },
             commitVerifiedPack: async (handle, remoteEntry, commitOptions) => {
               const fileName = `${generateId()}.octpack.sqlite`;

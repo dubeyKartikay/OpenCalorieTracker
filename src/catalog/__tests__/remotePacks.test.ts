@@ -12,6 +12,7 @@ import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, migrateDatabase, Pac
 import { createNodeSqliteDriver } from '../../storage/nodeDriver';
 import {
   classifyRemotePackStatus,
+  downloadHttpsPackToFile,
   downloadVerifyAndInstallPack,
   fetchHttpsPackResource,
   fetchRemotePackCatalog,
@@ -350,6 +351,153 @@ describe('remote food pack pipeline', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('cancels the transfer and cleans temp state without masking original errors when file create/open/write/cleanup fail', async () => {
+    const makeStreamingFetch = (options: {
+      onSignal?: (signal: AbortSignal | null | undefined) => void;
+      onBodyCancel?: () => Promise<void> | void;
+      chunks?: Uint8Array[];
+    }): typeof globalThis.fetch => async (_input, init) => {
+      options.onSignal?.(init?.signal);
+      let index = 0;
+      const chunks = options.chunks ?? [new Uint8Array([1, 2, 3, 4]), new Uint8Array([5, 6, 7, 8])];
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index < chunks.length) {
+            controller.enqueue(chunks[index++]!);
+          } else {
+            controller.close();
+          }
+        },
+        async cancel() {
+          await options.onBodyCancel?.();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(chunks.reduce((sum, c) => sum + c.byteLength, 0)) },
+      });
+    };
+
+    // 1. tempFile.create() throws after 200 OK -> transfer signal aborted, body cancelled, temp deleted, original error preserved.
+    let createAbortSignal: AbortSignal | null | undefined;
+    let createBodyCancelled = false;
+    let createTempDeleted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { createAbortSignal = signal; },
+          onBodyCancel: () => { createBodyCancelled = true; },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => { throw new Error('ENOSPC: no space left on device'); },
+          openForWrite: () => { throw new Error('should not open'); },
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => { createTempDeleted = true; },
+      }),
+    ).rejects.toThrow('ENOSPC: no space left on device');
+    expect(createAbortSignal?.aborted).toBe(true);
+    expect(createBodyCancelled).toBe(true);
+    expect(createTempDeleted).toBe(true);
+
+    // 2. tempFile.openForWrite() throws after create() -> transfer cancelled, temp deleted, original error preserved even if cancel & delete reject.
+    let openAbortSignal: AbortSignal | null | undefined;
+    let openBodyCancelAttempted = false;
+    let openDeleteAttempted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { openAbortSignal = signal; },
+          onBodyCancel: async () => {
+            openBodyCancelAttempted = true;
+            throw new Error('cancel stream failed');
+          },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => { throw new Error('EACCES: permission denied'); },
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => {
+          openDeleteAttempted = true;
+          throw new Error('unlink failed');
+        },
+      }),
+    ).rejects.toThrow('EACCES: permission denied');
+    expect(openAbortSignal?.aborted).toBe(true);
+    expect(openBodyCancelAttempted).toBe(true);
+    expect(openDeleteAttempted).toBe(true);
+
+    // 3. writeBytes throws mid-stream while reader.cancel, handle.close, and deleteTemp ALL throw -> original write error is never masked.
+    let writeAbortSignal: AbortSignal | null | undefined;
+    let writeCancelAttempted = false;
+    let writeCloseAttempted = false;
+    let writeDeleteAttempted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { writeAbortSignal = signal; },
+          onBodyCancel: async () => {
+            writeCancelAttempted = true;
+            throw new Error('reader cancel error');
+          },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => ({
+            writeBytes: async () => { throw new Error('EIO: disk write error'); },
+            close: () => {
+              writeCloseAttempted = true;
+              throw new Error('close descriptor error');
+            },
+          }),
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => {
+          writeDeleteAttempted = true;
+          throw new Error('temp delete error');
+        },
+      }),
+    ).rejects.toThrow('EIO: disk write error');
+    expect(writeAbortSignal?.aborted).toBe(true);
+    expect(writeCancelAttempted).toBe(true);
+    expect(writeCloseAttempted).toBe(true);
+    expect(writeDeleteAttempted).toBe(true);
+
+    // 4. External AbortSignal mid-stream closes handle, cancels transfer, and cleans temp file.
+    const externalAbort = new AbortController();
+    let abortedCloseCount = 0;
+    let abortedDeleteCount = 0;
+    let abortedSignalObserved: AbortSignal | null | undefined;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        signal: externalAbort.signal,
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { abortedSignalObserved = signal; },
+          chunks: [new Uint8Array([1, 2]), new Uint8Array([3, 4]), new Uint8Array([5, 6])],
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => ({
+            writeBytes: async () => {
+              externalAbort.abort();
+            },
+            close: () => { abortedCloseCount++; },
+          }),
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => { abortedDeleteCount++; },
+      }),
+    ).rejects.toThrow(/cancelled/i);
+    expect(abortedSignalObserved?.aborted).toBe(true);
+    expect(abortedCloseCount).toBe(1);
+    expect(abortedDeleteCount).toBe(1);
   });
 
   it('classifies install statuses and filters remote catalogs accurately', () => {
