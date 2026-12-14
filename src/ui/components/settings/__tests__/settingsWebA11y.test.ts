@@ -6,6 +6,7 @@ import { CalorieTickRuler } from '../CalorieTickRuler';
 import { MacroPresets } from '../MacroPresets';
 import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
+import { PacksSection } from '../PacksSection';
 import { TargetsSection } from '../TargetsSection';
 import { NumericEditor } from '../../doop/InlineKeypad';
 
@@ -40,13 +41,62 @@ vi.mock('../../doop', () => ({
   NumericEditor: () => React.createElement('div', { 'data-testid': 'numeric-editor' }),
 }));
 
+vi.mock('expo-document-picker', () => ({
+  getDocumentAsync: async () => ({ canceled: true, assets: [] }),
+}));
+
 vi.mock('../../../../app/AppRuntimeContext', () => ({
   useAppRuntime: () => ({
     controller: {
       getDataResetGeneration: () => 0,
       estimateTargetPreview: () => null,
       saveGoal: async () => undefined,
+      subscribeDataReset: () => () => undefined,
     },
+  }),
+  usePacksManager: () => ({
+    runtime: {
+      notices: [],
+      controller: {
+        subscribeDataReset: () => () => undefined,
+        updatePreferences: async () => undefined,
+        setPackEnabled: async () => undefined,
+        setPackPriority: async () => undefined,
+      },
+      remotePacks: {
+        defaultCatalogUrl: 'https://github.com/dubeyKartikay/OpenCalorieTracker/releases/download/packs-v1/packs-catalog.v1.json',
+        fetchCatalog: async () => { throw new Error('unused'); },
+        downloadAndInstallPack: async () => { throw new Error('unused'); },
+        uninstallPack: async () => undefined,
+      },
+      importPackFromFile: async () => undefined,
+      importSampleCustomPack: async () => undefined,
+      uninstallPack: async () => undefined,
+    },
+    value: [
+      {
+        pack_id: 'custom-home-pack',
+        file_path: 'bundled:custom',
+        enabled: true,
+        priority: 100,
+        mounted: true,
+        foodCount: 12,
+        installed_at: '2026-12-10T00:00:00Z',
+        meta: {
+          pack_id: 'custom-home-pack',
+          name: 'Home Kitchen Pack',
+          version: '1.0.0',
+          kind: 'custom',
+          region: null,
+          license: 'CC0-1.0',
+          attribution_text: 'Local',
+          attribution_url: null,
+          schema_version: 2,
+        },
+      },
+    ],
+    error: null,
+    loading: false,
   }),
   useAction: () => ({
     busy: false,
@@ -286,5 +336,39 @@ describe('Settings Web ARIA output', () => {
     expect(html).toContain('Close keypad');
     expect(html).not.toContain('Confirm value');
     expect(html).not.toContain('Apply value');
+  });
+
+  it('renders PacksSection with a clear HTTPS-required notice for legacy HTTP sources while keeping installed packs intact', () => {
+    const basePreferences = {
+      onboardingCompleted: true,
+      ageConfirmed18Plus: true,
+      energyUnit: 'kcal' as const,
+      weightUnit: 'kg' as const,
+      leadMetric: 'calories' as const,
+      mealSections: ['Breakfast', 'Lunch', 'Dinner'],
+      healthNutritionWriteEnabled: false,
+      healthWeightReadEnabled: false,
+      allowLiveOffLookup: false,
+      aiModel: 'gpt-4.1-mini',
+      aiConsentAccepted: false,
+      packCatalogUrl: 'http://legacy.lan:8787/packs-catalog.v1.json',
+      dismissedBundledPackIds: [],
+    };
+
+    const legacyHtml = renderToStaticMarkup(
+      React.createElement(PacksSection, { preferences: basePreferences }),
+    );
+    expect(legacyHtml).toContain('Home Kitchen Pack');
+    expect(legacyHtml).toContain('legacy.lan:8787');
+    expect(legacyHtml).toContain('Custom food pack catalogs require HTTPS (https://).');
+    expect(legacyHtml).toContain('+ Import file');
+
+    const httpsHtml = renderToStaticMarkup(
+      React.createElement(PacksSection, {
+        preferences: { ...basePreferences, packCatalogUrl: 'https://packs.example.com/packs-catalog.v1.json' },
+      }),
+    );
+    expect(httpsHtml).toContain('packs.example.com');
+    expect(httpsHtml).not.toContain('Custom food pack catalogs require HTTPS');
   });
 });

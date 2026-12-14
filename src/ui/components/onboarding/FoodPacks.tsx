@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { usePacksManager, type useAction } from '../../../app/AppRuntimeContext';
-import { formatByteSize, type PackDownloadProgress, type RemotePackCatalog, type RemotePackEntry } from '../../../catalog/remotePacks';
+import {
+  formatByteSize,
+  isPackHttpsRequiredError,
+  type PackDownloadProgress,
+  type RemotePackCatalog,
+  type RemotePackEntry,
+} from '../../../catalog/remotePacks';
 import { hapticSelection } from '../../haptics';
 import { colors, fontFace, SCREEN_GUTTER, tabularNums } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
@@ -57,15 +63,23 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const [progress, setProgress] = useState<PackDownloadProgress | null>(null);
   const [failed, setFailed] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const download = useRef<AbortController | null>(null);
 
   // Only mounted after the user explicitly chooses to browse food packs.
   useEffect(() => {
     const request = new AbortController();
     remotePacks.fetchCatalog(url, request.signal).then(catalog => {
-      if (!request.signal.aborted) setCatalog(catalog);
-    }).catch(() => {
-      if (!request.signal.aborted) setCatalog(null);
+      if (!request.signal.aborted) {
+        setCatalogError(null);
+        setCatalog(catalog);
+      }
+    }).catch(err => {
+      if (!request.signal.aborted) {
+        setCatalogError(isPackHttpsRequiredError(err) ? err.message : null);
+        setCatalog(null);
+      }
     });
     const cancel = () => {
       request.abort();
@@ -74,6 +88,8 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
     const unsubscribe = controller.subscribeDataReset(() => {
       cancel();
       setCatalog(null);
+      setCatalogError(null);
+      setDownloadError(null);
     });
     return () => { cancel(); unsubscribe(); };
   }, [controller, remotePacks, url]);
@@ -102,20 +118,25 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
     if (pack !== global) setRegionId(pack.pack_id);
     if (expanded) scroll.current?.scrollTo({ y: 0, animated: true });
     setFailed(false);
+    setDownloadError(null);
     setExpanded(false);
   };
 
   const start = () => void action.run(async () => {
     if (!selected || !next || loading || download.current) return;
     setFailed(false);
+    setDownloadError(null);
     if (next === 'download' || next === 'update') {
       const abort = new AbortController();
       download.current = abort;
       try {
         await remotePacks.downloadAndInstallPack(selected, url, { signal: abort.signal, onProgress: setProgress });
         if (abort.signal.aborted) return;
-      } catch {
-        if (!abort.signal.aborted) setFailed(true);
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          setFailed(true);
+          setDownloadError(isPackHttpsRequiredError(err) ? err.message : null);
+        }
         return;
       } finally {
         download.current = null;
@@ -143,8 +164,12 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
         <Text accessibilityLiveRegion="polite" style={styles.note}>Finding food packs…</Text>
       </View> : !selected ? <View style={styles.status}>
         <DoopIcon name="database" size={32} color={colors.muted} />
-        <Text style={styles.name}>Food packs unavailable</Text>
-        <Text style={styles.note}>Try again or start tracking and download a pack later.</Text>
+        <Text style={styles.name}>{catalogError ? 'HTTPS required for food packs' : 'Food packs unavailable'}</Text>
+        <Text style={styles.note}>
+          {catalogError
+            ? `${catalogError} Update your catalog source in Settings or skip for now.`
+            : 'Try again or start tracking and download a pack later.'}
+        </Text>
       </View> : <>
         <View accessibilityRole="radiogroup" accessibilityLabel="Food pack" style={styles.options}>
           {visible.map(pack => {
@@ -191,7 +216,7 @@ function PackPicker({ catalogUrl, action, finish, retry }: Props & { retry: () =
       </>}
     </ScrollView>
     <View style={styles.footer}>
-      <ErrorMessage message={failed ? 'Download failed. Try again or get the pack later in Settings.' : action.error} />
+      <ErrorMessage message={downloadError ?? (failed ? 'Download failed. Try again or get the pack later in Settings.' : action.error)} />
       {progress && <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="Download"
         accessibilityValue={{ min: 0, max: 100, now: percent }}>
         <View style={[styles.fill, { width: `${percent}%` }]} />

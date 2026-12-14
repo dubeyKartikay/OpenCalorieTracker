@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, suggestMealName, sumNutrients } from '../domain';
 import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
-import { parseCalorieQuery, parseNutrientIntentQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
+import { normalizeCatalogUrl, parseCalorieQuery, parseNutrientIntentQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
 import type { FoodSourceRegistry, SearchOptions } from '../catalog';
 import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundle, foodKey, restoreBundle } from '../storage';
 import type { SqlDatabase } from '../storage';
@@ -573,11 +573,14 @@ export class AppController {
     return result;
   }
   async updatePreferences(patch: Partial<AppPreferences>) {
-    if (patch.aiConsentAccepted === false) {
+    const normalizedPatch = patch.packCatalogUrl !== undefined && patch.packCatalogUrl !== null
+      ? { ...patch, packCatalogUrl: normalizeCatalogUrl(patch.packCatalogUrl) }
+      : patch;
+    if (normalizedPatch.aiConsentAccepted === false) {
       this.invalidateAIConsent();
     }
-    const value = await this.deps.userDb.withTransactionAsync(tx => writePreferences(tx, patch));
-    if (patch.healthNutritionWriteEnabled) await this.flushPendingHealthDeletes();
+    const value = await this.deps.userDb.withTransactionAsync(tx => writePreferences(tx, normalizedPatch));
+    if (normalizedPatch.healthNutritionWriteEnabled) await this.flushPendingHealthDeletes();
     this.refresh(); return value;
   }
   async completeOnboarding(input: { ageConfirmed18Plus: true; goal: Omit<GoalPeriod, 'id' | 'effective_from_date'>; energyUnit?: AppPreferences['energyUnit']; weightUnit?: AppPreferences['weightUnit'] }) {
