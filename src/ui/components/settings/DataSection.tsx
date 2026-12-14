@@ -1,4 +1,5 @@
 import * as DocumentPicker from 'expo-document-picker';
+import { Link } from 'expo-router';
 import { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, G, Line, Text as SvgText } from 'react-native-svg';
@@ -350,6 +351,16 @@ export function DataSection({ preferences }: DataSectionProps) {
 
   return (
     <View>
+      <Link href="https://dubeykartikay.com/opencalorietracker/privacy/" asChild>
+        <Pressable
+          accessibilityRole="link"
+          style={({ pressed }) => [styles.privacyLink, pressed && styles.privacyLinkPressed]}
+        >
+          <Text style={styles.privacyLinkText}>Privacy Policy</Text>
+          <DoopIcon name="external" size={16} color={colors.accent} />
+        </Pressable>
+      </Link>
+
       {/* Top 2-pill mode switch: Wires | Vault */}
       <View style={styles.topRow}>
         <BarePill
@@ -778,6 +789,21 @@ export function DataSection({ preferences }: DataSectionProps) {
 }
 
 const styles = StyleSheet.create({
+  privacyLink: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  privacyLinkPressed: {
+    opacity: 0.7,
+  },
+  privacyLinkText: {
+    ...fontFace('bold'),
+    fontSize: 15,
+    color: colors.accent,
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
