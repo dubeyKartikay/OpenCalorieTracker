@@ -20,13 +20,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 5
 
       - name: Verify exact combined candidate source (no product edits)
         run: |
+          CANDIDATE="40c0c720356f1eaf94857d3bd7c7ef8734c5278d"
           echo "QA commit: $(git rev-parse HEAD)"
-          echo "Candidate parent: $(git rev-parse HEAD~1)"
-          echo "Candidate parent tree: $(git rev-parse 'HEAD~1^{tree}')"
-          git diff --stat HEAD~1..HEAD
+          echo "Candidate base: $(git rev-parse "$CANDIDATE")"
+          echo "Candidate tree: $(git rev-parse "${CANDIDATE}^{tree}")"
+          git diff --stat "${CANDIDATE}..HEAD"
+          changed="$(git diff --name-only "${CANDIDATE}..HEAD" | grep -Ev '^(\.github/workflows/qa-android-candidate\.yml|scripts/qa-android-emulator-smoke\.py)$' || true)"
+          if [[ -n "$changed" ]]; then
+            echo "Unexpected product edits detected:"
+            echo "$changed"
+            exit 1
+          fi
 
       - name: Setup Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -44,8 +52,8 @@ jobs:
         run: |
           ls -la /dev/kvm
           sudo chmod 666 /dev/kvm
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-37.0' \
             'build-tools;37.0.0' \
             'ndk;27.1.12297006' \
@@ -67,12 +75,28 @@ jobs:
 
       - name: Boot fresh isolated API 35 x86_64 emulator with KVM
         run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
-            --force \
-            --name qa_api35 \
-            --package 'system-images;android-35;google_apis;x86_64' \
-            --device pixel_6
+          AVD_DEVICE=""
+          for candidate_dev in pixel_6 pixel_7 pixel_5 pixel_4 pixel; do
+            if "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list device -c | grep -Fxq "$candidate_dev"; then
+              AVD_DEVICE="$candidate_dev"
+              break
+            fi
+          done
+          echo "Selected AVD device profile: ${AVD_DEVICE:-default}"
+          if [[ -n "$AVD_DEVICE" ]]; then
+            echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+              --force \
+              --name qa_api35 \
+              --package 'system-images;android-35;google_apis;x86_64' \
+              --device "$AVD_DEVICE"
+          else
+            echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+              --force \
+              --name qa_api35 \
+              --package 'system-images;android-35;google_apis;x86_64'
+          fi
 
           "$ANDROID_HOME/emulator/emulator" \
             -avd qa_api35 \
@@ -123,11 +147,14 @@ jobs:
           adb install -r android/app/build/outputs/apk/release/app-release.apk
 
       - name: Run isolated Android UI verification harness
-        run: python3 scripts/qa-android-emulator-smoke.py
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          python3 scripts/qa-android-emulator-smoke.py
 
       - name: Tear down emulator
         if: always()
         run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           if [[ "${{ job.status }}" != "success" ]]; then
             echo "=== Recent app/ReactNativeJS logcat ==="
             adb logcat -d -t 120 | grep -E 'ReactNativeJS|AndroidRuntime|ActivityTaskManager|OpenCalorie' || true
