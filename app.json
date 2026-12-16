@@ -18,7 +18,11 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#1a1b26"
-      }
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA"
+      ]
     },
     "plugins": [
       [
@@ -53,6 +57,7 @@
       "./modules/oct-speech/app.plugin.js",
       "./plugins/withWindowsCmake.js",
       "./plugins/withDisableAndroidBackup.js",
+      "./plugins/withReleaseSigning.js",
       "expo-status-bar",
       "expo-asset",
       "expo-secure-store",
@@ -61,6 +66,14 @@
     "web": {
       "bundler": "metro",
       "favicon": "./assets/icon.png"
+    },
+    "extra": {
+      "router": {
+        "root": "./app",
+        "asyncRoutes": {
+          "web": true
+        }
+      }
     }
   }
 }

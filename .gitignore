@@ -19,6 +19,15 @@ coverage/
 .opencode/secrets/
 /opencode.json
 
+# Android signing keys & Google Play credentials (never commit)
+*.keystore
+*.jks
+*.p12
+pepk.jar
+output.zip
+encryption_public_key.pem
+*play-service-account*.json
+
 # Large local scrape / OCR / release-only pack binaries (distributed via GitHub Releases, not git)
 /raw/
 /work/

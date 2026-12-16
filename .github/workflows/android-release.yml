@@ -1,0 +1,198 @@
+name: Android release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - '!*-*'
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Google Play track to publish the AAB to
+        type: choice
+        default: production
+        options:
+          - internal
+          - beta
+          - production
+      status:
+        description: Google Play release status
+        type: choice
+        default: draft
+        options:
+          - draft
+          - completed
+          - auto
+
+concurrency:
+  group: android-play-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify signing and Google Play secrets
+        env:
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          missing=()
+          for name in \
+            ANDROID_UPLOAD_KEYSTORE_BASE64 \
+            ANDROID_UPLOAD_KEYSTORE_PASSWORD \
+            ANDROID_UPLOAD_KEY_ALIAS \
+            ANDROID_UPLOAD_KEY_PASSWORD \
+            GOOGLE_PLAY_SERVICE_ACCOUNT_JSON; do
+            if [[ -z "${!name}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required GitHub repository secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Resolve release metadata and next Play versionCode
+        id: meta
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          package_name="$(node -p "require('./app.json').expo.android.package")"
+          version="$(node -p "require('./app.json').expo.version")"
+          pkg_version="$(node -p "require('./package.json').version")"
+          base_code="$(node -p "require('./app.json').expo.android.versionCode")"
+
+          if [[ "$version" != "$pkg_version" ]]; then
+            echo "::error::Version mismatch: app.json ($version) != package.json ($pkg_version)"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            if [[ "$tag" != "v${version}" ]]; then
+              echo "::error::Tag ($tag) does not match app.json version (v${version})"
+              exit 1
+            fi
+          else
+            tag="v${version}"
+          fi
+
+          next_code="$(node scripts/play-release.mjs next-version-code \
+            --package "$package_name" \
+            --min-version-code "$base_code")"
+
+          track="${{ inputs.track || 'production' }}"
+          status="${{ inputs.status || 'draft' }}"
+
+          {
+            echo "package_name=$package_name"
+            echo "version=$version"
+            echo "version_code=$next_code"
+            echo "tag=$tag"
+            echo "track=$track"
+            echo "status=$status"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+
+      - name: Generate Android project
+        run: |
+          npm ci
+          npx --no-install expo prebuild --platform android --no-install
+
+      - name: Build upload-signed release AAB
+        working-directory: android
+        env:
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          OCT_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          OCT_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          OCT_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          OCT_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          OCT_ANDROID_VERSION_NAME: ${{ steps.meta.outputs.version }}
+        run: |
+          keystore_path="$RUNNER_TEMP/upload.keystore"
+          printf '%s' "$ANDROID_UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$keystore_path"
+          chmod 600 "$keystore_path"
+          export OCT_UPLOAD_KEYSTORE_PATH="$keystore_path"
+          bash ./gradlew --no-daemon app:bundleRelease
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.keystore"
+
+      - name: Upload AAB to Google Play and fetch Play-signed universal APK
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          ANDROID_PLAY_CERT_SHA256: ${{ vars.ANDROID_PLAY_CERT_SHA256 }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          apk="OpenCalorieTracker-${tag}.apk"
+
+          args=(
+            scripts/play-release.mjs
+            publish-and-fetch-apk
+            --package "${{ steps.meta.outputs.package_name }}"
+            --aab android/app/build/outputs/bundle/release/app-release.aab
+            --track "${{ steps.meta.outputs.track }}"
+            --status "${{ steps.meta.outputs.status }}"
+            --release-name "${{ steps.meta.outputs.version }}"
+            --out "$apk"
+          )
+          if [[ -n "$ANDROID_PLAY_CERT_SHA256" ]]; then
+            args+=(--expected-cert-sha256 "$ANDROID_PLAY_CERT_SHA256")
+          fi
+
+          node "${args[@]}"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify -v --print-certs "$apk"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          version_code="${{ steps.meta.outputs.version_code }}"
+          track="${{ steps.meta.outputs.track }}"
+          apk="OpenCalorieTracker-${tag}.apk"
+
+          sha256sum "$apk" > "$apk.sha256"
+
+          if is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"; then
+            if [[ "$is_draft" == 'false' ]]; then
+              gh release upload "$tag" "$apk" "$apk.sha256" --clobber
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --generate-notes \
+              --target "$GITHUB_SHA" --title "$tag" \
+              --notes "Play-signed universal Android APK (versionCode ${version_code}, Play track: ${track}) built from ${GITHUB_SHA}."
+          fi
+
+          gh release upload "$tag" "$apk" "$apk.sha256" --clobber
+          gh release edit "$tag" --draft=false --latest
