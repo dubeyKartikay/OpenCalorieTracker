@@ -3,8 +3,10 @@ import { Asset } from 'expo-asset';
 import {
   DEFAULT_PACK_CATALOG_URL,
   downloadVerifyAndInstallPack,
+  fetchHttpsPackResource,
   fetchRemotePackCatalog,
   FoodSourceRegistry,
+  streamPackResponseBody,
   validatePackDatabase,
   type RemotePackManager,
 } from '../catalog';
@@ -22,6 +24,32 @@ const bundledWebByPackId: Record<string, { module: number; filePath: string }> =
   'custom-home-pack': { module: custom, filePath: 'bundled:custom' },
 };
 const bundledWebByPath = new Map(Object.values(bundledWebByPackId).map(entry => [entry.filePath, entry]));
+
+async function fetchRemoteHttpsBytes(
+  url: string,
+  signal?: AbortSignal,
+  onProgress?: (bytesWritten: number, totalBytes: number) => void,
+) {
+  const response = await fetchHttpsPackResource(url, { signal });
+  if (!response.ok) {
+    void response.body?.cancel?.().catch(() => {});
+    throw new Error(`Food pack could not be loaded (HTTP ${response.status})`);
+  }
+  const chunks: Uint8Array[] = [];
+  const { bytesWritten } = await streamPackResponseBody(
+    response,
+    chunk => { chunks.push(chunk); },
+    { signal, onProgress },
+  );
+  if (chunks.length === 1) return chunks[0]!;
+  const result = new Uint8Array(bytesWritten);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
 
 async function fetchBytes(uri: string, signal?: AbortSignal, onProgress?: (bytesWritten: number, totalBytes: number) => void) {
   const response = await fetch(uri, signal ? { signal } : undefined);
@@ -141,7 +169,7 @@ export async function bootstrap(): Promise<AppRuntime> {
           catalogUrl,
           {
             downloadToTemp: async (url, dlOptions) => {
-              const bytes = await fetchBytes(url, dlOptions.signal, dlOptions.onProgress);
+              const bytes = await fetchRemoteHttpsBytes(url, dlOptions.signal, dlOptions.onProgress);
               const token = `tmp:${generateId()}`;
               pendingWebBytes.set(token, bytes);
               return {
