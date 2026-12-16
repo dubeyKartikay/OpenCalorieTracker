@@ -98,12 +98,16 @@ module.exports = function withReleaseSigning(config) {
     // Always regenerate the managed versionCode/versionName block on every prebuild pass so
     // repeated Expo prebuild runs cannot reset versionCode back to a static literal.
     contents = contents.replace(/\r?\n[ \t]*\/\/ oct-release-version-code(?=\r?\n)/g, '');
+    contents = contents.replace(/\r?\n[ \t]*def octResolvedVersionCode =[^\r\n]*/g, '');
+    contents = contents.replace(/\r?\n[ \t]*if \(octResolvedVersionCode < 1 \|\| octResolvedVersionCode > 2100000000\) \{ throw new GradleException\([^\r\n]+\) \}/g, '');
     contents = replaceOnceOrThrow(
       contents,
       /(\r?\n[ \t]*)versionCode[ \t]+[^\r\n]+(\r?\n[ \t]*)versionName[ \t]+[^\r\n]+/,
       (_, indent1, indent2) =>
         `${indent1}${VERSION_CODE_MARKER}` +
-        `${indent1}versionCode ((System.getenv('OCT_ANDROID_VERSION_CODE') ?: findProperty('octVersionCode') ?: '${configuredVersionCode}') as Integer)` +
+        `${indent1}def octResolvedVersionCode = ((System.getenv('OCT_ANDROID_VERSION_CODE') ?: findProperty('octVersionCode') ?: '${configuredVersionCode}').toString().trim() as Long)` +
+        `${indent1}if (octResolvedVersionCode < 1 || octResolvedVersionCode > 2100000000) { throw new GradleException("Invalid Android versionCode: \${octResolvedVersionCode} (must be 1..2100000000)") }` +
+        `${indent1}versionCode (octResolvedVersionCode as Integer)` +
         `${indent2}versionName (System.getenv('OCT_ANDROID_VERSION_NAME') ?: findProperty('octVersionName') ?: "${configuredVersionName}").toString()`,
       'defaultConfig versionCode/versionName',
     );

@@ -68,6 +68,19 @@ export function parseOptionalSha256(raw, flagName) {
   return hex;
 }
 
+export function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
+  if (!headerValue) return null;
+  const trimmed = String(headerValue).trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isNaN(parsedDate)) {
+    return Math.max(0, parsedDate - nowMs);
+  }
+  return null;
+}
+
 export function isDraftAppRestrictionError(message) {
   return /only releases with status draft may be created on draft app/i.test(String(message ?? ''));
 }
@@ -75,62 +88,6 @@ export function isDraftAppRestrictionError(message) {
 export function isChangesAlreadyInReviewError(message, responseBody = '') {
   const combined = `${message ?? ''}\n${responseBody ?? ''}`;
   return /CHANGES_ALREADY_IN_REVIEW|already have changes in review/i.test(combined);
-}
-
-export function resolveReleasePlan({
-  bundles = [],
-  apks = [],
-  tracks = [],
-  targetTrack,
-  releaseName,
-  tagPrefix,
-  minVersionCode,
-}) {
-  let matching = null;
-  for (const trackObj of tracks) {
-    const trackName = trackObj?.track ?? '';
-    for (const release of trackObj?.releases ?? []) {
-      const name = String(release?.name ?? '');
-      const codes = (release?.versionCodes ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-      if (codes.length === 0) continue;
-
-      if (releaseName && name === releaseName) {
-        if (trackName === targetTrack) {
-          matching = {
-            found: true,
-            versionCode: Math.max(...codes),
-            track: trackName,
-            status: release.status ?? 'draft',
-            releaseName: name,
-          };
-        }
-      } else if (tagPrefix && name.startsWith(tagPrefix)) {
-        throw new FatalPlayError(
-          `Google Play already has a release for tag prefix "${tagPrefix}" with a different commit (${name}, versionCode=${Math.max(...codes)}, track=${trackName}). Refusing to upload a conflicting build under the same tag.`,
-        );
-      }
-    }
-  }
-
-  if (matching) {
-    return matching;
-  }
-
-  const maxPlayCode = computeMaxVersionCode({ bundles, apks, tracks });
-  const nextCode = Math.max(minVersionCode, maxPlayCode + 1);
-  if (nextCode > MAX_VERSION_CODE) {
-    throw new FatalPlayError(
-      `Allocated versionCode (${nextCode}) exceeds Google Play's maximum allowed versionCode (${MAX_VERSION_CODE}).`,
-    );
-  }
-  return {
-    found: false,
-    versionCode: nextCode,
-    maxPlayVersionCode: maxPlayCode,
-    track: targetTrack,
-    status: 'new',
-    releaseName,
-  };
 }
 
 export function computeMaxVersionCode({ bundles = [], apks = [], tracks = [] }) {
@@ -158,35 +115,125 @@ export function computeMaxVersionCode({ bundles = [], apks = [], tracks = [] }) 
   return maxCode;
 }
 
-export function pickUniversalApk(generatedApks = [], expectedCertSha256 = '') {
-  const candidates = generatedApks.filter((entry) => entry?.generatedUniversalApk?.downloadId);
-  if (candidates.length === 0) return null;
+export function resolveReleasePlan({
+  bundles = [],
+  apks = [],
+  tracks = [],
+  targetTrack,
+  releaseName,
+  tagPrefix,
+  minVersionCode,
+}) {
+  const exactOnTarget = [];
+  const exactElsewhere = [];
+
+  for (const trackObj of tracks) {
+    const trackName = trackObj?.track ?? '';
+    for (const release of trackObj?.releases ?? []) {
+      const name = String(release?.name ?? '');
+      const codes = (release?.versionCodes ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      if (codes.length === 0) continue;
+
+      if (releaseName && name === releaseName) {
+        if (codes.length !== 1) {
+          throw new FatalPlayError(
+            `Google Play release "${name}" on track="${trackName}" has multiple versionCodes (${codes.join(',')}); cannot safely resume or attach automatically.`,
+          );
+        }
+        const entry = {
+          versionCode: codes[0],
+          track: trackName,
+          status: release.status ?? 'draft',
+          releaseName: name,
+        };
+        if (trackName === targetTrack) exactOnTarget.push(entry);
+        else exactElsewhere.push(entry);
+      } else if (tagPrefix && name.startsWith(tagPrefix)) {
+        throw new FatalPlayError(
+          `Google Play already has a release for tag prefix "${tagPrefix}" with a different commit (${name}, versionCode=${Math.max(...codes)}, track=${trackName}). Refusing to upload a conflicting build under the same tag.`,
+        );
+      }
+    }
+  }
+
+  const allMatches = [...exactOnTarget, ...exactElsewhere];
+  const uniqueCodes = [...new Set(allMatches.map((m) => m.versionCode))];
+  if (uniqueCodes.length > 1) {
+    throw new FatalPlayError(
+      `Ambiguous Google Play state for "${releaseName}": found multiple distinct versionCodes (${uniqueCodes.join(', ')}) across tracks.`,
+    );
+  }
+
+  if (exactOnTarget.length > 0) {
+    const chosen = exactOnTarget[0];
+    return {
+      mode: 'resume',
+      found: true,
+      versionCode: chosen.versionCode,
+      track: targetTrack,
+      sourceTrack: targetTrack,
+      status: chosen.status,
+      releaseName: chosen.releaseName,
+    };
+  }
+
+  if (exactElsewhere.length > 0) {
+    const chosen = exactElsewhere[0];
+    return {
+      mode: 'attach',
+      found: true,
+      versionCode: chosen.versionCode,
+      track: targetTrack,
+      sourceTrack: chosen.track,
+      status: chosen.status,
+      releaseName: chosen.releaseName,
+    };
+  }
+
+  const maxPlayCode = computeMaxVersionCode({ bundles, apks, tracks });
+  const nextCode = Math.max(minVersionCode, maxPlayCode + 1);
+  if (nextCode > MAX_VERSION_CODE) {
+    throw new FatalPlayError(
+      `Allocated versionCode (${nextCode}) exceeds Google Play's maximum allowed versionCode (${MAX_VERSION_CODE}).`,
+    );
+  }
+  return {
+    mode: 'upload',
+    found: false,
+    versionCode: nextCode,
+    maxPlayVersionCode: maxPlayCode,
+    track: targetTrack,
+    sourceTrack: null,
+    status: 'new',
+    releaseName,
+  };
+}
+
+export function selectUniversalApkCandidates(generatedApks = [], expectedCertSha256 = '') {
+  const candidates = generatedApks
+    .filter((entry) => entry?.generatedUniversalApk?.downloadId)
+    .map((entry) => ({
+      downloadId: entry.generatedUniversalApk.downloadId,
+      certificateSha256Hash: entry.certificateSha256Hash ?? '',
+    }));
+  if (candidates.length === 0) return [];
 
   const expected = normalizeHex(expectedCertSha256);
   if (expected) {
-    const matched = candidates.find((entry) => normalizeHex(entry.certificateSha256Hash) === expected);
-    if (!matched) {
+    const matched = candidates.filter((entry) => normalizeHex(entry.certificateSha256Hash) === expected);
+    if (matched.length === 0) {
       const seen = candidates.map((entry) => entry.certificateSha256Hash || '(unknown)').join(', ');
       throw new FatalPlayError(
         `Play generated universal APK(s), but none matched expected SHA-256 ${expected}. Observed certificates: ${seen}`,
       );
     }
-    return {
-      downloadId: matched.generatedUniversalApk.downloadId,
-      certificateSha256Hash: matched.certificateSha256Hash ?? '',
-      allCertificates: candidates.map((entry) => entry.certificateSha256Hash ?? ''),
-    };
+    return matched;
   }
 
-  const chosen = candidates[0];
-  return {
-    downloadId: chosen.generatedUniversalApk.downloadId,
-    certificateSha256Hash: chosen.certificateSha256Hash ?? '',
-    allCertificates: candidates.map((entry) => entry.certificateSha256Hash ?? ''),
-  };
+  return candidates;
 }
 
-export function mergeDraftReleaseIntoTrack(existingReleases = [], newRelease, { replaceDraft = false } = {}) {
+export function mergeDraftReleaseIntoTrack(existingReleases = [], newRelease, { replaceDraftPattern = null } = {}) {
   const targetCode = String(newRelease.versionCodes[0]);
   const inProgress = existingReleases.find((release) => release?.status === 'inProgress');
   if (inProgress) {
@@ -200,15 +247,16 @@ export function mergeDraftReleaseIntoTrack(existingReleases = [], newRelease, { 
     if (!release) continue;
     const codes = (release.versionCodes ?? []).map(String);
     if (release.status === 'draft') {
-      if (codes.includes(targetCode)) {
+      if (codes.length === 1 && codes[0] === targetCode) {
         continue;
       }
-      if (!replaceDraft) {
-        throw new FatalPlayError(
-          `Track already has an existing draft release (versionCodes=${codes.join(',')}, name=${release.name ?? 'unnamed'}). Finish or discard it in Play Console, or pass --replace-draft true.`,
-        );
+      const existingName = String(release.name ?? '');
+      if (replaceDraftPattern && replaceDraftPattern.test(existingName)) {
+        continue;
       }
-      continue;
+      throw new FatalPlayError(
+        `Track already has a non-replaceable draft release (versionCodes=${codes.join(',')}, name="${existingName || 'unnamed'}"). Finish or discard it in Play Console before continuing.`,
+      );
     }
     preserved.push(release);
   }
@@ -218,26 +266,50 @@ export function mergeDraftReleaseIntoTrack(existingReleases = [], newRelease, { 
 
 export function buildPromotedTrackReleases(existingReleases = [], versionCode, releaseName) {
   const targetCode = String(versionCode);
-  const inProgress = existingReleases.find((release) => release?.status === 'inProgress');
-  if (inProgress) {
+
+  const blockingRollout = existingReleases.find(
+    (release) => release?.status === 'inProgress' || release?.status === 'halted',
+  );
+  if (blockingRollout) {
     throw new FatalPlayError(
-      `Cannot promote versionCode=${targetCode} while an active staged rollout (status="inProgress", versionCodes=${(inProgress.versionCodes ?? []).join(',')}) is present on this track.`,
+      `Cannot promote versionCode=${targetCode} while a "${blockingRollout.status}" rollout (versionCodes=${(blockingRollout.versionCodes ?? []).join(',')}) is present on this track.`,
     );
   }
 
-  const alreadyCompleted = existingReleases.find(
-    (release) => release?.status === 'completed' && (release.versionCodes ?? []).map(String).includes(targetCode),
-  );
-  if (alreadyCompleted) {
+  const completedReleases = existingReleases.filter((release) => release?.status === 'completed');
+  const alreadyCompleted = completedReleases.find((release) => {
+    const codes = (release.versionCodes ?? []).map(String);
+    return codes.length === 1 && codes[0] === targetCode;
+  });
+  if (alreadyCompleted && completedReleases.length === 1) {
     return { alreadyCompleted: true, releases: existingReleases };
   }
 
-  const matchingDraft = existingReleases.find(
+  if (completedReleases.length > 1) {
+    throw new FatalPlayError(
+      `Cannot promote versionCode=${targetCode}: track has ${completedReleases.length} active completed releases; cannot safely decide which cohorts to retire.`,
+    );
+  }
+  if (completedReleases.length === 1 && (completedReleases[0].versionCodes ?? []).length > 1) {
+    throw new FatalPlayError(
+      `Cannot promote versionCode=${targetCode}: existing completed release retains multiple versionCodes (${completedReleases[0].versionCodes.join(',')}); promote manually in Play Console to preserve required cohorts.`,
+    );
+  }
+
+  const matchingDrafts = existingReleases.filter(
     (release) => release?.status === 'draft' && (release.versionCodes ?? []).map(String).includes(targetCode),
   );
-  if (!matchingDraft) {
+  if (matchingDrafts.length !== 1) {
     throw new FatalPlayError(
-      `Cannot promote versionCode=${targetCode}: no matching draft release was found on this track.`,
+      `Cannot promote versionCode=${targetCode}: expected exactly 1 matching draft release on this track (found ${matchingDrafts.length}).`,
+    );
+  }
+
+  const matchingDraft = matchingDrafts[0];
+  const draftCodes = (matchingDraft.versionCodes ?? []).map(String);
+  if (draftCodes.length !== 1 || draftCodes[0] !== targetCode) {
+    throw new FatalPlayError(
+      `Cannot promote versionCode=${targetCode}: matching draft contains multiple versionCodes (${draftCodes.join(',')}); refusing to drop retained artifacts.`,
     );
   }
 
@@ -254,6 +326,13 @@ export function buildPromotedTrackReleases(existingReleases = [], versionCode, r
   return { alreadyCompleted: false, releases: [promoted, ...remainingDrafts] };
 }
 
+function classifySignerRole(label) {
+  if (/^Source\s+Stamp\s+Signer\b/i.test(label)) return 'source-stamp';
+  if (/^V3\.2\s+Hybrid\s+Classical\s+Signer\b/i.test(label)) return 'v32-classical';
+  if (/^V3\.2\s+Hybrid\s+PQC\s+Signer\b/i.test(label)) return 'v32-pqc';
+  return 'app-fallback';
+}
+
 export function parseApksignerOutput(stdout) {
   const lines = String(stdout ?? '').split(/\r?\n/);
   const schemes = {
@@ -265,72 +344,88 @@ export function parseApksignerOutput(stdout) {
     v4: false,
   };
 
-  const signers = [];
-  let currentSigner = null;
+  const signersByKey = new Map();
+  let activeKey = null;
 
-  const flushSigner = () => {
-    if (currentSigner && (currentSigner.sha256 || currentSigner.algorithm || currentSigner.dn)) {
-      signers.push(currentSigner);
+  const getOrCreateSigner = (rawLabel) => {
+    const label = rawLabel.trim().replace(/:$/, '').trim();
+    const key = label.toLowerCase().replace(/\s+/g, ' ');
+    let signer = signersByKey.get(key);
+    if (!signer) {
+      signer = {
+        label,
+        role: classifySignerRole(label),
+        isSourceStamp: classifySignerRole(label) === 'source-stamp',
+        dn: '',
+        sha256: '',
+        algorithm: '',
+        keySizeBits: null,
+      };
+      signersByKey.set(key, signer);
     }
-    currentSigner = null;
+    return { key, signer };
+  };
+
+  const applyField = (signer, field, value) => {
+    const f = field.toLowerCase();
+    if (f === 'certificate dn') signer.dn = value.trim();
+    else if (f === 'certificate sha-256 digest') signer.sha256 = normalizeHex(value);
+    else if (f === 'key algorithm') signer.algorithm = value.trim();
+    else if (f === 'key size (bits)') {
+      const n = Number(value.trim());
+      if (Number.isInteger(n)) signer.keySizeBits = n;
+    }
   };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
 
-    if (/^Verified using v1 scheme\b.*:\s*true$/i.test(line)) schemes.v1 = true;
-    else if (/^Verified using v2 scheme\b.*:\s*true$/i.test(line)) schemes.v2 = true;
-    else if (/^Verified using v3 scheme\b.*:\s*true$/i.test(line)) schemes.v3 = true;
-    else if (/^Verified using v3\.1 scheme\b.*:\s*true$/i.test(line)) schemes.v31 = true;
-    else if (/^Verified using v3\.2 scheme\b.*:\s*true$/i.test(line)) schemes.v32 = true;
-    else if (/^Verified using v4 scheme\b.*:\s*true$/i.test(line)) schemes.v4 = true;
+    if (/^Verified using v1 scheme\b.*:\s*true$/i.test(line)) { schemes.v1 = true; continue; }
+    if (/^Verified using v2 scheme\b.*:\s*true$/i.test(line)) { schemes.v2 = true; continue; }
+    if (/^Verified using v3 scheme\b.*:\s*true$/i.test(line)) { schemes.v3 = true; continue; }
+    if (/^Verified using v3\.1 scheme\b.*:\s*true$/i.test(line)) { schemes.v31 = true; continue; }
+    if (/^Verified using v3\.2 scheme\b.*:\s*true$/i.test(line)) { schemes.v32 = true; continue; }
+    if (/^Verified using v4 scheme\b.*:\s*true$/i.test(line)) { schemes.v4 = true; continue; }
 
-    const sectionMatch = line.match(/^(V3\.2\s+Hybrid\s+(?:Classical|PQC)\s+Signer|Signer\s+#\d+)\b/i);
-    if (sectionMatch) {
-      const label = sectionMatch[1];
-      if (!currentSigner || currentSigner.label !== label) {
-        flushSigner();
-        currentSigner = {
-          label,
-          dn: '',
-          sha256: '',
-          algorithm: '',
-          keySizeBits: null,
-        };
-      }
-    }
-
-    const dnMatch = line.match(/certificate DN:\s*(.+)$/i);
-    if (dnMatch) {
-      if (!currentSigner) currentSigner = { label: 'Signer', dn: '', sha256: '', algorithm: '', keySizeBits: null };
-      currentSigner.dn = dnMatch[1].trim();
+    // 1. Inline-prefixed field line, e.g.:
+    //    "Signer #1 certificate DN: ..."
+    //    "V3.1 Signer #1 certificate SHA-256 digest: ..."
+    //    "Source Stamp Signer certificate DN: ..."
+    const prefixedField = line.match(
+      /^(.+?)\s+(certificate DN|certificate SHA-256 digest|certificate SHA-1 digest|certificate MD5 digest|key algorithm|key size \(bits\)):\s*(.+)$/i,
+    );
+    if (prefixedField) {
+      const { key, signer } = getOrCreateSigner(prefixedField[1]);
+      activeKey = key;
+      applyField(signer, prefixedField[2], prefixedField[3]);
       continue;
     }
 
-    const sha256Match = line.match(/certificate SHA-256 digest:\s*([a-f0-9:]+)/i);
-    if (sha256Match) {
-      if (!currentSigner) currentSigner = { label: 'Signer', dn: '', sha256: '', algorithm: '', keySizeBits: null };
-      currentSigner.sha256 = normalizeHex(sha256Match[1]);
+    // 2. Standalone section header line, e.g.:
+    //    "V3.2 Hybrid Classical Signer: (minSdkVersion=37, maxSdkVersion=2147483647)"
+    //    "V3.2 Hybrid PQC Signer: (minSdkVersion=37, maxSdkVersion=2147483647)"
+    //    "V3.1 Signer #1:" / "V3.0 Signer:" / "Source Stamp Signer:"
+    const headerMatch = line.match(
+      /^((?:V\d+(?:\.\d+)?(?:\s+Hybrid\s+(?:Classical|PQC))?|Source\s+Stamp)\s+Signer(?:\s+#\d+)?|Signer\s+#\d+)\s*(?::|$)/i,
+    );
+    if (headerMatch) {
+      const { key } = getOrCreateSigner(headerMatch[1]);
+      activeKey = key;
       continue;
     }
 
-    const algMatch = line.match(/key algorithm:\s*(.+)$/i);
-    if (algMatch) {
-      if (!currentSigner) currentSigner = { label: 'Signer', dn: '', sha256: '', algorithm: '', keySizeBits: null };
-      currentSigner.algorithm = algMatch[1].trim();
-      continue;
-    }
-
-    const sizeMatch = line.match(/key size \(bits\):\s*(\d+)/i);
-    if (sizeMatch) {
-      if (!currentSigner) currentSigner = { label: 'Signer', dn: '', sha256: '', algorithm: '', keySizeBits: null };
-      currentSigner.keySizeBits = Number(sizeMatch[1]);
+    // 3. Unprefixed field line belonging to the current section header
+    const bareField = line.match(
+      /^(certificate DN|certificate SHA-256 digest|certificate SHA-1 digest|certificate MD5 digest|key algorithm|key size \(bits\)):\s*(.+)$/i,
+    );
+    if (bareField && activeKey) {
+      const signer = signersByKey.get(activeKey);
+      if (signer) applyField(signer, bareField[1], bareField[2]);
     }
   }
-  flushSigner();
 
-  return { schemes, signers };
+  return { schemes, signers: [...signersByKey.values()] };
 }
 
 export function validateParsedApksigner(parsed, {
@@ -339,23 +434,32 @@ export function validateParsedApksigner(parsed, {
   expectedPqcSha256 = '',
 } = {}) {
   const { schemes, signers } = parsed;
+  const appSigners = signers.filter((s) => !s.isSourceStamp);
+
+  if (appSigners.length === 0) {
+    throw new Error('apksigner output did not report any app signer certificates.');
+  }
 
   if (!schemes.v2 && !schemes.v3 && !schemes.v31) {
     throw new Error('APK is missing a classical fallback signature (expected v2, v3, or v3.1 verification).');
   }
 
-  for (const signer of signers) {
+  for (const signer of appSigners) {
     if (/CN\s*=\s*Android Debug/i.test(signer.dn)) {
-      throw new Error(`APK is signed with a debug certificate (${signer.dn}).`);
+      throw new Error(`APK contains an Android Debug certificate in ${signer.label} (${signer.dn}).`);
     }
   }
 
-  const pqcSigners = signers.filter(
-    (signer) => /\bML-DSA\b/i.test(signer.algorithm) || /\bPQC\b/i.test(signer.label),
+  const isClassicalAlg = (alg) => /^(RSA|EC|ECDSA)$/i.test(String(alg ?? '').trim());
+  const isPqcAlg = (alg) => /\bML-DSA\b/i.test(String(alg ?? '').trim());
+
+  const hybridClassical = appSigners.filter(
+    (s) => s.role === 'v32-classical' && isClassicalAlg(s.algorithm) && /^[a-f0-9]{64}$/.test(s.sha256),
   );
-  const classicalSigners = signers.filter(
-    (signer) => /^(RSA|EC|ECDSA)$/i.test(signer.algorithm) || /\bClassical\b/i.test(signer.label),
+  const hybridPqc = appSigners.filter(
+    (s) => s.role === 'v32-pqc' && isPqcAlg(s.algorithm) && /^[a-f0-9]{64}$/.test(s.sha256),
   );
+  const classicalAppSigners = appSigners.filter((s) => isClassicalAlg(s.algorithm));
 
   if (requireHybridV32) {
     if (!schemes.v32) {
@@ -363,51 +467,50 @@ export function validateParsedApksigner(parsed, {
         'APK failed post-quantum hybrid signing gate: APK Signature Scheme v3.2 was NOT verified. Ensure quantum-ready hybrid signing is enabled in Google Play App Signing.',
       );
     }
-    if (pqcSigners.length === 0) {
+    if (hybridPqc.length === 0) {
       throw new Error(
-        'APK verified v3.2 scheme, but no ML-DSA post-quantum signer certificate was reported by apksigner.',
+        'APK verified v3.2 scheme, but no V3.2 Hybrid PQC Signer with ML-DSA key algorithm and SHA-256 digest was reported.',
       );
     }
-    if (classicalSigners.length === 0) {
+    if (hybridClassical.length === 0) {
       throw new Error(
-        'APK verified v3.2 scheme, but no classical fallback signer certificate was reported by apksigner.',
+        'APK verified v3.2 scheme, but no V3.2 Hybrid Classical Signer with RSA/EC key algorithm and SHA-256 digest was reported.',
       );
     }
   }
 
-  for (const signer of classicalSigners) {
+  for (const signer of classicalAppSigners) {
     if (/^RSA$/i.test(signer.algorithm) && signer.keySizeBits !== null && signer.keySizeBits < 2048) {
-      throw new Error(`Classical RSA signer key size is too small (${signer.keySizeBits} bits).`);
+      throw new Error(`Classical RSA signer ${signer.label} key size is too small (${signer.keySizeBits} bits).`);
     }
   }
 
   const expectedClassical = normalizeHex(expectedClassicalSha256);
   if (expectedClassical) {
-    const matched = (classicalSigners.length > 0 ? classicalSigners : signers).some(
-      (signer) => signer.sha256 === expectedClassical,
-    );
+    const pool = requireHybridV32 ? hybridClassical : classicalAppSigners;
+    const matched = pool.some((signer) => signer.sha256 === expectedClassical);
     if (!matched) {
-      const observed = signers.map((s) => `${s.label}(${s.algorithm || 'unknown'}):${s.sha256}`).join(', ');
-      throw new Error(
-        `Classical signer SHA-256 mismatch. Expected ${expectedClassical}; observed: ${observed}`,
-      );
+      const observed = appSigners.map((s) => `${s.label}(${s.algorithm || 'unknown'}):${s.sha256}`).join(', ');
+      throw new Error(`Classical app signer SHA-256 mismatch. Expected ${expectedClassical}; observed: ${observed}`);
     }
   }
 
   const expectedPqc = normalizeHex(expectedPqcSha256);
   if (expectedPqc) {
-    const matched = pqcSigners.some((signer) => signer.sha256 === expectedPqc);
+    const matched = hybridPqc.some((signer) => signer.sha256 === expectedPqc);
     if (!matched) {
-      const observed = pqcSigners.map((s) => `${s.label}(${s.algorithm || 'unknown'}):${s.sha256}`).join(', ') || '(none)';
+      const observed = hybridPqc.map((s) => `${s.label}(${s.algorithm}):${s.sha256}`).join(', ') || '(none)';
       throw new Error(`Post-quantum ML-DSA signer SHA-256 mismatch. Expected ${expectedPqc}; observed: ${observed}`);
     }
   }
 
   return {
     schemes,
-    classicalSha256s: classicalSigners.map((s) => s.sha256).filter(Boolean),
-    pqcSha256s: pqcSigners.map((s) => s.sha256).filter(Boolean),
-    allSigners: signers,
+    classicalSha256s: (hybridClassical.length > 0 ? hybridClassical : classicalAppSigners)
+      .map((s) => s.sha256)
+      .filter(Boolean),
+    pqcSha256s: hybridPqc.map((s) => s.sha256).filter(Boolean),
+    appSigners,
   };
 }
 
@@ -486,12 +589,23 @@ function extractGoogleError(responseText) {
   return String(responseText ?? '').slice(0, 400);
 }
 
+function remainingTimeoutMs(deadlineMs, maxPerCallMs) {
+  if (!deadlineMs) return maxPerCallMs;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) {
+    const err = new Error('Operation deadline exceeded.');
+    err.name = 'TimeoutError';
+    throw err;
+  }
+  return Math.min(remaining, maxPerCallMs);
+}
+
 function createTokenManager(serviceAccount) {
   let cachedToken = null;
   let expiresAtMs = 0;
 
   return {
-    async getToken({ forceRefresh = false } = {}) {
+    async getToken({ forceRefresh = false, deadlineMs = null } = {}) {
       if (!forceRefresh && cachedToken && Date.now() < expiresAtMs) {
         return cachedToken;
       }
@@ -507,7 +621,7 @@ function createTokenManager(serviceAccount) {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body,
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(remainingTimeoutMs(deadlineMs, 30_000)),
       });
 
       const text = await response.text();
@@ -546,10 +660,10 @@ function isTransientNetworkError(error) {
 }
 
 async function playJsonRequest(tokenManager, url, options = {}) {
-  const { method = 'GET', body, timeoutMs = 60_000, allowAuthRetry = method === 'GET' } = options;
+  const { method = 'GET', body, timeoutMs = 60_000, deadlineMs = null, allowAuthRetry = method === 'GET' } = options;
 
   const attemptRequest = async (forceRefresh) => {
-    const accessToken = await tokenManager.getToken({ forceRefresh });
+    const accessToken = await tokenManager.getToken({ forceRefresh, deadlineMs });
     const headers = {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json',
@@ -564,7 +678,7 @@ async function playJsonRequest(tokenManager, url, options = {}) {
       method,
       headers,
       body: payload,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(remainingTimeoutMs(deadlineMs, timeoutMs)),
     });
 
     const text = await response.text();
@@ -572,6 +686,7 @@ async function playJsonRequest(tokenManager, url, options = {}) {
       const err = new Error(`Google Play API ${method} failed (HTTP ${response.status}): ${extractGoogleError(text)}`);
       err.status = response.status;
       err.responseBody = text;
+      err.retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
       throw err;
     }
 
@@ -645,11 +760,17 @@ async function commitEditSafely(tokenManager, packageName, editId) {
   }
 }
 
-async function checkVersionCommittedOnTrack(tokenManager, packageName, track, versionCode) {
+async function verifyReleaseCommittedOnTrack(tokenManager, packageName, track, { versionCode, releaseName, status }) {
   const editId = await createEdit(tokenManager, packageName);
   try {
     const releases = await getTrackReleases(tokenManager, packageName, editId, track);
-    return releases.some((release) => (release.versionCodes ?? []).map(String).includes(String(versionCode)));
+    return releases.some((release) => {
+      const codes = (release.versionCodes ?? []).map(String);
+      const codeMatches = codes.includes(String(versionCode));
+      const statusMatches = !status || release.status === status;
+      const nameMatches = !releaseName || release.name === releaseName;
+      return codeMatches && statusMatches && nameMatches;
+    });
   } finally {
     await deleteEditQuietly(tokenManager, packageName, editId);
   }
@@ -679,9 +800,13 @@ async function planReleaseOnPlay({ packageName, targetTrack, releaseName, tagPre
       tagPrefix,
       minVersionCode,
     });
-    if (plan.found) {
+    if (plan.mode === 'resume') {
       console.error(
-        `Found existing Google Play release "${plan.releaseName}" (versionCode=${plan.versionCode}, track=${plan.track}, status=${plan.status}); resuming without rebuilding.`,
+        `Found existing Google Play release "${plan.releaseName}" on track="${plan.track}" (versionCode=${plan.versionCode}, status=${plan.status}); resuming without rebuilding.`,
+      );
+    } else if (plan.mode === 'attach') {
+      console.error(
+        `Found existing Google Play release "${plan.releaseName}" on track="${plan.sourceTrack}" (versionCode=${plan.versionCode}); will attach existing bundle as draft on track="${plan.track}" without rebuilding.`,
       );
     } else {
       console.error(
@@ -694,93 +819,67 @@ async function planReleaseOnPlay({ packageName, targetTrack, releaseName, tagPre
   }
 }
 
-async function fetchNextVersionCode({ packageName, minVersionCode }) {
-  const serviceAccount = await loadServiceAccount();
-  const tokenManager = createTokenManager(serviceAccount);
-  const editId = await createEdit(tokenManager, packageName);
-
-  try {
-    const encodedPkg = encodeURIComponent(packageName);
-    const encodedEdit = encodeURIComponent(editId);
-
-    const [bundlesRes, apksRes, tracksRes] = await Promise.all([
-      playJsonRequest(tokenManager, `${PLAY_API_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/bundles`),
-      playJsonRequest(tokenManager, `${PLAY_API_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/apks`),
-      playJsonRequest(tokenManager, `${PLAY_API_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/tracks`),
-    ]);
-
-    const maxPlayCode = computeMaxVersionCode({
-      bundles: bundlesRes.bundles ?? [],
-      apks: apksRes.apks ?? [],
-      tracks: tracksRes.tracks ?? [],
-    });
-    const nextCode = Math.max(minVersionCode, maxPlayCode + 1);
-    if (nextCode > MAX_VERSION_CODE) {
-      throw new FatalPlayError(
-        `Allocated versionCode (${nextCode}) exceeds Google Play's maximum allowed versionCode (${MAX_VERSION_CODE}).`,
-      );
-    }
-    console.error(
-      `Google Play max versionCode=${maxPlayCode}, minimum=${minVersionCode} -> selected versionCode=${nextCode}`,
-    );
-    return nextCode;
-  } finally {
-    await deleteEditQuietly(tokenManager, packageName, editId);
-  }
-}
-
-async function uploadBundleAsDraft({
+async function stageBundleAsDraftOnTrack({
   tokenManager,
   packageName,
   aabPath,
+  existingVersionCode,
   track,
   releaseName,
   expectedVersionCode,
-  replaceDraft,
+  replaceDraftPattern,
 }) {
   const encodedPkg = encodeURIComponent(packageName);
-  const aabBytes = await readFile(aabPath);
-  if (aabBytes.length === 0) throw new FatalPlayError(`AAB file is empty: ${aabPath}`);
-
   const editId = await createEdit(tokenManager, packageName);
   const encodedEdit = encodeURIComponent(editId);
   let committed = false;
 
   try {
-    const accessToken = await tokenManager.getToken();
-    console.error(`Uploading ${aabPath} (${(aabBytes.length / (1024 * 1024)).toFixed(2)} MiB) to Google Play...`);
-    const uploadResponse = await fetch(
-      `${PLAY_UPLOAD_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/bundles?uploadType=media`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/octet-stream',
+    let versionCode = existingVersionCode;
+    let bundleSha256 = '';
+
+    if (!versionCode) {
+      const aabBytes = await readFile(aabPath);
+      if (aabBytes.length === 0) throw new FatalPlayError(`AAB file is empty: ${aabPath}`);
+
+      const accessToken = await tokenManager.getToken();
+      console.error(`Uploading ${aabPath} (${(aabBytes.length / (1024 * 1024)).toFixed(2)} MiB) to Google Play...`);
+      const uploadResponse = await fetch(
+        `${PLAY_UPLOAD_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/bundles?uploadType=media`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: aabBytes,
+          signal: AbortSignal.timeout(600_000),
         },
-        body: aabBytes,
-        signal: AbortSignal.timeout(600_000),
-      },
-    );
-
-    const uploadText = await uploadResponse.text();
-    if (!uploadResponse.ok) {
-      throw new FatalPlayError(
-        `Google Play bundle upload failed (HTTP ${uploadResponse.status}): ${extractGoogleError(uploadText)}`,
-        uploadResponse.status,
       );
-    }
 
-    const bundle = JSON.parse(uploadText);
-    const versionCode = Number(bundle?.versionCode);
-    if (!Number.isInteger(versionCode) || versionCode < 1 || versionCode > MAX_VERSION_CODE) {
-      throw new FatalPlayError('Google Play bundle upload did not return a valid versionCode.');
+      const uploadText = await uploadResponse.text();
+      if (!uploadResponse.ok) {
+        throw new FatalPlayError(
+          `Google Play bundle upload failed (HTTP ${uploadResponse.status}): ${extractGoogleError(uploadText)}`,
+          uploadResponse.status,
+        );
+      }
+
+      const bundle = JSON.parse(uploadText);
+      versionCode = Number(bundle?.versionCode);
+      bundleSha256 = bundle.sha256 ?? '';
+      if (!Number.isInteger(versionCode) || versionCode < 1 || versionCode > MAX_VERSION_CODE) {
+        throw new FatalPlayError('Google Play bundle upload did not return a valid versionCode.');
+      }
+      if (expectedVersionCode && versionCode !== expectedVersionCode) {
+        throw new FatalPlayError(
+          `Built AAB versionCode (${versionCode}) does not match expected allocated versionCode (${expectedVersionCode}). Aborting uncommitted Play edit.`,
+        );
+      }
+      console.error(`Uploaded bundle versionCode=${versionCode} (sha256=${bundleSha256 || 'n/a'}).`);
+    } else {
+      console.error(`Attaching existing Play bundle versionCode=${versionCode} as draft on track="${track}"...`);
     }
-    if (expectedVersionCode && versionCode !== expectedVersionCode) {
-      throw new FatalPlayError(
-        `Built AAB versionCode (${versionCode}) does not match expected allocated versionCode (${expectedVersionCode}). Aborting uncommitted Play edit.`,
-      );
-    }
-    console.error(`Uploaded bundle versionCode=${versionCode} (sha256=${bundle.sha256 ?? 'n/a'}).`);
 
     const existingReleases = await getTrackReleases(tokenManager, packageName, editId, track);
     const draftRelease = {
@@ -789,7 +888,7 @@ async function uploadBundleAsDraft({
     };
     if (releaseName) draftRelease.name = releaseName;
 
-    const mergedReleases = mergeDraftReleaseIntoTrack(existingReleases, draftRelease, { replaceDraft });
+    const mergedReleases = mergeDraftReleaseIntoTrack(existingReleases, draftRelease, { replaceDraftPattern });
 
     await playJsonRequest(
       tokenManager,
@@ -808,13 +907,15 @@ async function uploadBundleAsDraft({
       if (error.fatal) throw error;
       if (isTransientNetworkError(error) || (error.status >= 500 && error.status < 600)) {
         console.error(
-          `Ambiguous commit error (${error.message}); reconciling whether versionCode=${versionCode} already committed on track="${track}"...`,
+          `Ambiguous commit error (${error.message}); reconciling draft versionCode=${versionCode} on track="${track}"...`,
         );
-        const landed = await checkVersionCommittedOnTrack(tokenManager, packageName, track, versionCode).catch(
-          () => false,
-        );
+        const landed = await verifyReleaseCommittedOnTrack(tokenManager, packageName, track, {
+          versionCode,
+          releaseName,
+          status: 'draft',
+        }).catch(() => false);
         if (landed) {
-          console.error(`Reconciled: versionCode=${versionCode} is already committed on track="${track}".`);
+          console.error(`Reconciled: draft "${releaseName}" (versionCode=${versionCode}) is committed on track="${track}".`);
           committed = true;
         } else {
           throw error;
@@ -824,8 +925,8 @@ async function uploadBundleAsDraft({
       }
     }
 
-    console.error(`Committed draft release versionCode=${versionCode} on track="${track}".`);
-    return { versionCode, appliedStatus: 'draft', bundleSha256: bundle.sha256 ?? '' };
+    console.error(`Committed draft release "${releaseName}" (versionCode=${versionCode}) on track="${track}".`);
+    return { versionCode, appliedStatus: 'draft', bundleSha256 };
   } finally {
     if (!committed) {
       await deleteEditQuietly(tokenManager, packageName, editId);
@@ -851,17 +952,17 @@ async function promoteDraftRelease({ tokenManager, packageName, track, versionCo
       return { versionCode, track, appliedStatus: 'completed', promoted: false };
     }
 
-    await playJsonRequest(
-      tokenManager,
-      `${PLAY_API_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/tracks/${encodeURIComponent(track)}`,
-      {
-        method: 'PUT',
-        body: { track, releases },
-        allowAuthRetry: false,
-      },
-    );
-
     try {
+      await playJsonRequest(
+        tokenManager,
+        `${PLAY_API_BASE}/applications/${encodedPkg}/edits/${encodedEdit}/tracks/${encodeURIComponent(track)}`,
+        {
+          method: 'PUT',
+          body: { track, releases },
+          allowAuthRetry: false,
+        },
+      );
+
       await commitEditSafely(tokenManager, packageName, editId);
       committed = true;
       console.error(`Promoted verified versionCode=${versionCode} on track="${track}" to status="completed".`);
@@ -873,6 +974,21 @@ async function promoteDraftRelease({ tokenManager, packageName, track, versionCo
         );
         return { versionCode, track, appliedStatus: 'draft', promoted: false };
       }
+      if (!error.fatal && (isTransientNetworkError(error) || (error.status >= 500 && error.status < 600))) {
+        console.error(
+          `Ambiguous promotion commit error (${error.message}); reconciling completed versionCode=${versionCode} on track="${track}"...`,
+        );
+        const landed = await verifyReleaseCommittedOnTrack(tokenManager, packageName, track, {
+          versionCode,
+          releaseName,
+          status: 'completed',
+        }).catch(() => false);
+        if (landed) {
+          console.error(`Reconciled: completed "${releaseName}" (versionCode=${versionCode}) is committed on track="${track}".`);
+          committed = true;
+          return { versionCode, track, appliedStatus: 'completed', promoted: true };
+        }
+      }
       throw error;
     }
   } finally {
@@ -882,79 +998,68 @@ async function promoteDraftRelease({ tokenManager, packageName, track, versionCo
   }
 }
 
-async function waitForAndDownloadUniversalApk({
-  tokenManager,
-  packageName,
-  versionCode,
-  outPath,
-  expectedCertSha256,
-  timeoutSeconds = 240,
-}) {
+export function evaluateProductionPublished({ lifecycleReleases = [], trackReleases = [], versionCode }) {
+  const target = String(versionCode);
+  const lifecycleMatch = lifecycleReleases.find((r) => (r?.versionCodes ?? []).map(String).includes(target));
+  const trackMatch = trackReleases.find((r) => (r?.versionCodes ?? []).map(String).includes(target));
+
+  const lifecycleState = lifecycleMatch?.releaseLifecycleState ?? 'UNKNOWN';
+  const trackStatus = trackMatch?.status ?? 'UNKNOWN';
+  const published = lifecycleState === 'RELEASE_LIFECYCLE_STATE_PUBLISHED' && trackStatus === 'completed';
+
+  return { published, lifecycleState, trackStatus };
+}
+
+async function checkPublishedOnPlay({ packageName, track, versionCode }) {
+  const serviceAccount = await loadServiceAccount();
+  const tokenManager = createTokenManager(serviceAccount);
   const encodedPkg = encodeURIComponent(packageName);
-  const deadline = Date.now() + timeoutSeconds * 1000;
-  let attempt = 0;
-  let selected = null;
-  let lastTransientError = null;
 
-  while (Date.now() < deadline) {
-    attempt += 1;
-    try {
-      const response = await playJsonRequest(
-        tokenManager,
-        `${PLAY_API_BASE}/applications/${encodedPkg}/generatedApks/${versionCode}`,
-      );
-      selected = pickUniversalApk(response.generatedApks ?? [], expectedCertSha256);
-      if (selected) break;
-      console.error(`Waiting for Google Play to generate universal APK (attempt ${attempt})...`);
-    } catch (error) {
-      if (error.fatal) throw error;
-      const isRetryableHttp = error.status === 404 || error.status === 429 || (error.status >= 500 && error.status < 600);
-      if (!isRetryableHttp && !isTransientNetworkError(error)) {
-        throw error;
-      }
-      lastTransientError = error;
-      console.error(`generatedApks.list not ready (attempt ${attempt}): ${error.message}`);
-    }
+  const lifecycleRes = await playJsonRequest(
+    tokenManager,
+    `${PLAY_API_BASE}/applications/${encodedPkg}/tracks/${encodeURIComponent(track)}/releases`,
+  );
 
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) break;
-    const delayMs = Math.min(3000 * Math.pow(1.4, attempt - 1), 15_000, remainingMs);
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  const editId = await createEdit(tokenManager, packageName);
+  let trackReleases = [];
+  try {
+    trackReleases = await getTrackReleases(tokenManager, packageName, editId, track);
+  } finally {
+    await deleteEditQuietly(tokenManager, packageName, editId);
   }
 
-  if (!selected) {
-    const suffix = lastTransientError ? ` Last error: ${lastTransientError.message}` : '';
-    throw new Error(
-      `Timed out after ${timeoutSeconds}s waiting for Google Play to generate a signed universal APK for versionCode=${versionCode}.${suffix}`,
-    );
-  }
+  const result = evaluateProductionPublished({
+    lifecycleReleases: lifecycleRes.releases ?? [],
+    trackReleases,
+    versionCode,
+  });
+  console.error(
+    `Play publication check for versionCode=${versionCode} on track="${track}": lifecycle=${result.lifecycleState}, trackStatus=${result.trackStatus} -> published=${result.published}`,
+  );
+  return { versionCode, track, ...result };
+}
 
-  if (selected.allCertificates && selected.allCertificates.length > 1) {
-    console.error(
-      `Google Play returned multiple signing certificates (${selected.allCertificates.join(', ')}); selected ${selected.certificateSha256Hash}.`,
-    );
-  }
-
-  const downloadUrl = `${PLAY_API_BASE}/applications/${encodedPkg}/generatedApks/${versionCode}/downloads/${encodeURIComponent(selected.downloadId)}:download?alt=media`;
+async function downloadOneUniversalApk({ tokenManager, packageName, versionCode, downloadId, outPath, deadlineMs }) {
+  const encodedPkg = encodeURIComponent(packageName);
+  const downloadUrl = `${PLAY_API_BASE}/applications/${encodedPkg}/generatedApks/${versionCode}/downloads/${encodeURIComponent(downloadId)}:download?alt=media`;
   const tmpPath = `${outPath}.tmp`;
   let dlAttempt = 0;
 
-  while (Date.now() < deadline) {
+  while (Date.now() < deadlineMs) {
     dlAttempt += 1;
-    const forceRefresh = dlAttempt > 1;
     try {
-      const accessToken = await tokenManager.getToken({ forceRefresh: false });
+      const accessToken = await tokenManager.getToken({ forceRefresh: false, deadlineMs });
       console.error(`Downloading Play-signed universal APK for versionCode=${versionCode} (attempt ${dlAttempt})...`);
       let response = await fetch(downloadUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
-        signal: AbortSignal.timeout(Math.min(300_000, Math.max(30_000, deadline - Date.now()))),
+        signal: AbortSignal.timeout(remainingTimeoutMs(deadlineMs, 180_000)),
       });
 
       if (response.status === 401) {
-        const refreshedToken = await tokenManager.getToken({ forceRefresh: true });
+        const refreshedToken = await tokenManager.getToken({ forceRefresh: true, deadlineMs });
         response = await fetch(downloadUrl, {
           headers: { Authorization: `Bearer ${refreshedToken}` },
-          signal: AbortSignal.timeout(Math.min(300_000, Math.max(30_000, deadline - Date.now()))),
+          signal: AbortSignal.timeout(remainingTimeoutMs(deadlineMs, 180_000)),
         });
       }
 
@@ -964,13 +1069,16 @@ async function waitForAndDownloadUniversalApk({
           `Failed to download Play-signed universal APK (HTTP ${response.status}): ${extractGoogleError(errText)}`,
         );
         err.status = response.status;
+        err.retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
         if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
           throw err;
         }
         throw new FatalPlayError(err.message, response.status);
       }
 
-      await pipeline(response.body, createWriteStream(tmpPath));
+      await pipeline(response.body, createWriteStream(tmpPath), {
+        signal: AbortSignal.timeout(remainingTimeoutMs(deadlineMs, 180_000)),
+      });
       const fh = await open(tmpPath, 'r');
       try {
         const header = Buffer.alloc(4);
@@ -982,25 +1090,149 @@ async function waitForAndDownloadUniversalApk({
         await fh.close();
       }
       await rename(tmpPath, outPath);
-      console.error(
-        `Saved Play-signed universal APK to ${outPath} (cert SHA-256: ${selected.certificateSha256Hash || 'n/a'}).`,
-      );
-      return selected;
+      return;
     } catch (error) {
       await rm(tmpPath, { force: true }).catch(() => {});
       if (error.fatal) throw error;
       const isRetryableHttp = error.status === 429 || (error.status >= 500 && error.status < 600);
-      if ((!isRetryableHttp && !isTransientNetworkError(error)) || Date.now() >= deadline) {
+      if ((!isRetryableHttp && !isTransientNetworkError(error)) || Date.now() >= deadlineMs) {
         throw error;
       }
-      console.error(`APK download transient error (attempt ${dlAttempt}, refresh=${forceRefresh}): ${error.message}`);
-      const remainingMs = deadline - Date.now();
-      const delayMs = Math.min(3000 * dlAttempt, 15_000, Math.max(0, remainingMs));
+      const remainingMs = deadlineMs - Date.now();
+      const backoffMs = Math.min(3000 * dlAttempt, 15_000);
+      const delayMs = Math.min(error.retryAfterMs ?? backoffMs, Math.max(0, remainingMs));
+      console.error(`APK download transient error (attempt ${dlAttempt}): ${error.message}`);
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
 
-  throw new Error(`Timed out after ${timeoutSeconds}s downloading Play-signed universal APK for versionCode=${versionCode}.`);
+  throw new Error(`Timed out downloading Play-signed universal APK for versionCode=${versionCode}.`);
+}
+
+async function waitForAndDownloadVerifiedUniversalApk({
+  tokenManager,
+  packageName,
+  versionCode,
+  outPath,
+  expectedCertSha256,
+  timeoutSeconds = 240,
+  verifyOptions = null,
+}) {
+  const encodedPkg = encodeURIComponent(packageName);
+  const deadlineMs = Date.now() + timeoutSeconds * 1000;
+  let attempt = 0;
+  let candidates = [];
+  let lastTransientError = null;
+
+  while (Date.now() < deadlineMs) {
+    attempt += 1;
+    try {
+      const response = await playJsonRequest(
+        tokenManager,
+        `${PLAY_API_BASE}/applications/${encodedPkg}/generatedApks/${versionCode}`,
+        { deadlineMs, timeoutMs: 60_000 },
+      );
+      candidates = selectUniversalApkCandidates(response.generatedApks ?? [], expectedCertSha256);
+      if (candidates.length > 0) break;
+      console.error(`Waiting for Google Play to generate universal APK (attempt ${attempt})...`);
+    } catch (error) {
+      if (error.fatal) throw error;
+      const isRetryableHttp = error.status === 404 || error.status === 429 || (error.status >= 500 && error.status < 600);
+      if (!isRetryableHttp && !isTransientNetworkError(error)) {
+        throw error;
+      }
+      lastTransientError = error;
+      console.error(`generatedApks.list not ready (attempt ${attempt}): ${error.message}`);
+    }
+
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) break;
+    const backoffMs = Math.min(3000 * Math.pow(1.4, attempt - 1), 15_000);
+    const delayMs = Math.min(lastTransientError?.retryAfterMs ?? backoffMs, remainingMs);
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+
+  if (candidates.length === 0) {
+    const suffix = lastTransientError ? ` Last error: ${lastTransientError.message}` : '';
+    throw new Error(
+      `Timed out after ${timeoutSeconds}s waiting for Google Play to generate a signed universal APK for versionCode=${versionCode}.${suffix}`,
+    );
+  }
+
+  if (candidates.length === 1) {
+    const chosen = candidates[0];
+    await downloadOneUniversalApk({
+      tokenManager,
+      packageName,
+      versionCode,
+      downloadId: chosen.downloadId,
+      outPath,
+      deadlineMs,
+    });
+    let verification = null;
+    if (verifyOptions) {
+      verification = verifyDownloadedApk({ ...verifyOptions, apkPath: outPath, expectedPackage: packageName, expectedVersionCode: versionCode });
+    }
+    return { ...chosen, verification };
+  }
+
+  // Multiple universal APKs returned across signing keys without an explicit pin:
+  // download and verify every candidate, requiring exactly one to satisfy the signing policy.
+  if (!verifyOptions) {
+    const certs = candidates.map((c) => c.certificateSha256Hash || '(unknown)').join(', ');
+    throw new FatalPlayError(
+      `Google Play returned ${candidates.length} universal APKs (${certs}). Pass --expected-cert-sha256 or supply --apksigner and --aapt2 to select the unique policy-compliant APK.`,
+    );
+  }
+
+  const passing = [];
+  const failures = [];
+  const tempPaths = [];
+  try {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      const candidatePath = `${outPath}.cand${i}.apk`;
+      tempPaths.push(candidatePath);
+      await downloadOneUniversalApk({
+        tokenManager,
+        packageName,
+        versionCode,
+        downloadId: candidate.downloadId,
+        outPath: candidatePath,
+        deadlineMs,
+      });
+      try {
+        const verification = verifyDownloadedApk({
+          ...verifyOptions,
+          apkPath: candidatePath,
+          expectedPackage: packageName,
+          expectedVersionCode: versionCode,
+        });
+        passing.push({ candidate, candidatePath, verification });
+      } catch (err) {
+        failures.push(`${candidate.certificateSha256Hash || `candidate#${i}`}: ${err.message}`);
+      }
+    }
+
+    if (passing.length === 0) {
+      throw new FatalPlayError(
+        `None of the ${candidates.length} Play-generated universal APKs satisfied the signing policy: ${failures.join(' | ')}`,
+      );
+    }
+    if (passing.length > 1) {
+      const certs = passing.map((p) => p.candidate.certificateSha256Hash || '(unknown)').join(', ');
+      throw new FatalPlayError(
+        `Multiple (${passing.length}) Play-generated universal APKs satisfied the signing policy (${certs}). Set ANDROID_PLAY_CERT_SHA256 to pin the exact target certificate.`,
+      );
+    }
+
+    await rename(passing[0].candidatePath, outPath);
+    return { ...passing[0].candidate, verification: passing[0].verification };
+  } finally {
+    for (const p of tempPaths) {
+      await rm(p, { force: true }).catch(() => {});
+    }
+  }
 }
 
 function verifyDownloadedApk({
@@ -1089,6 +1321,26 @@ function parseBooleanFlag(raw, defaultValue = false) {
   throw new Error(`Expected "true" or "false", got "${raw}".`);
 }
 
+function extractVerifyOptions(flags) {
+  const apksignerPath = flags.apksigner?.trim();
+  const aapt2Path = flags.aapt2?.trim();
+  if (!apksignerPath && !aapt2Path) return null;
+  if (!apksignerPath || !aapt2Path) {
+    throw new Error('Both --apksigner and --aapt2 must be provided together.');
+  }
+  return {
+    apksignerPath,
+    aapt2Path,
+    minSdkVersion: parseVersionCode(flags['min-sdk'] ?? '26', '--min-sdk'),
+    requireHybridV32: parseBooleanFlag(flags['require-hybrid-v32'], true),
+    expectedClassicalSha256: parseOptionalSha256(
+      flags['expected-classical-sha256'],
+      '--expected-classical-sha256',
+    ),
+    expectedPqcSha256: parseOptionalSha256(flags['expected-pqc-sha256'], '--expected-pqc-sha256'),
+  };
+}
+
 async function main() {
   const { command, flags } = parseCliArgs(process.argv.slice(2));
 
@@ -1109,45 +1361,44 @@ async function main() {
     return;
   }
 
-  if (command === 'next-version-code') {
+  if (command === 'publish-and-fetch-apk' || command === 'attach-and-fetch-apk') {
     const packageName = validatePackageName(requireFlag(flags, 'package'));
-    const minVersionCode = parseVersionCode(flags['min-version-code'] ?? '1', '--min-version-code');
-    const nextCode = await fetchNextVersionCode({ packageName, minVersionCode });
-    process.stdout.write(`${nextCode}\n`);
-    return;
-  }
-
-  if (command === 'publish-and-fetch-apk') {
-    const packageName = validatePackageName(requireFlag(flags, 'package'));
-    const aabPath = requireFlag(flags, 'aab');
     const outPath = requireFlag(flags, 'out');
     const track = flags.track?.trim() || 'internal';
     const releaseName = flags['release-name']?.trim() || '';
-    const expectedVersionCode = flags['expected-version-code']
+    const isAttach = command === 'attach-and-fetch-apk';
+    const aabPath = isAttach ? null : requireFlag(flags, 'aab');
+    const existingVersionCode = isAttach ? parseVersionCode(requireFlag(flags, 'version-code'), '--version-code') : null;
+    const expectedVersionCode = !isAttach && flags['expected-version-code']
       ? parseVersionCode(flags['expected-version-code'], '--expected-version-code')
       : null;
     const expectedCertSha256 = parseOptionalSha256(flags['expected-cert-sha256'], '--expected-cert-sha256');
-    const replaceDraft = parseBooleanFlag(flags['replace-draft'], track === 'internal');
+    const replaceDraftPattern = flags['replace-draft-pattern']?.trim()
+      ? new RegExp(flags['replace-draft-pattern'].trim())
+      : null;
     const timeoutSeconds = parseTimeoutSeconds(flags['timeout-seconds'], 240);
+    const verifyOptions = extractVerifyOptions(flags);
 
     const serviceAccount = await loadServiceAccount();
     const tokenManager = createTokenManager(serviceAccount);
-    const { versionCode, appliedStatus, bundleSha256 } = await uploadBundleAsDraft({
+    const { versionCode, appliedStatus, bundleSha256 } = await stageBundleAsDraftOnTrack({
       tokenManager,
       packageName,
       aabPath,
+      existingVersionCode,
       track,
       releaseName,
       expectedVersionCode,
-      replaceDraft,
+      replaceDraftPattern,
     });
-    const downloaded = await waitForAndDownloadUniversalApk({
+    const downloaded = await waitForAndDownloadVerifiedUniversalApk({
       tokenManager,
       packageName,
       versionCode,
       outPath,
       expectedCertSha256,
       timeoutSeconds,
+      verifyOptions,
     });
 
     process.stdout.write(
@@ -1188,22 +1439,33 @@ async function main() {
     return;
   }
 
+  if (command === 'check-published') {
+    const packageName = validatePackageName(requireFlag(flags, 'package'));
+    const track = requireFlag(flags, 'track');
+    const versionCode = parseVersionCode(requireFlag(flags, 'version-code'), '--version-code');
+    const result = await checkPublishedOnPlay({ packageName, track, versionCode });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
+  }
+
   if (command === 'fetch-apk') {
     const packageName = validatePackageName(requireFlag(flags, 'package'));
     const versionCode = parseVersionCode(requireFlag(flags, 'version-code'), '--version-code');
     const outPath = requireFlag(flags, 'out');
     const expectedCertSha256 = parseOptionalSha256(flags['expected-cert-sha256'], '--expected-cert-sha256');
     const timeoutSeconds = parseTimeoutSeconds(flags['timeout-seconds'], 240);
+    const verifyOptions = extractVerifyOptions(flags);
 
     const serviceAccount = await loadServiceAccount();
     const tokenManager = createTokenManager(serviceAccount);
-    const downloaded = await waitForAndDownloadUniversalApk({
+    const downloaded = await waitForAndDownloadVerifiedUniversalApk({
       tokenManager,
       packageName,
       versionCode,
       outPath,
       expectedCertSha256,
       timeoutSeconds,
+      verifyOptions,
     });
 
     process.stdout.write(
@@ -1219,35 +1481,23 @@ async function main() {
 
   if (command === 'verify-apk') {
     const apkPath = requireFlag(flags, 'apk');
-    const apksignerPath = requireFlag(flags, 'apksigner');
-    const aapt2Path = requireFlag(flags, 'aapt2');
     const expectedPackage = validatePackageName(requireFlag(flags, 'package'));
     const expectedVersionCode = parseVersionCode(requireFlag(flags, 'version-code'), '--version-code');
-    const minSdkVersion = parseVersionCode(flags['min-sdk'] ?? '26', '--min-sdk');
-    const requireHybridV32 = parseBooleanFlag(flags['require-hybrid-v32'], true);
-    const expectedClassicalSha256 = parseOptionalSha256(
-      flags['expected-classical-sha256'],
-      '--expected-classical-sha256',
-    );
-    const expectedPqcSha256 = parseOptionalSha256(flags['expected-pqc-sha256'], '--expected-pqc-sha256');
+    const verifyOptions = extractVerifyOptions(flags);
+    if (!verifyOptions) throw new Error('verify-apk requires --apksigner and --aapt2.');
 
     const summary = verifyDownloadedApk({
+      ...verifyOptions,
       apkPath,
-      apksignerPath,
-      aapt2Path,
       expectedPackage,
       expectedVersionCode,
-      minSdkVersion,
-      requireHybridV32,
-      expectedClassicalSha256,
-      expectedPqcSha256,
     });
     process.stdout.write(`${JSON.stringify(summary)}\n`);
     return;
   }
 
   throw new Error(
-    'Usage: node scripts/play-release.mjs <plan-release|next-version-code|publish-and-fetch-apk|promote|fetch-apk|verify-apk> [--flags]',
+    'Usage: node scripts/play-release.mjs <plan-release|publish-and-fetch-apk|attach-and-fetch-apk|promote|check-published|fetch-apk|verify-apk> [--flags]',
   );
 }
 
