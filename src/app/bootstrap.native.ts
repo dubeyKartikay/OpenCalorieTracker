@@ -2,11 +2,12 @@ import { Asset } from 'expo-asset';
 import * as Crypto from 'expo-crypto';
 import { fetch as expoFetch } from 'expo/fetch';
 import { AppState, Platform, Share } from 'react-native';
-import { File } from 'expo-file-system';
+import { File, FileMode } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import { openDatabaseAsync } from 'expo-sqlite';
 import {
   DEFAULT_PACK_CATALOG_URL,
+  downloadHttpsPackToFile,
   downloadVerifyAndInstallPack,
   fetchRemotePackCatalog,
   FoodSourceRegistry,
@@ -241,32 +242,28 @@ export async function bootstrap(): Promise<AppRuntime> {
           entry,
           catalogUrl,
           {
-            downloadToTemp: async (url, dlOptions) => {
+            downloadToTemp: (url, dlOptions) => {
               const tempUri = `${dir}${generateId()}.download.tmp`;
-              const tempFile = new File(tempUri);
-              const cleanup = async () => {
-                await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
-              };
-              try {
-                const task = File.createDownloadTask(url, tempFile, {
-                  ...(dlOptions.onProgress
-                    ? { onProgress: ({ bytesWritten, totalBytes }) => dlOptions.onProgress!(bytesWritten, totalBytes) }
-                    : {}),
-                  ...(dlOptions.signal ? { signal: dlOptions.signal } : {}),
-                });
-                const downloaded = await task.downloadAsync();
-                if (!downloaded) throw new Error('Download paused unexpectedly');
-                const sha256 = await downloaded.digest('SHA-256');
-                return {
-                  localPath: downloaded.uri,
-                  sizeBytes: downloaded.size,
-                  sha256,
-                  cleanup,
-                };
-              } catch (error) {
-                await cleanup();
-                throw error;
-              }
+              // Stream via expo/fetch (`redirect: 'manual'`) rather than File.createDownloadTask:
+              // expo-file-system's native DownloadTask uses OkHttp/URLSession with automatic
+              // redirect following (including HTTPS->HTTP) and no redirect interception hook.
+              return downloadHttpsPackToFile(url, {
+                fetchImpl: expoFetch as unknown as typeof globalThis.fetch,
+                signal: dlOptions.signal,
+                onProgress: dlOptions.onProgress,
+                coalesceBytes: 256 * 1024,
+                createTempFile: () => {
+                  const tempFile = new File(tempUri);
+                  return {
+                    get uri() { return tempFile.uri; },
+                    get size() { return tempFile.size; },
+                    create: createOpts => tempFile.create(createOpts),
+                    openForWrite: () => tempFile.open(FileMode.WriteOnly),
+                    digestSha256: () => tempFile.digest('SHA-256'),
+                  };
+                },
+                deleteTemp: () => FileSystem.deleteAsync(tempUri, { idempotent: true }),
+              });
             },
             commitVerifiedPack: async (handle, remoteEntry, commitOptions) => {
               const fileName = `${generateId()}.octpack.sqlite`;

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -12,14 +12,20 @@ import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, migrateDatabase, Pac
 import { createNodeSqliteDriver } from '../../storage/nodeDriver';
 import {
   classifyRemotePackStatus,
+  downloadHttpsPackToFile,
   downloadVerifyAndInstallPack,
+  fetchHttpsPackResource,
   fetchRemotePackCatalog,
   filterRemotePacks,
   FoodSourceRegistry,
   formatByteSize,
+  getPackCatalogUrlError,
+  isPackHttpsRequiredError,
   normalizeCatalogUrl,
+  PackHttpsRequiredError,
   parseRemotePackCatalog,
   resolvePackDownloadUrls,
+  streamPackResponseBody,
   validatePackDatabase,
   type PackDownloadProgress,
   type RemotePackEntry,
@@ -44,11 +50,16 @@ describe('remote food pack pipeline', () => {
     while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
-  it('normalizes catalog URLs and resolves relative + mirror URLs cleanly across hosts', () => {
+  it('enforces HTTPS-only catalog and pack asset URLs while preserving relative URLs on HTTPS', () => {
     expect(normalizeCatalogUrl('  https://example.com/packs/packs-catalog.v1.json  '))
       .toBe('https://example.com/packs/packs-catalog.v1.json');
+    expect(getPackCatalogUrlError('https://example.com/packs/packs-catalog.v1.json')).toBeNull();
+    expect(() => normalizeCatalogUrl('http://example.com/packs/packs-catalog.v1.json')).toThrow(PackHttpsRequiredError);
+    expect(() => normalizeCatalogUrl('http://127.0.0.1:8787/packs-catalog.v1.json')).toThrow(/HTTPS/i);
+    expect(() => normalizeCatalogUrl('HTTP://EXAMPLE.COM/packs-catalog.v1.json')).toThrow(PackHttpsRequiredError);
     expect(() => normalizeCatalogUrl('file:///etc/passwd')).toThrow(/protocol/i);
     expect(() => normalizeCatalogUrl('not a url')).toThrow(/valid/i);
+    expect(getPackCatalogUrlError('http://legacy.lan/packs-catalog.v1.json')).toMatch(/HTTPS/i);
 
     const ghCatalog = 'https://github.com/dubeyKartikay/OpenCalorieTracker/releases/latest/download/packs-catalog.v1.json';
     const r2Catalog = 'https://packs.example.com/v1/packs-catalog.v1.json';
@@ -57,10 +68,436 @@ describe('remote food pack pipeline', () => {
       'https://github.com/dubeyKartikay/OpenCalorieTracker/releases/latest/download/india-curated.octpack.sqlite',
       'https://mirror.example.org/india.sqlite',
     ]);
-    expect(resolvePackDownloadUrls({ urls: ['india-curated.octpack.sqlite'] }, r2Catalog)).toEqual([
+    expect(resolvePackDownloadUrls({
+      urls: [
+        'india-curated.octpack.sqlite',
+        './nested/south-asian.octpack.sqlite',
+        '../shared/european.octpack.sqlite',
+        '/root/all-in-one.octpack.sqlite',
+      ],
+    }, r2Catalog)).toEqual([
       'https://packs.example.com/v1/india-curated.octpack.sqlite',
+      'https://packs.example.com/v1/nested/south-asian.octpack.sqlite',
+      'https://packs.example.com/shared/european.octpack.sqlite',
+      'https://packs.example.com/root/all-in-one.octpack.sqlite',
     ]);
+    expect(() => resolvePackDownloadUrls({ urls: ['http://insecure.example.com/india.sqlite'] }, r2Catalog))
+      .toThrow(PackHttpsRequiredError);
+    expect(() => resolvePackDownloadUrls({
+      urls: ['https://packs.example.com/v1/ok.sqlite', 'http://insecure.example.com/bad.sqlite'],
+    }, r2Catalog)).toThrow(PackHttpsRequiredError);
     expect(() => resolvePackDownloadUrls({ urls: ['file:///tmp/evil.sqlite'] }, r2Catalog)).toThrow(/protocol/i);
+    expect(() => resolvePackDownloadUrls({ urls: ['india-curated.octpack.sqlite'] }, 'http://insecure.example.com/packs-catalog.v1.json'))
+      .toThrow(PackHttpsRequiredError);
+  });
+
+  it('rejects HTTP manifest and HTTP asset URLs before making any network request', async () => {
+    let httpServerHits = 0;
+    const server = createServer((_req, res) => {
+      httpServerHits++;
+      res.statusCode = 200;
+      res.end('{}');
+    });
+    await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()));
+    const port = (server.address() as AddressInfo).port;
+    const httpCatalogUrl = `http://127.0.0.1:${port}/packs-catalog.v1.json`;
+    const httpAssetUrl = `http://127.0.0.1:${port}/custom-home-pack.octpack.sqlite`;
+
+    try {
+      let fetchCalls = 0;
+      const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+        fetchCalls++;
+        return fetch(input, init);
+      };
+
+      await expect(fetchRemotePackCatalog(httpCatalogUrl, { fetchImpl: guardedFetch }))
+        .rejects.toThrow(PackHttpsRequiredError);
+      expect(fetchCalls).toBe(0);
+      expect(httpServerHits).toBe(0);
+
+      let downloadCalls = 0;
+      const badEntry: RemotePackEntry = {
+        pack_id: 'http-pack',
+        name: 'Insecure Pack',
+        description: null,
+        version: '1.0.0',
+        kind: 'custom',
+        region: null,
+        food_count: 10,
+        schema_version: 2,
+        license: 'CC0-1.0',
+        attribution_text: 'Test',
+        attribution_url: null,
+        size_bytes: 8,
+        sha256: 'a'.repeat(64),
+        urls: [httpAssetUrl],
+        tags: [],
+        recommended: false,
+        default_priority: 200,
+        built_at: null,
+      };
+
+      await expect(
+        downloadVerifyAndInstallPack(badEntry, 'https://packs.example.com/packs-catalog.v1.json', {
+          downloadToTemp: async () => {
+            downloadCalls++;
+            throw new Error('must not be called');
+          },
+          commitVerifiedPack: async () => {
+            throw new Error('must not be called');
+          },
+        }),
+      ).rejects.toThrow(PackHttpsRequiredError);
+      expect(downloadCalls).toBe(0);
+      expect(httpServerHits).toBe(0);
+    } finally {
+      await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+    }
+  });
+
+  it('fails closed on HTTPS-to-HTTP redirects, opaque browser redirects, and non-HTTPS final URLs without following HTTP', async () => {
+    let httpHits = 0;
+    const httpServer = createServer((_req, res) => {
+      httpHits++;
+      res.statusCode = 200;
+      res.end('should-never-be-fetched');
+    });
+    await new Promise<void>(resolveListen => httpServer.listen(0, '127.0.0.1', () => resolveListen()));
+    const httpPort = (httpServer.address() as AddressInfo).port;
+    const httpTarget = `http://127.0.0.1:${httpPort}/downgraded`;
+
+    try {
+      // 1. Direct HTTPS -> HTTP redirect on catalog fetch fails closed without following.
+      const seenRequests: { url: string; redirect: RequestRedirect | undefined }[] = [];
+      const downgradeCatalogFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        seenRequests.push({ url, redirect: init?.redirect });
+        if (url === 'https://packs.example.com/packs-catalog.v1.json') {
+          return new Response(null, { status: 302, headers: { location: httpTarget } });
+        }
+        return fetch(url, init);
+      };
+
+      await expect(
+        fetchRemotePackCatalog('https://packs.example.com/packs-catalog.v1.json', { fetchImpl: downgradeCatalogFetch }),
+      ).rejects.toThrow(PackHttpsRequiredError);
+      expect(seenRequests).toEqual([
+        { url: 'https://packs.example.com/packs-catalog.v1.json', redirect: 'manual' },
+      ]);
+      expect(httpHits).toBe(0);
+
+      // 2. Multi-hop HTTPS -> HTTPS -> HTTP redirect follows only HTTPS and blocks before HTTP.
+      const multiHopUrls: string[] = [];
+      const multiHopFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        multiHopUrls.push(url);
+        expect(init?.redirect).toBe('manual');
+        if (url === 'https://packs.example.com/start.sqlite') {
+          return new Response(null, { status: 301, headers: { location: 'https://cdn.example.com/hop1.sqlite' } });
+        }
+        if (url === 'https://cdn.example.com/hop1.sqlite') {
+          return new Response(null, { status: 307, headers: { location: httpTarget } });
+        }
+        throw new Error(`Unexpected request to ${url}`);
+      };
+
+      await expect(
+        fetchHttpsPackResource('https://packs.example.com/start.sqlite', { fetchImpl: multiHopFetch }),
+      ).rejects.toThrow(PackHttpsRequiredError);
+      expect(multiHopUrls).toEqual([
+        'https://packs.example.com/start.sqlite',
+        'https://cdn.example.com/hop1.sqlite',
+      ]);
+      expect(httpHits).toBe(0);
+
+      // 3. Pack download preserves PackHttpsRequiredError through downloadVerifyAndInstallPack.
+      const entry: RemotePackEntry = {
+        pack_id: 'redirect-pack',
+        name: 'Redirect Pack',
+        description: null,
+        version: '1.0.0',
+        kind: 'custom',
+        region: null,
+        food_count: 5,
+        schema_version: 2,
+        license: 'CC0-1.0',
+        attribution_text: 'Test',
+        attribution_url: null,
+        size_bytes: 8,
+        sha256: 'a'.repeat(64),
+        urls: ['pack.sqlite'],
+        tags: [],
+        recommended: false,
+        default_priority: 200,
+        built_at: null,
+      };
+      let commitCalled = false;
+      try {
+        await downloadVerifyAndInstallPack(entry, 'https://packs.example.com/packs-catalog.v1.json', {
+          downloadToTemp: async (url, dlOptions) => {
+            await fetchHttpsPackResource(url, {
+              fetchImpl: async () => new Response(null, { status: 302, headers: { location: httpTarget } }),
+              signal: dlOptions.signal,
+            });
+            throw new Error('unreachable');
+          },
+          commitVerifiedPack: async () => {
+            commitCalled = true;
+            throw new Error('unreachable');
+          },
+        });
+        expect.unreachable('Expected HTTPS-to-HTTP redirect to fail closed');
+      } catch (err) {
+        expect(isPackHttpsRequiredError(err)).toBe(true);
+      }
+      expect(commitCalled).toBe(false);
+      expect(httpHits).toBe(0);
+
+      // 4. Web browser opaqueredirect (status 0, type 'opaqueredirect', no Location) fails closed.
+      const opaqueFetch: typeof globalThis.fetch = async (_input, init) => {
+        expect(init?.redirect).toBe('manual');
+        return {
+          type: 'opaqueredirect',
+          status: 0,
+          ok: false,
+          url: '',
+          headers: new Headers(),
+          body: null,
+        } as unknown as Response;
+      };
+      await expect(
+        fetchHttpsPackResource('https://packs.example.com/packs-catalog.v1.json', { fetchImpl: opaqueFetch }),
+      ).rejects.toThrow(PackHttpsRequiredError);
+
+      // 5. Defense-in-depth: rejects non-HTTPS response.url if a transport ignored redirect: 'manual'.
+      let bodyCancelled = false;
+      const leakyFetch: typeof globalThis.fetch = async () => ({
+        type: 'basic',
+        status: 200,
+        ok: true,
+        url: httpTarget,
+        headers: new Headers(),
+        body: { cancel: async () => { bodyCancelled = true; } },
+      } as unknown as Response);
+      await expect(
+        fetchHttpsPackResource('https://packs.example.com/packs-catalog.v1.json', { fetchImpl: leakyFetch }),
+      ).rejects.toThrow(PackHttpsRequiredError);
+      expect(bodyCancelled).toBe(true);
+    } finally {
+      await new Promise<void>(resolveClose => httpServer.close(() => resolveClose()));
+    }
+  });
+
+  it('handles legacy stored HTTP custom catalog sources gracefully without deleting user data', async () => {
+    const userDb = createNodeSqliteDriver(':memory:');
+    await migrateDatabase(userDb);
+    const app = new AppController({
+      userDb,
+      catalog: new FoodSourceRegistry(userDb),
+      diary: new DiaryRepo(userDb),
+      library: new LibraryRepo(userDb),
+      goals: new GoalsRepo(userDb),
+      packs: new PacksRepo(userDb),
+      water: new WaterRepo(userDb),
+      healthSync: new HealthSyncRepo(userDb),
+      photoDrafts: new PhotoDraftRepo(userDb),
+    });
+
+    try {
+      // Seed user data: an installed pack, a custom food, and a legacy HTTP catalog preference.
+      await app.installPack(createNodeSqliteDriver(FIXTURE_CUSTOM, { readOnly: true }), FIXTURE_CUSTOM, 100);
+      await app.saveCustomFood({
+        id: 'user:homemade-dal',
+        name: 'Homemade Dal',
+        prep_state: 'cooked',
+        basis: 'per_serving',
+        serving_g: 200,
+        provenance_kind: 'user',
+        nutrients: { kcal: 240, protein_g: 14, carbs_g: 34, fat_g: 5, fiber_g: 7 },
+      });
+      const legacyUrl = 'http://192.168.1.50:8787/packs-catalog.v1.json';
+      await userDb.runAsync(
+        'INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at',
+        'packCatalogUrl',
+        JSON.stringify(legacyUrl),
+        new Date().toISOString(),
+      );
+
+      // Reading preferences and unrelated updates must succeed without deleting the legacy value or user data.
+      const prefs = await app.getPreferences();
+      expect(prefs.packCatalogUrl).toBe(legacyUrl);
+      expect(getPackCatalogUrlError(prefs.packCatalogUrl!)).toMatch(/HTTPS/i);
+
+      await app.updatePreferences({ energyUnit: 'kJ' });
+      const afterUnitChange = await app.getPreferences();
+      expect(afterUnitChange.energyUnit).toBe('kJ');
+      expect(afterUnitChange.packCatalogUrl).toBe(legacyUrl);
+
+      // Existing offline/installed packs and custom foods remain intact and searchable.
+      expect((await app.listPacks()).map(p => p.pack_id)).toEqual(['custom-home-pack']);
+      expect((await app.search('roti')).database[0]?.food.source_pack_id).toBe('custom-home-pack');
+      expect((await app.search('Homemade Dal')).yours[0]?.food.name).toBe('Homemade Dal');
+
+      // Saving a new HTTP catalog URL is rejected; resetting to default or saving HTTPS works.
+      await expect(app.updatePreferences({ packCatalogUrl: 'http://other.example/packs-catalog.v1.json' }))
+        .rejects.toThrow(PackHttpsRequiredError);
+      expect((await app.getPreferences()).packCatalogUrl).toBe(legacyUrl);
+
+      await app.updatePreferences({ packCatalogUrl: 'https://packs.example.com/packs-catalog.v1.json' });
+      expect((await app.getPreferences()).packCatalogUrl).toBe('https://packs.example.com/packs-catalog.v1.json');
+
+      await app.updatePreferences({ packCatalogUrl: null });
+      expect((await app.getPreferences()).packCatalogUrl).toBeNull();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('cancels the transfer and cleans temp state without masking original errors when file create/open/write/cleanup fail', async () => {
+    const makeStreamingFetch = (options: {
+      onSignal?: (signal: AbortSignal | null | undefined) => void;
+      onBodyCancel?: () => Promise<void> | void;
+      chunks?: Uint8Array[];
+    }): typeof globalThis.fetch => async (_input, init) => {
+      options.onSignal?.(init?.signal);
+      let index = 0;
+      const chunks = options.chunks ?? [new Uint8Array([1, 2, 3, 4]), new Uint8Array([5, 6, 7, 8])];
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index < chunks.length) {
+            controller.enqueue(chunks[index++]!);
+          } else {
+            controller.close();
+          }
+        },
+        async cancel() {
+          await options.onBodyCancel?.();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(chunks.reduce((sum, c) => sum + c.byteLength, 0)) },
+      });
+    };
+
+    // 1. tempFile.create() throws after 200 OK -> transfer signal aborted, body cancelled, temp deleted, original error preserved.
+    let createAbortSignal: AbortSignal | null | undefined;
+    let createBodyCancelled = false;
+    let createTempDeleted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { createAbortSignal = signal; },
+          onBodyCancel: () => { createBodyCancelled = true; },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => { throw new Error('ENOSPC: no space left on device'); },
+          openForWrite: () => { throw new Error('should not open'); },
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => { createTempDeleted = true; },
+      }),
+    ).rejects.toThrow('ENOSPC: no space left on device');
+    expect(createAbortSignal?.aborted).toBe(true);
+    expect(createBodyCancelled).toBe(true);
+    expect(createTempDeleted).toBe(true);
+
+    // 2. tempFile.openForWrite() throws after create() -> transfer cancelled, temp deleted, original error preserved even if cancel & delete reject.
+    let openAbortSignal: AbortSignal | null | undefined;
+    let openBodyCancelAttempted = false;
+    let openDeleteAttempted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { openAbortSignal = signal; },
+          onBodyCancel: async () => {
+            openBodyCancelAttempted = true;
+            throw new Error('cancel stream failed');
+          },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => { throw new Error('EACCES: permission denied'); },
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => {
+          openDeleteAttempted = true;
+          throw new Error('unlink failed');
+        },
+      }),
+    ).rejects.toThrow('EACCES: permission denied');
+    expect(openAbortSignal?.aborted).toBe(true);
+    expect(openBodyCancelAttempted).toBe(true);
+    expect(openDeleteAttempted).toBe(true);
+
+    // 3. writeBytes throws mid-stream while reader.cancel, handle.close, and deleteTemp ALL throw -> original write error is never masked.
+    let writeAbortSignal: AbortSignal | null | undefined;
+    let writeCancelAttempted = false;
+    let writeCloseAttempted = false;
+    let writeDeleteAttempted = false;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { writeAbortSignal = signal; },
+          onBodyCancel: async () => {
+            writeCancelAttempted = true;
+            throw new Error('reader cancel error');
+          },
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => ({
+            writeBytes: async () => { throw new Error('EIO: disk write error'); },
+            close: () => {
+              writeCloseAttempted = true;
+              throw new Error('close descriptor error');
+            },
+          }),
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => {
+          writeDeleteAttempted = true;
+          throw new Error('temp delete error');
+        },
+      }),
+    ).rejects.toThrow('EIO: disk write error');
+    expect(writeAbortSignal?.aborted).toBe(true);
+    expect(writeCancelAttempted).toBe(true);
+    expect(writeCloseAttempted).toBe(true);
+    expect(writeDeleteAttempted).toBe(true);
+
+    // 4. External AbortSignal mid-stream closes handle, cancels transfer, and cleans temp file.
+    const externalAbort = new AbortController();
+    let abortedCloseCount = 0;
+    let abortedDeleteCount = 0;
+    let abortedSignalObserved: AbortSignal | null | undefined;
+    await expect(
+      downloadHttpsPackToFile('https://packs.example.com/pack.sqlite', {
+        signal: externalAbort.signal,
+        fetchImpl: makeStreamingFetch({
+          onSignal: signal => { abortedSignalObserved = signal; },
+          chunks: [new Uint8Array([1, 2]), new Uint8Array([3, 4]), new Uint8Array([5, 6])],
+        }),
+        createTempFile: () => ({
+          uri: 'file:///tmp/pack.tmp',
+          create: () => {},
+          openForWrite: () => ({
+            writeBytes: async () => {
+              externalAbort.abort();
+            },
+            close: () => { abortedCloseCount++; },
+          }),
+          digestSha256: async () => '0'.repeat(64),
+        }),
+        deleteTemp: async () => { abortedDeleteCount++; },
+      }),
+    ).rejects.toThrow(/cancelled/i);
+    expect(abortedSignalObserved?.aborted).toBe(true);
+    expect(abortedCloseCount).toBe(1);
+    expect(abortedDeleteCount).toBe(1);
   });
 
   it('classifies install statuses and filters remote catalogs accurately', () => {
@@ -257,7 +694,7 @@ describe('remote food pack pipeline', () => {
     expect(cleaned).toBe(1);
   });
 
-  it('publishes a static bundle, serves it over HTTP, downloads, verifies, mounts, searches, and uninstalls end-to-end', async () => {
+  it('publishes a static bundle, serves it over HTTPS with relative assets and HTTPS redirect, downloads, verifies, mounts, searches, and uninstalls end-to-end', async () => {
     // Load the host-agnostic publisher module at runtime so src/ tsconfig stays decoupled from tools/.
     const publisherUrl = pathToFileURL(resolve('tools/pack-publisher/src/index.mjs')).href;
     const publisher = await import(publisherUrl) as {
@@ -279,27 +716,48 @@ describe('remote food pack pipeline', () => {
     });
     expect(staged.packCount).toBe(2);
 
-    // Ensure the generated catalog JSON passes the app's strict Zod schema.
+    // Ensure the generated catalog JSON passes the app's strict Zod schema and uses relative asset URLs.
     const parsedManifest = parseRemotePackCatalog(JSON.parse(await readFile(staged.catalogPath, 'utf8')));
     expect(parsedManifest.packs.map(p => p.pack_id)).toEqual(['custom-home-pack', 'usda-fdc-starter']);
+    expect(parsedManifest.packs.map(p => p.urls)).toEqual([
+      ['custom-home-pack.octpack.sqlite'],
+      ['usda-fdc-starter.octpack.sqlite'],
+    ]);
 
-    // Serve the static folder over plain HTTP (identical contract to GitHub Releases / R2 / S3 / Nginx).
-    const server = createServer((req, res) => {
-      const name = (req.url ?? '/').replace(/^\/+/, '');
-      const full = join(releaseDir, name);
-      if (!name || !existsSync(full)) {
-        res.statusCode = 404;
-        res.end('Not found');
-        return;
+    // Simulate a static HTTPS host (like GitHub Releases -> release-assets CDN HTTPS redirect).
+    const catalogUrl = 'https://packs.example.com/releases/download/packs-v1/packs-catalog.v1.json';
+    const httpsFetch: typeof globalThis.fetch = async (input, init) => {
+      const requested = new URL(String(input));
+      expect(requested.protocol).toBe('https:');
+      expect(init?.redirect).toBe('manual');
+      const name = requested.pathname.split('/').pop() ?? '';
+      if (requested.hostname === 'packs.example.com') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `https://cdn.packs.example.com/assets/${name}` },
+        });
       }
-      res.statusCode = 200;
-      res.setHeader('Content-Length', statSync(full).size);
-      res.setHeader('Content-Type', name.endsWith('.json') ? 'application/json' : 'application/octet-stream');
-      createReadStream(full).pipe(res);
-    });
-    await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()));
-    const port = (server.address() as AddressInfo).port;
-    const catalogUrl = `http://127.0.0.1:${port}/packs-catalog.v1.json`;
+      const full = join(releaseDir, name);
+      if (requested.hostname !== 'cdn.packs.example.com' || !name || !existsSync(full)) {
+        return new Response('Not found', { status: 404 });
+      }
+      const bytes = await readFile(full);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const mid = Math.floor(bytes.byteLength / 2);
+          controller.enqueue(bytes.subarray(0, mid));
+          controller.enqueue(bytes.subarray(mid));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'content-length': String(bytes.byteLength),
+          'content-type': name.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+        },
+      });
+    };
 
     const userDb = createNodeSqliteDriver(':memory:');
     await migrateDatabase(userDb);
@@ -316,15 +774,26 @@ describe('remote food pack pipeline', () => {
     });
 
     try {
-      const remoteCatalog = await fetchRemotePackCatalog(catalogUrl);
+      const remoteCatalog = await fetchRemotePackCatalog(catalogUrl, { fetchImpl: httpsFetch });
       const customEntry = remoteCatalog.packs.find(p => p.pack_id === 'custom-home-pack')!;
 
       const installFromRemote = (entry: RemotePackEntry) =>
         downloadVerifyAndInstallPack(entry, catalogUrl, {
-          downloadToTemp: async (url) => {
-            const resp = await fetch(url);
+          downloadToTemp: async (url, dlOptions) => {
+            const resp = await fetchHttpsPackResource(url, { fetchImpl: httpsFetch, signal: dlOptions.signal });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const bytes = new Uint8Array(await resp.arrayBuffer());
+            const chunks: Uint8Array[] = [];
+            const { bytesWritten } = await streamPackResponseBody(
+              resp,
+              chunk => { chunks.push(chunk); },
+              { signal: dlOptions.signal, onProgress: dlOptions.onProgress, coalesceBytes: 64 * 1024 },
+            );
+            const bytes = new Uint8Array(bytesWritten);
+            let offset = 0;
+            for (const chunk of chunks) {
+              bytes.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
             const tempPath = join(installDir, `${entry.pack_id}.download.tmp`);
             await writeFile(tempPath, bytes);
             return {
@@ -374,7 +843,6 @@ describe('remote food pack pipeline', () => {
       expect((await app.search('roti')).database).toEqual([]);
     } finally {
       await app.close();
-      await new Promise<void>(resolveClose => server.close(() => resolveClose()));
     }
   });
 
