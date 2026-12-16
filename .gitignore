@@ -24,7 +24,7 @@ coverage/
 *.jks
 *.p12
 pepk.jar
-output.zip
+/output.zip
 encryption_public_key.pem
 *play-service-account*.json
 

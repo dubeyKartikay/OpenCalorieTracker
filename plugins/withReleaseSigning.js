@@ -12,7 +12,8 @@ const SIGNING_CONFIG_SNIPPET = `        ${SIGNING_CONFIG_MARKER}
             def uploadKeyAlias = System.getenv('OCT_UPLOAD_KEY_ALIAS') ?: findProperty('octUploadKeyAlias')
             def uploadKeyPassword = System.getenv('OCT_UPLOAD_KEY_PASSWORD') ?: findProperty('octUploadKeyPassword')
             if (keystorePath && keystorePassword && uploadKeyAlias && uploadKeyPassword) {
-                storeFile file(keystorePath)
+                def rawKeystoreFile = new File(keystorePath.toString())
+                storeFile rawKeystoreFile.isAbsolute() ? rawKeystoreFile : new File(projectRoot, keystorePath.toString())
                 storePassword keystorePassword.toString()
                 keyAlias uploadKeyAlias.toString()
                 keyPassword uploadKeyPassword.toString()
@@ -57,8 +58,12 @@ gradle.taskGraph.whenReady { taskGraph ->
                 'OCT_UPLOAD_KEY_ALIAS, and OCT_UPLOAD_KEY_PASSWORD (or set OCT_ALLOW_DEBUG_RELEASE_SIGNING=true for a local debug-signed release test).'
             )
         }
-        if (hasUploadSigning && !file(keystorePath).exists()) {
-            throw new GradleException("Upload keystore file not found at: \${keystorePath}")
+        if (hasUploadSigning) {
+            def rawKeystoreFile = new File(keystorePath.toString())
+            def resolvedKeystoreFile = rawKeystoreFile.isAbsolute() ? rawKeystoreFile : new File(projectRoot, keystorePath.toString())
+            if (!resolvedKeystoreFile.exists()) {
+                throw new GradleException("Upload keystore file not found at: \${resolvedKeystoreFile.absolutePath}")
+            }
         }
     }
 }
@@ -76,21 +81,32 @@ function replaceOnceOrThrow(source, pattern, replacer, label) {
   return next;
 }
 
+function escapeGroovyDoubleQuoted(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$');
+}
+
 module.exports = function withReleaseSigning(config) {
   return withAppBuildGradle(config, (mod) => {
     let contents = mod.modResults.contents;
 
-    if (!contents.includes(VERSION_CODE_MARKER)) {
-      contents = replaceOnceOrThrow(
-        contents,
-        /(\n\s*)versionCode\s+(\d+)(\r?\n\s*)versionName\s+"([^"]+)"/,
-        (_, indent1, defaultCode, indent2, defaultName) =>
-          `${indent1}${VERSION_CODE_MARKER}` +
-          `${indent1}versionCode ((System.getenv('OCT_ANDROID_VERSION_CODE') ?: findProperty('octVersionCode') ?: '${defaultCode}') as Integer)` +
-          `${indent2}versionName (System.getenv('OCT_ANDROID_VERSION_NAME') ?: findProperty('octVersionName') ?: "${defaultName}").toString()`,
-        'defaultConfig versionCode/versionName',
-      );
+    const configuredVersionCode = Number(mod.android?.versionCode ?? 1);
+    if (!Number.isInteger(configuredVersionCode) || configuredVersionCode < 1 || configuredVersionCode > 2100000000) {
+      throw new Error(`withReleaseSigning: invalid expo.android.versionCode (${mod.android?.versionCode})`);
     }
+    const configuredVersionName = escapeGroovyDoubleQuoted(mod.version ?? '0.0.0');
+
+    // Always regenerate the managed versionCode/versionName block on every prebuild pass so
+    // repeated Expo prebuild runs cannot reset versionCode back to a static literal.
+    contents = contents.replace(/\r?\n[ \t]*\/\/ oct-release-version-code(?=\r?\n)/g, '');
+    contents = replaceOnceOrThrow(
+      contents,
+      /(\r?\n[ \t]*)versionCode[ \t]+[^\r\n]+(\r?\n[ \t]*)versionName[ \t]+[^\r\n]+/,
+      (_, indent1, indent2) =>
+        `${indent1}${VERSION_CODE_MARKER}` +
+        `${indent1}versionCode ((System.getenv('OCT_ANDROID_VERSION_CODE') ?: findProperty('octVersionCode') ?: '${configuredVersionCode}') as Integer)` +
+        `${indent2}versionName (System.getenv('OCT_ANDROID_VERSION_NAME') ?: findProperty('octVersionName') ?: "${configuredVersionName}").toString()`,
+      'defaultConfig versionCode/versionName',
+    );
 
     if (!contents.includes(SIGNING_CONFIG_MARKER)) {
       contents = replaceOnceOrThrow(

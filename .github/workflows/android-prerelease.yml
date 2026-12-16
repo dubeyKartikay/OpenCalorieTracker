@@ -7,23 +7,123 @@ on:
 
 concurrency:
   group: android-play-publish
+  queue: max
   cancel-in-progress: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  release:
+  build_and_play:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    environment: android-prerelease
+    permissions:
+      contents: read
+    outputs:
+      already_published: ${{ steps.preflight.outputs.already_published }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version_code: ${{ steps.plan.outputs.version_code }}
+      applied_status: ${{ steps.promote.outputs.applied_status }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
     env:
       EXPO_NO_TELEMETRY: '1'
     steps:
+      - name: Verify workflow runs on protected main ref
+        env:
+          GITHUB_REF_VALUE: ${{ github.ref }}
+        run: |
+          if [[ "$GITHUB_REF_VALUE" != "refs/heads/main" ]]; then
+            echo "::error::Android prerelease workflow may only run on refs/heads/main (got ${GITHUB_REF_VALUE})."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          package_name="$(node -p "require('./app.json').expo.android.package")"
+          version="$(node -p "require('./app.json').expo.version")"
+          base_code="$(node -p "require('./app.json').expo.android.versionCode")"
+
+          if [[ ! "$package_name" =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]]; then
+            echo "::error::Invalid expo.android.package: $package_name"
+            exit 1
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid expo.version: $version"
+            exit 1
+          fi
+          if [[ ! "$base_code" =~ ^[1-9][0-9]*$ ]] || (( base_code > 2100000000 )); then
+            echo "::error::Invalid expo.android.versionCode: $base_code"
+            exit 1
+          fi
+          if [[ ! "$RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid GITHUB_RUN_NUMBER: $RUN_NUMBER"
+            exit 1
+          fi
+
+          short_sha="${COMMIT_SHA:0:12}"
+          version_name="${version}-pre-alpha.${RUN_NUMBER}"
+          tag="v${version_name}"
+          release_name="${tag}+${short_sha}"
+          apk_name="OpenCalorieTracker-${tag}.apk"
+          artifact_name="play-signed-apk-${tag}"
+
+          {
+            printf 'package_name=%s\n' "$package_name"
+            printf 'version=%s\n' "$version"
+            printf 'base_code=%s\n' "$base_code"
+            printf 'version_name=%s\n' "$version_name"
+            printf 'tag=%s\n' "$tag"
+            printf 'release_name=%s\n' "$release_name"
+            printf 'apk_name=%s\n' "$apk_name"
+            printf 'artifact_name=%s\n' "$artifact_name"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check existing GitHub release before touching Play
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if release_json="$(gh release view "$TAG" --json isDraft,targetCommitish,assets 2>/dev/null)"; then
+            is_draft="$(printf '%s' "$release_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(Boolean(d.isDraft));")"
+            has_apk="$(printf '%s' "$release_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const names = new Set((d.assets||[]).map(a=>a.name)); console.log(names.has(process.env.APK_NAME) && names.has(process.env.APK_NAME + '.sha256'));")"
+            target_sha="$(printf '%s' "$release_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.targetCommitish || '');")"
+
+            if [[ -n "$target_sha" && "$target_sha" != "$COMMIT_SHA" && "$target_sha" != "main" ]]; then
+              echo "::error::Existing release $TAG targets $target_sha, not $COMMIT_SHA."
+              exit 1
+            fi
+
+            if [[ "$is_draft" == "false" ]]; then
+              if [[ "$has_apk" == "true" ]]; then
+                echo "Release $TAG is already published with verified assets; skipping Play upload."
+                echo "already_published=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::error::Release $TAG is already published but missing expected APK assets; refusing to mutate Play or overwrite a published release."
+              exit 1
+            fi
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
+
       - name: Verify signing and Google Play secrets
+        if: steps.preflight.outputs.already_published != 'true'
         env:
           ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
@@ -43,61 +143,62 @@ jobs:
             fi
           done
           if (( ${#missing[@]} > 0 )); then
-            echo "::error::Missing required GitHub repository secrets: ${missing[*]}"
+            echo "::error::Missing required GitHub secrets: ${missing[*]}"
             exit 1
           fi
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
+      - name: Plan or reconcile release on Google Play
+        id: plan
+        if: steps.preflight.outputs.already_published != 'true'
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+          BASE_CODE: ${{ steps.meta.outputs.base_code }}
+          RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          plan_json="$(node scripts/play-release.mjs plan-release \
+            --package "$PACKAGE_NAME" \
+            --track internal \
+            --release-name "$RELEASE_NAME" \
+            --tag-prefix "${TAG}+" \
+            --min-version-code "$BASE_CODE")"
+
+          found="$(printf '%s' "$plan_json" | node -e "console.log(Boolean(JSON.parse(require('fs').readFileSync(0,'utf8')).found));")"
+          version_code="$(printf '%s' "$plan_json" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).versionCode);")"
+
+          {
+            printf 'found=%s\n' "$found"
+            printf 'version_code=%s\n' "$version_code"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.preflight.outputs.already_published != 'true'
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Resolve release metadata and next Play versionCode
-        id: meta
-        env:
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          package_name="$(node -p "require('./app.json').expo.android.package")"
-          version="$(node -p "require('./app.json').expo.version")"
-          base_code="$(node -p "require('./app.json').expo.android.versionCode")"
-          version_name="${version}-pre-alpha.${GITHUB_RUN_NUMBER}"
-          tag="v${version_name}"
-
-          next_code="$(node scripts/play-release.mjs next-version-code \
-            --package "$package_name" \
-            --min-version-code "$base_code")"
-
-          {
-            echo "package_name=$package_name"
-            echo "version=$version"
-            echo "version_name=$version_name"
-            echo "version_code=$next_code"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Install Android build tools
+        if: steps.preflight.outputs.already_published != 'true'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
 
       - name: Generate Android project
+        if: steps.preflight.outputs.already_published != 'true' && steps.plan.outputs.found != 'true'
         run: |
           npm ci
           npx --no-install expo prebuild --platform android --no-install
 
       - name: Build upload-signed release AAB
+        if: steps.preflight.outputs.already_published != 'true' && steps.plan.outputs.found != 'true'
         working-directory: android
         env:
           ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
           OCT_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           OCT_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           OCT_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-          OCT_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          OCT_ANDROID_VERSION_CODE: ${{ steps.plan.outputs.version_code }}
           OCT_ANDROID_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
         run: |
           keystore_path="$RUNNER_TEMP/upload.keystore"
@@ -110,51 +211,144 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/upload.keystore"
 
-      - name: Upload AAB to Google Play and fetch Play-signed universal APK
+      - name: Upload draft AAB to Google Play and fetch Play-signed universal APK
+        if: steps.preflight.outputs.already_published != 'true'
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           ANDROID_PLAY_CERT_SHA256: ${{ vars.ANDROID_PLAY_CERT_SHA256 }}
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+          VERSION_CODE: ${{ steps.plan.outputs.version_code }}
+          RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          FOUND_ON_PLAY: ${{ steps.plan.outputs.found }}
         run: |
-          tag="${{ steps.meta.outputs.tag }}"
-          apk="OpenCalorieTracker-${tag}.apk"
+          if [[ "$FOUND_ON_PLAY" == "true" ]]; then
+            args=(
+              scripts/play-release.mjs
+              fetch-apk
+              --package "$PACKAGE_NAME"
+              --version-code "$VERSION_CODE"
+              --out "$APK_NAME"
+            )
+          else
+            args=(
+              scripts/play-release.mjs
+              publish-and-fetch-apk
+              --package "$PACKAGE_NAME"
+              --aab android/app/build/outputs/bundle/release/app-release.aab
+              --track internal
+              --release-name "$RELEASE_NAME"
+              --expected-version-code "$VERSION_CODE"
+              --replace-draft true
+              --out "$APK_NAME"
+            )
+          fi
 
-          args=(
-            scripts/play-release.mjs
-            publish-and-fetch-apk
-            --package "${{ steps.meta.outputs.package_name }}"
-            --aab android/app/build/outputs/bundle/release/app-release.aab
-            --track internal
-            --status auto
-            --release-name "${{ steps.meta.outputs.version_name }}"
-            --out "$apk"
-          )
           if [[ -n "$ANDROID_PLAY_CERT_SHA256" ]]; then
             args+=(--expected-cert-sha256 "$ANDROID_PLAY_CERT_SHA256")
           fi
 
           node "${args[@]}"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify -v --print-certs "$apk"
+
+      - name: Verify hybrid v3.2 post-quantum signature and APK identity
+        if: steps.preflight.outputs.already_published != 'true'
+        env:
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+          VERSION_CODE: ${{ steps.plan.outputs.version_code }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          EXPECTED_CLASSICAL_SHA256: ${{ vars.ANDROID_PLAY_CLASSICAL_CERT_SHA256 }}
+          EXPECTED_PQC_SHA256: ${{ vars.ANDROID_PLAY_PQC_CERT_SHA256 }}
+        run: |
+          args=(
+            scripts/play-release.mjs
+            verify-apk
+            --apk "$APK_NAME"
+            --apksigner "$ANDROID_HOME/build-tools/37.0.0/apksigner"
+            --aapt2 "$ANDROID_HOME/build-tools/37.0.0/aapt2"
+            --package "$PACKAGE_NAME"
+            --version-code "$VERSION_CODE"
+            --min-sdk 26
+            --require-hybrid-v32 true
+          )
+          if [[ -n "$EXPECTED_CLASSICAL_SHA256" ]]; then
+            args+=(--expected-classical-sha256 "$EXPECTED_CLASSICAL_SHA256")
+          fi
+          if [[ -n "$EXPECTED_PQC_SHA256" ]]; then
+            args+=(--expected-pqc-sha256 "$EXPECTED_PQC_SHA256")
+          fi
+
+          node "${args[@]}"
+          sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+
+      - name: Promote verified draft on Google Play internal track
+        id: promote
+        if: steps.preflight.outputs.already_published != 'true'
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+          VERSION_CODE: ${{ steps.plan.outputs.version_code }}
+          RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
+        run: |
+          promote_json="$(node scripts/play-release.mjs promote \
+            --package "$PACKAGE_NAME" \
+            --track internal \
+            --version-code "$VERSION_CODE" \
+            --status auto \
+            --release-name "$RELEASE_NAME")"
+
+          applied_status="$(printf '%s' "$promote_json" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).appliedStatus);")"
+          printf 'applied_status=%s\n' "$applied_status" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified APK artifact for GitHub release job
+        if: steps.preflight.outputs.already_published != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            ${{ steps.meta.outputs.apk_name }}
+            ${{ steps.meta.outputs.apk_name }}.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+  publish_github_release:
+    needs: build_and_play
+    if: needs.build_and_play.outputs.already_published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build_and_play.outputs.artifact_name }}
 
       - name: Publish GitHub prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build_and_play.outputs.tag }}
+          VERSION_CODE: ${{ needs.build_and_play.outputs.version_code }}
+          APPLIED_STATUS: ${{ needs.build_and_play.outputs.applied_status }}
+          APK_NAME: ${{ needs.build_and_play.outputs.apk_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
         run: |
-          tag="${{ steps.meta.outputs.tag }}"
-          version_code="${{ steps.meta.outputs.version_code }}"
-          apk="OpenCalorieTracker-${tag}.apk"
+          sha256sum -c "${APK_NAME}.sha256"
 
-          sha256sum "$apk" > "$apk.sha256"
+          notes="$(printf '%s\n\n%s' \
+            "Play-signed post-quantum hybrid (APK Signature Scheme v3.2) universal Android APK (versionCode ${VERSION_CODE}, Play internal status: ${APPLIED_STATUS}) built from ${COMMIT_SHA}." \
+            "> **Upgrading from earlier debug-signed pre-alpha APKs (\`<= v0.4.0-pre-alpha.8\`)**: Export your data in **Settings -> Data**, uninstall the old debug-signed build, then install this Play-signed build and re-import. All future Play Store and GitHub builds share this signing identity and upgrade in place.")"
 
-          # Reuse a draft if a previous attempt stopped during upload.
-          if is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"; then
-            if [[ "$is_draft" == 'false' ]]; then
-              exit 0
+          if release_json="$(gh release view "$TAG" --repo "$REPO" --json isDraft,assets 2>/dev/null)"; then
+            is_draft="$(printf '%s' "$release_json" | node -e "console.log(Boolean(JSON.parse(require('fs').readFileSync(0,'utf8')).isDraft));")"
+            if [[ "$is_draft" == "false" ]]; then
+              echo "::error::Release $TAG was published concurrently; refusing to overwrite published assets."
+              exit 1
             fi
           else
-            gh release create "$tag" --draft --prerelease --latest=false \
-              --target "$GITHUB_SHA" --title "$tag" \
-              --notes "Play-signed universal Android APK (versionCode ${version_code}) built from ${GITHUB_SHA}."
+            gh release create "$TAG" --repo "$REPO" --draft --prerelease --latest=false \
+              --target "$COMMIT_SHA" --title "$TAG" --notes "$notes"
           fi
 
-          gh release upload "$tag" "$apk" "$apk.sha256" --clobber
-          gh release edit "$tag" --draft=false --prerelease --latest=false
+          gh release upload "$TAG" "$APK_NAME" "${APK_NAME}.sha256" --repo "$REPO" --clobber
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false --notes "$notes"
