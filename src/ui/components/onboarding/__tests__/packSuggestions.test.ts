@@ -94,6 +94,16 @@ describe('onboarding food packs', () => {
     expect(includedInAllFoods(official, { ...restaurants, schema_version: 3 }, [installed])).toBe(false);
     expect(includedInAllFoods(official, { ...restaurants, built_at: '2026-12-02T00:00:00Z' }, [installed])).toBe(false);
     expect(includedInAllFoods({ ...official, catalog_id: 'custom' }, restaurants, [installed])).toBe(false);
+
+    // Standalone packaged pack is recommended everywhere and never hidden as part of All foods.
+    const packaged = entry('everyday-packaged', 'branded', null);
+    const catalogWithPackaged = { ...official, packs: [...catalog, packaged] };
+    expect(includedInAllFoods(catalogWithPackaged, packaged, [installed])).toBe(false);
+    const presented = presentCatalog(catalogWithPackaged, 'IN');
+    const packagedPresented = presented.find(p => p.pack_id === 'everyday-packaged');
+    expect(packagedPresented?.name).toBe('Everyday packaged foods');
+    expect(packagedPresented?.recommended).toBe(true);
+    expect(filterRemotePacks(presented, { filter: 'all', query: 'Red Bull' }).map(p => p.pack_id)).toEqual(['everyday-packaged']);
   });
 
   it('falls back to All-in-One when the regional pack is absent or incompatible', () => {
