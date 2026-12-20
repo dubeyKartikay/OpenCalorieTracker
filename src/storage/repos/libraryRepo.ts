@@ -65,6 +65,19 @@ export class LibraryRepo {
     await this.db.runAsync('INSERT INTO user_food_units VALUES(?,?,?,?) ON CONFLICT(food_key,label) DO UPDATE SET grams=excluded.grams,ml=excluded.ml', key, unit.label, unit.grams, unit.ml);
   }
   async listUserFoodUnits(key: string): Promise<FoodUnit[]> { return this.db.getAllAsync<FoodUnit>('SELECT label,grams,ml FROM user_food_units WHERE food_key=? ORDER BY label', key); }
+  async listAllUserFoodUnits(): Promise<Map<string, FoodUnit[]>> {
+    const map = new Map<string, FoodUnit[]>();
+    const rows = await this.db.getAllAsync<{ food_key: string; label: string; grams: number | null; ml: number | null }>(
+      'SELECT food_key,label,grams,ml FROM user_food_units ORDER BY food_key,label',
+    );
+    for (const row of rows) {
+      const unit: FoodUnit = { label: row.label, grams: row.grams, ml: row.ml };
+      const list = map.get(row.food_key);
+      if (list) list.push(unit);
+      else map.set(row.food_key, [unit]);
+    }
+    return map;
+  }
   async listUserFoodUnitsForKeys(keys: readonly string[]): Promise<Map<string, FoodUnit[]>> {
     const uniqueKeys = [...new Set(keys)];
     const map = new Map<string, FoodUnit[]>();
@@ -94,6 +107,17 @@ export class LibraryRepo {
   }
   async listLearnedPortions(key: string): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions WHERE food_key=? ORDER BY use_count DESC,last_used_at DESC,unit,amount', key); }
   async listAllLearnedPortions(): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions ORDER BY use_count DESC,last_used_at DESC,unit,amount'); }
+  async listAllLearnedPortionStats(): Promise<Map<string, { useCount: number; lastUsedAt: string }>> {
+    const map = new Map<string, { useCount: number; lastUsedAt: string }>();
+    const rows = await this.db.getAllAsync<{ food_key: string; use_count: number; last_used_at: string }>(
+      `SELECT food_key, SUM(use_count) AS use_count, MAX(last_used_at) AS last_used_at
+       FROM learned_portions GROUP BY food_key`,
+    );
+    for (const row of rows) {
+      map.set(row.food_key, { useCount: Number(row.use_count) || 0, lastUsedAt: row.last_used_at });
+    }
+    return map;
+  }
   async listLearnedPortionStatsForKeys(keys: readonly string[]): Promise<Map<string, { useCount: number; lastUsedAt: string }>> {
     const uniqueKeys = [...new Set(keys)];
     const map = new Map<string, { useCount: number; lastUsedAt: string }>();

@@ -8,4 +8,4 @@ export * from './repos/packsRepo';
 export * from './repos/waterRepo';
 export * from './repos/healthSyncRepo';
 export * from './repos/photoDraftRepo';
-export { foodKey } from './repos/shared';
+export { foodKey, GLOBAL_FOOD_UNITS_KEY } from './repos/shared';

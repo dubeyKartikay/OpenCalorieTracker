@@ -1,6 +1,7 @@
-import { kjToKcal } from '../domain';
-import type { FoodRecord } from '../domain';
+import { calculateNutrition, kjToKcal } from '../domain';
+import type { FoodRecord, Quantity } from '../domain';
 import { defaultServingKcal, type EnergyUnit } from './calorieQuery';
+import { resolveRequestedPortionForFood } from './quantityQuery';
 
 export type NutrientSortKey = 'protein_desc' | 'carbs_asc' | 'serving_kcal_asc' | 'fiber_desc' | 'sugar_asc';
 
@@ -111,30 +112,62 @@ export function parseNutrientIntentQuery(raw: string, defaultUnit: EnergyUnit = 
   };
 }
 
-export function matchesNutrientIntent(food: FoodRecord, intent: NutrientIntentQuery): boolean {
+const KCAL_COMPARE_EPS = 1e-6;
+const quantizeKcal = (kcal: number): number => Math.round(kcal * 1e6);
+
+export function effectiveServingKcal(food: FoodRecord, requestedQuantity?: Quantity | null): number {
+  const resolved = resolveRequestedPortionForFood(food, requestedQuantity);
+  if (resolved) {
+    try {
+      return calculateNutrition(food, resolved).kcal;
+    } catch {
+      /* fall through to default serving */
+    }
+  }
+  return defaultServingKcal(food);
+}
+
+export function matchesNutrientIntent(
+  food: FoodRecord,
+  intent: NutrientIntentQuery,
+  requestedQuantity?: Quantity | null,
+): boolean {
   const n = food.nutrients;
   if (intent.minProteinG !== undefined && n.protein_g < intent.minProteinG) return false;
   if (intent.maxCarbsG !== undefined && n.carbs_g > intent.maxCarbsG) return false;
   if (intent.maxSugarG !== undefined && (n.sugar_g === null || n.sugar_g > intent.maxSugarG)) return false;
   if (intent.minFiberG !== undefined && (n.fiber_g === null || n.fiber_g < intent.minFiberG)) return false;
   if (intent.maxServingKcal !== undefined) {
-    const kcal = defaultServingKcal(food);
-    if (intent.maxServingKcalExclusive ? kcal >= intent.maxServingKcal : kcal > intent.maxServingKcal) return false;
+    const kcal = effectiveServingKcal(food, requestedQuantity);
+    if (
+      intent.maxServingKcalExclusive
+        ? kcal >= intent.maxServingKcal - KCAL_COMPARE_EPS
+        : kcal > intent.maxServingKcal + KCAL_COMPARE_EPS
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
-export function compareByNutrientIntent(a: FoodRecord, b: FoodRecord, sortBy: NutrientSortKey): number {
+export function compareByNutrientIntent(
+  a: FoodRecord,
+  b: FoodRecord,
+  sortBy: NutrientSortKey,
+  requestedQuantity?: Quantity | null,
+): number {
+  const kcalDiff = () =>
+    quantizeKcal(effectiveServingKcal(a, requestedQuantity)) - quantizeKcal(effectiveServingKcal(b, requestedQuantity));
   switch (sortBy) {
     case 'protein_desc':
-      return b.nutrients.protein_g - a.nutrients.protein_g || defaultServingKcal(a) - defaultServingKcal(b);
+      return b.nutrients.protein_g - a.nutrients.protein_g || kcalDiff();
     case 'carbs_asc':
       return a.nutrients.carbs_g - b.nutrients.carbs_g || b.nutrients.protein_g - a.nutrients.protein_g;
     case 'serving_kcal_asc':
-      return defaultServingKcal(a) - defaultServingKcal(b) || b.nutrients.protein_g - a.nutrients.protein_g;
+      return kcalDiff() || b.nutrients.protein_g - a.nutrients.protein_g;
     case 'fiber_desc':
-      return (b.nutrients.fiber_g ?? -1) - (a.nutrients.fiber_g ?? -1) || defaultServingKcal(a) - defaultServingKcal(b);
+      return (b.nutrients.fiber_g ?? -1) - (a.nutrients.fiber_g ?? -1) || kcalDiff();
     case 'sugar_asc':
-      return (a.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) - (b.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) || defaultServingKcal(a) - defaultServingKcal(b);
+      return (a.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) - (b.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) || kcalDiff();
   }
 }

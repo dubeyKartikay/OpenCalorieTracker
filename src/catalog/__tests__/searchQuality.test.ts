@@ -2,10 +2,12 @@ import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import { buildFixturePack, food, meta, resources } from '../../storage/__tests__/fixtures';
+import { calculateNutrition } from '../../domain';
 import { LibraryRepo } from '../../storage/repos/libraryRepo';
-import { foodKey } from '../../storage/repos/shared';
+import { foodKey, GLOBAL_FOOD_UNITS_KEY } from '../../storage/repos/shared';
 import { normalizeSearchText } from '../fuzzyVocab';
 import { parseNutrientIntentQuery } from '../intentQuery';
+import { resolveRequestedPortionForFood } from '../quantityQuery';
 import { FoodSourceRegistry } from '../registry';
 
 const scope = resources();
@@ -550,4 +552,560 @@ describe('search quality, error tolerance, anti-bogus guardrails, and intent que
 
     await registry.close();
   }, 30000);
+
+  it('ranks exact and distinctive multi-pack matches first across pack order, names, aliases, misspellings, missing items, and serving queries (issue #33)', async () => {
+    const buildTwoPacks = async (genericPriority: number, specialtyPriority: number) => {
+      const genericDb = scope.open();
+      await buildFixturePack(genericDb, meta('generic-pack'), [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          food: food({
+            id: `gen-burrito-${i}`,
+            name: i === 0 ? 'Burrito' : i === 1 ? 'Bean Burrito' : i === 2 ? 'Chicken Burrito' : i === 3 ? 'Beef Burrito' : `Loaded Burrito Style ${i}`,
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 320 + i },
+          }),
+        })),
+        ...Array.from({ length: 15 }, (_, i) => ({
+          food: food({
+            id: `gen-milk-${i}`,
+            name: i === 0 ? 'Dairy Milk' : i === 1 ? 'Whole Milk' : i === 2 ? 'Milk Chocolate' : `Dairy Milk Drink ${i}`,
+            category: 'Dairy',
+            nutrients: { ...food().nutrients, kcal: 150 + i },
+          }),
+        })),
+        {
+          food: food({
+            id: 'cadbury-family-pack',
+            name: 'Dairy Milk Roast Almond Chocolate Bar Family Pack',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 50,
+            category: 'Confectionery',
+            nutrients: { ...food().nutrients, kcal: 540 },
+          }),
+        },
+        {
+          food: food({
+            id: 'generic-wrap',
+            name: 'Spicy Burrito Wrap',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 380 },
+          }),
+        },
+        {
+          food: food({
+            id: 'scattered-cal-burrito',
+            name: 'California Grilled Spicy Chicken Bean Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 610 },
+          }),
+        },
+        {
+          food: food({
+            id: 'unrelated-apple',
+            name: 'Honeycrisp Apple',
+            category: 'Fruit',
+            nutrients: { ...food().nutrients, kcal: 52 },
+          }),
+        },
+      ]);
+
+      const specialtyDb = scope.open();
+      await buildFixturePack(specialtyDb, meta('specialty-pack'), [
+        {
+          food: food({
+            id: 'cal-burrito-exact',
+            name: 'California Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 680 },
+          }),
+        },
+        {
+          food: food({
+            id: 'grilled-cal-burrito',
+            name: 'Grilled California Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 640 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cal-alias-dish',
+            name: 'West Coast Taco Plate',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 510 },
+          }),
+          aliases: ['california street plate'],
+        },
+        {
+          food: food({
+            id: 'cadbury-name-only',
+            name: 'Cadbury Dairy Milk',
+            brand: null,
+            basis: 'per_100g',
+            serving_g: 45,
+            nutrients: { ...food().nutrients, kcal: 534, protein_g: 7.3, carbs_g: 59, fat_g: 30 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-brand-name',
+            name: 'Dairy Milk',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 45,
+            nutrients: { ...food().nutrients, kcal: 530, protein_g: 7.5, carbs_g: 58, fat_g: 30 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-silk',
+            name: 'Dairy Milk Silk',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 60,
+            nutrients: { ...food().nutrients, kcal: 545 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-alias-only',
+            name: 'Smooth Milk Chocolate Bar',
+            brand: null,
+            category: 'Confectionery',
+            nutrients: { ...food().nutrients, kcal: 525 },
+          }),
+          aliases: ['cadbury classic bar'],
+        },
+      ]);
+
+      const user = await scope.user();
+      const registry = new FoodSourceRegistry(user);
+      await registry.mountPack('generic-pack', genericDb, genericPriority);
+      await registry.mountPack('specialty-pack', specialtyDb, specialtyPriority);
+      return registry;
+    };
+
+    // 1. Exact "California burrito" ranks #1 regardless of case or pack priority order,
+    //    and contiguous phrase ("Grilled California Burrito") beats scattered words across packs.
+    for (const [genericPrio, specialtyPrio] of [[10, 200], [200, 10]] as const) {
+      const registry = await buildTwoPacks(genericPrio, specialtyPrio);
+      for (const q of ['California burrito', 'california burrito', 'CALIFORNIA BURRITO']) {
+        const res = await registry.search(q, { limit: 10 });
+        expect(res.database[0]?.food.id).toBe('cal-burrito-exact');
+        expect(res.database[0]?.matchClass).toBe(0);
+        expect(res.database[0]?.matchTier).toBe(0);
+        expect(res.database[1]?.food.id).toBe('grilled-cal-burrito');
+      }
+      await registry.close();
+    }
+
+    // 2. Partial matches weight distinctive terms & aliases higher than common words across packs.
+    const partialPackA = scope.open();
+    await buildFixturePack(partialPackA, meta('partial-a'), [
+      ...Array.from({ length: 12 }, (_, i) => ({
+        food: food({ id: `p-burrito-${i}`, name: i === 0 ? 'Burrito' : `Common Burrito ${i}` }),
+      })),
+    ]);
+    const partialPackB = scope.open();
+    await buildFixturePack(partialPackB, meta('partial-b'), [
+      {
+        food: food({ id: 'west-coast-alias', name: 'West Coast Plate' }),
+        aliases: ['california street bowl'],
+      },
+      {
+        food: food({ id: 'cal-salad', name: 'California Salad' }),
+      },
+    ]);
+    const partialRegistry = new FoodSourceRegistry(await scope.user());
+    await partialRegistry.mountPack('partial-a', partialPackA, 10);
+    await partialRegistry.mountPack('partial-b', partialPackB, 200);
+
+    const partialRes = await partialRegistry.search('California burrito', { limit: 10 });
+    expect(partialRes.database[0]?.food.id).toBe('cal-salad');
+    expect(partialRes.database[1]?.food.id).toBe('west-coast-alias');
+    expect(partialRes.database[1]?.matchedAlias).toBe('california street bowl');
+    // Partial alternatives must NOT present as exact matches.
+    expect(partialRes.database.every((c) => c.matchClass === 8 && c.matchTier === 3)).toBe(true);
+    await partialRegistry.close();
+
+    // 3. Cadbury Dairy Milk (name-only + brand-plus-name), misspelling, missing item, plain "burrito", and "30 g Cadbury Dairy Milk".
+    const registry = await buildTwoPacks(10, 200);
+
+    const cdm = await registry.search('Cadbury Dairy Milk', { limit: 10 });
+    expect(cdm.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(cdm.database[0]?.matchClass).toBe(0);
+    expect(cdm.database[1]?.matchClass).toBe(0);
+    expect(cdm.database[2]?.food.id).toBe('cadbury-silk');
+    expect(cdm.database[2]?.matchClass).toBe(2);
+
+    // Misspelling: exact intended foods beat longer family-pack variant across packs, without masquerading as exact match.
+    const typo = await registry.search('Cadbury Dairy Mlik', { limit: 10 });
+    expect(typo.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(typo.database[0]?.editDistance).toBeGreaterThan(0);
+    expect(typo.database[0]?.matchTier).toBe(3);
+    expect(typo.correctedQuery).toBe('cadbury dairy milk');
+
+    // Missing item: keeps relevant alternatives (including alias hit) as non-exact matches; total gibberish stays empty.
+    const missingPartial = await registry.search('Cadbury truffle', { limit: 10 });
+    expect(missingPartial.database.length).toBeGreaterThan(0);
+    expect(missingPartial.database.every((c) => c.matchClass === 8 && c.matchTier === 3)).toBe(true);
+    expect(missingPartial.database.slice(0, 3).map((c) => c.food.id)).toContain('cadbury-alias-only');
+    expect((await registry.search('Zorbian Quasar Roll')).database).toEqual([]);
+
+    // Plain "burrito": exact Burrito ranks first; other burritos stay relevant non-exact matches.
+    const plainBurrito = await registry.search('burrito', { limit: 10 });
+    expect(plainBurrito.database[0]?.food.id).toBe('gen-burrito-0');
+    expect(plainBurrito.database[0]?.matchClass).toBe(0);
+    expect(plainBurrito.database[1]?.matchClass).toBe(3);
+    expect(plainBurrito.database[1]?.matchTier).toBe(2);
+
+    // "30 g Cadbury Dairy Milk": ranks exact Cadbury Dairy Milk first and returns 30 g serving scaled to 160.2 kcal.
+    const serving30g = await registry.search('30 g Cadbury Dairy Milk', { limit: 10 });
+    expect(serving30g.requestedQuantity).toEqual({ amount: 30, unit: 'g' });
+    expect(serving30g.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(serving30g.database[0]?.matchClass).toBe(0);
+    const nameOnlyHit = serving30g.database.find((c) => c.food.id === 'cadbury-name-only')!;
+    const resolved30g = resolveRequestedPortionForFood(nameOnlyHit.food, serving30g.requestedQuantity);
+    expect(resolved30g).toEqual({ amount: 30, unit: 'g' });
+    expect(calculateNutrition(nameOnlyHit.food, resolved30g!).kcal).toBeCloseTo(160.2, 4);
+
+    // Unsupported package size ("1 pack Cadbury Dairy Milk"): finds the food, does not invent a pack size.
+    const packQuery = await registry.search('1 pack Cadbury Dairy Milk', { limit: 10 });
+    expect(packQuery.requestedQuantity).toEqual({ amount: 1, unit: 'pack' });
+    expect(packQuery.database[0]?.matchClass).toBe(0);
+    expect(resolveRequestedPortionForFood(nameOnlyHit.food, packQuery.requestedQuantity)).toBeNull();
+
+    await registry.close();
+  });
+
+  it('passes Round 1 PR #36 review regressions (H2 calorie ceiling on requested portion, H3 alias/Unicode DF, H4 literal exact names, M1 history Show More stability, M2 multiword reversed exact pin & window, L1 user-only typo with quantity)', async () => {
+    // H2: Calorie ceilings filter & order using the requested serving, not default serving_kcal.
+    const h2Pack = scope.open();
+    await buildFixturePack(h2Pack, meta('h2-pack'), [
+      {
+        food: food({
+          id: 'cdm-small-default',
+          name: 'Dairy Milk',
+          brand: 'Cadbury',
+          basis: 'per_100g',
+          serving_g: 12, // 12g -> 63.6 kcal (< 100), BUT 30g -> 159 kcal (>= 100)!
+          nutrients: { ...food().nutrients, kcal: 530 },
+        }),
+      },
+      {
+        food: food({
+          id: 'cdm-light-big-default',
+          name: 'Dairy Milk Light',
+          brand: 'Cadbury',
+          basis: 'per_100g',
+          serving_g: 100, // 100g -> 240 kcal (>= 100), BUT 30g -> 72 kcal (< 100)!
+          nutrients: { ...food().nutrients, kcal: 240 },
+        }),
+      },
+    ]);
+    const h2User = await scope.user();
+    await new LibraryRepo(h2User).upsertCustomFood(
+      food({
+        id: 'user-cdm-heavy',
+        name: 'Cadbury Dairy Milk Homemade',
+        basis: 'per_100g',
+        serving_g: 10, // 10g -> 50 kcal, 30g -> 150 kcal (>= 100)
+        nutrients: { ...food().nutrients, kcal: 500 },
+        provenance_kind: 'user',
+        source_pack_id: null,
+        source_id: null,
+        source_version: null,
+      }),
+    );
+    await new LibraryRepo(h2User).upsertCustomFood(
+      food({
+        id: 'user-cdm-light',
+        name: 'Cadbury Dairy Milk Low Cal',
+        basis: 'per_100g',
+        serving_g: 100, // 100g -> 200 kcal, 30g -> 60 kcal (< 100)
+        nutrients: { ...food().nutrients, kcal: 200 },
+        provenance_kind: 'user',
+        source_pack_id: null,
+        source_id: null,
+        source_version: null,
+      }),
+    );
+    const h2Registry = new FoodSourceRegistry(h2User);
+    await h2Registry.mountPack('h2-pack', h2Pack, 100);
+    const h2Res = await h2Registry.search('30 g Cadbury Dairy Milk under 100 kcal', { limit: 10 });
+    expect(h2Res.requestedQuantity).toEqual({ amount: 30, unit: 'g' });
+    expect(h2Res.database.map((c) => c.food.id)).toEqual(['cdm-light-big-default']);
+    expect(h2Res.yours.map((c) => c.food.id)).toEqual(['user-cdm-light']);
+    await h2Registry.close();
+
+    // H3: Common alias-only words do NOT outrank distinctive words across packs.
+    const h3AliasPack = scope.open();
+    await buildFixturePack(
+      h3AliasPack,
+      meta('h3-aliases'),
+      Array.from({ length: 30 }, (_, i) => ({
+        food: food({ id: `wrap-${i}`, name: `Grilled Wrap ${i}` }),
+        aliases: ['burrito'],
+      })),
+    );
+    const h3CalPack = scope.open();
+    await buildFixturePack(h3CalPack, meta('h3-cal'), [
+      { food: food({ id: 'cal-salad', name: 'California Salad' }) },
+    ]);
+    const h3Registry = new FoodSourceRegistry(await scope.user());
+    await h3Registry.mountPack('h3-aliases', h3AliasPack, 10);
+    await h3Registry.mountPack('h3-cal', h3CalPack, 200);
+    const h3Res = await h3Registry.search('California burrito', { limit: 10 });
+    expect(h3Res.database[0]?.food.id).toBe('cal-salad');
+    await h3Registry.close();
+
+    // H4: Literal exact food names with quantities ("250 ml Coke", "Coke 250 ml", "100g Bar") beat generic stripped names.
+    const h4Pack = scope.open();
+    await buildFixturePack(h4Pack, meta('h4-pack'), [
+      { food: food({ id: 'coke-generic', name: 'Coke', basis: 'per_100ml', serving_ml: 250 }) },
+      { food: food({ id: 'coke-250-lead', name: '250 ml Coke', basis: 'per_100ml', serving_ml: 250 }) },
+      { food: food({ id: 'coke-250-trail', name: 'Coke 250 ml', basis: 'per_100ml', serving_ml: 250 }) },
+      { food: food({ id: 'bar-generic', name: 'Bar', basis: 'per_100g', serving_g: 50 }) },
+      { food: food({ id: 'bar-100g', name: '100g Bar', basis: 'per_100g', serving_g: 100 }) },
+    ]);
+    const h4Registry = new FoodSourceRegistry(await scope.user());
+    await h4Registry.mountPack('h4-pack', h4Pack, 100);
+    expect((await h4Registry.search('250 ml Coke')).database[0]?.food.id).toBe('coke-250-lead');
+    expect((await h4Registry.search('Coke 250 ml')).database[0]?.food.id).toBe('coke-250-trail');
+    expect((await h4Registry.search('100g Bar')).database[0]?.food.id).toBe('bar-100g');
+    await h4Registry.close();
+
+    // M1: Logged history boost applies BEFORE per-pack truncation so Show More keeps exact prefix stability.
+    const m1Pack = scope.open();
+    await buildFixturePack(
+      m1Pack,
+      meta('m1-pack'),
+      Array.from({ length: 100 }, (_, i) => ({
+        food: food({ id: `burrito-${String(i).padStart(3, '0')}`, name: `Burrito Style ${String(i).padStart(3, '0')}` }),
+      })),
+    );
+    const m1User = await scope.user();
+    const m1Lib = new LibraryRepo(m1User);
+    for (let i = 0; i < 8; i++) {
+      await m1Lib.recordLearnedPortion('m1-pack:burrito-052', { amount: 100, unit: 'g' });
+    }
+    const m1Registry = new FoodSourceRegistry(m1User);
+    await m1Registry.mountPack('m1-pack', m1Pack, 100);
+    const lim50 = await m1Registry.search('burrito', { limit: 50 });
+    const lim100 = await m1Registry.search('burrito', { limit: 100 });
+    expect(lim50.database[0]?.food.id).toBe('burrito-052');
+    expect(lim100.database.slice(0, 50).map((c) => c.food.id)).toEqual(lim50.database.map((c) => c.food.id));
+    await m1Registry.close();
+
+    // M2: Multiword reversed brand+name ("Dairy Milk Cadbury") is pinned independently of FTS window,
+    //     and progressive limits up to 150 preserve prefix stability across 305 filler rows.
+    const m2Pack = scope.open();
+    await buildFixturePack(m2Pack, meta('m2-pack'), [
+      ...Array.from({ length: 305 }, (_, i) => ({
+        food: food({ id: `cdm-fill-${i}`, name: `Dairy Milk Cadbury Mix ${i}` }),
+      })),
+      {
+        food: food({ id: 'cdm-exact-reversed', name: 'Dairy Milk', brand: 'Cadbury' }),
+        aliases: ['extra long chocolate confectionery descriptive alias text'],
+      },
+      ...Array.from({ length: 305 }, (_, i) => ({
+        food: food({ id: `b-fill-${i}`, name: `Burrito Burrito ${i}` }),
+      })),
+      { food: food({ id: 'b-special', name: 'Burrito Special' }) },
+    ]);
+    const m2Registry = new FoodSourceRegistry(await scope.user());
+    await m2Registry.mountPack('m2-pack', m2Pack, 100);
+    const rev50 = await m2Registry.search('Dairy Milk Cadbury', { limit: 50 });
+    expect(rev50.database[0]?.food.id).toBe('cdm-exact-reversed');
+    const b100 = await m2Registry.search('burrito', { limit: 100 });
+    const b150 = await m2Registry.search('burrito', { limit: 150 });
+    expect(b150.database.slice(0, 100).map((c) => c.food.id)).toEqual(b100.database.map((c) => c.food.id));
+    await m2Registry.close();
+
+    // L1: User-only typo correction preserves requested quantity.
+    const l1User = await scope.user();
+    await new LibraryRepo(l1User).upsertCustomFood(
+      food({
+        id: 'my-broc',
+        name: 'Broccoli',
+        provenance_kind: 'user',
+        source_pack_id: null,
+        source_id: null,
+        source_version: null,
+      }),
+    );
+    const l1Registry = new FoodSourceRegistry(l1User);
+    const l1Res = await l1Registry.search('30 g brocoli', { limit: 5 });
+    expect(l1Res.requestedQuantity).toEqual({ amount: 30, unit: 'g' });
+    expect(l1Res.correctedQuery).toBe('30 g Broccoli');
+    await l1Registry.close();
+  });
+
+  it('passes Round 2 PR #36 review regressions (H1 personal/global units in ceilings, H2 custom-unit sort & duplicate demotion after eligibility, H3 stemmed plural & Indic DF, M1 limit 300 stability, M2 independent literal pins & 7+ word rotations, L1 colon pack IDs, L2 strict float boundary)', async () => {
+    // H1 + L2: Personal and global units apply to calorie ceilings, and exact floating-point boundary (29 g * 100 kcal/100g = 29) is excluded by strict "under 29 kcal".
+    const h1Pack = scope.open();
+    await buildFixturePack(h1Pack, meta('h1-pack'), [
+      {
+        food: food({
+          id: 'rice-heavy-cup',
+          name: 'Jasmine Rice',
+          basis: 'per_100g',
+          serving_g: 50, // default 65 kcal (< 100), personal 1 cup = 150 g -> 2 cups = 390 kcal!
+          nutrients: { ...food().nutrients, kcal: 130 },
+        }),
+      },
+      {
+        food: food({
+          id: 'rice-light-cup',
+          name: 'Puffed Rice',
+          basis: 'per_100g',
+          serving_g: 100, // default 150 kcal (> 100), personal 1 cup = 20 g -> 2 cups = 60 kcal (< 100)!
+          nutrients: { ...food().nutrients, kcal: 150 },
+        }),
+      },
+      {
+        food: food({
+          id: 'rice-global-cup',
+          name: 'Steamed Rice',
+          basis: 'per_100g',
+          serving_g: 50, // default 65 kcal (< 100), global 1 cup = 120 g -> 2 cups = 312 kcal!
+          nutrients: { ...food().nutrients, kcal: 130 },
+        }),
+      },
+      {
+        food: food({
+          id: 'rice-exact-29',
+          name: 'Plain Rice',
+          basis: 'per_100g',
+          serving_g: 100,
+          nutrients: { ...food().nutrients, kcal: 100 }, // 29 g -> 28.999999999999996 in IEEE-754!
+        }),
+      },
+    ]);
+    const h1User = await scope.user();
+    const h1Lib = new LibraryRepo(h1User);
+    await h1Lib.upsertUserFoodUnit('h1-pack:rice-heavy-cup', { label: 'cup', grams: 150, ml: null });
+    await h1Lib.upsertUserFoodUnit('h1-pack:rice-light-cup', { label: 'cup', grams: 20, ml: null });
+    await h1Lib.upsertUserFoodUnit(GLOBAL_FOOD_UNITS_KEY, { label: 'cup', grams: 120, ml: null });
+    const h1Registry = new FoodSourceRegistry(h1User);
+    await h1Registry.mountPack('h1-pack', h1Pack, 100);
+
+    const cupsUnder100 = await h1Registry.search('2 cups rice under 100 kcal', { limit: 10 });
+    expect(cupsUnder100.database.map((c) => c.food.id)).toEqual(['rice-light-cup']);
+
+    const strict29 = await h1Registry.search('29 g rice under 29 kcal', { limit: 10 });
+    expect(strict29.database.some((c) => c.food.id === 'rice-exact-29')).toBe(false);
+    await h1Registry.close();
+
+    // H2: Custom-unit calorie sorting & duplicate demotion happen AFTER requested-serving eligibility.
+    const h2CustomPack = scope.open();
+    await buildFixturePack(h2CustomPack, meta('h2-custom'), [
+      {
+        food: food({
+          id: 'rice-ineligible',
+          name: 'Rice',
+          basis: 'per_100g',
+          serving_g: 100,
+          units: [{ label: 'cup', grams: 200, ml: null }], // 1 cup = 260 kcal (>= 100 -> ineligible)
+          nutrients: { ...food().nutrients, kcal: 130 },
+        }),
+      },
+      {
+        food: food({
+          id: 'rice-eligible',
+          name: 'Rice',
+          basis: 'per_100g',
+          serving_g: 100,
+          units: [{ label: 'cup', grams: 50, ml: null }], // 1 cup = 65 kcal (< 100 -> eligible!)
+          nutrients: { ...food().nutrients, kcal: 130 },
+        }),
+      },
+      {
+        food: food({
+          id: 'rice-cakes',
+          name: 'Rice Cakes',
+          basis: 'per_100g',
+          serving_g: 10,
+          units: [{ label: 'cup', grams: 20, ml: null }], // 1 cup = 76 kcal (< 100)
+          nutrients: { ...food().nutrients, kcal: 380 },
+        }),
+      },
+    ]);
+    const h2CustomRegistry = new FoodSourceRegistry(await scope.user());
+    await h2CustomRegistry.mountPack('h2-custom', h2CustomPack, 100);
+    const cupRiceRes = await h2CustomRegistry.search('1 cup rice under 100 kcal', { limit: 10 });
+    expect(cupRiceRes.database.map((c) => c.food.id)).toEqual(['rice-eligible', 'rice-cakes']);
+    expect(cupRiceRes.database[0]?.isDuplicateName).toBeUndefined();
+    await h2CustomRegistry.close();
+
+    // H3: Stemmed plural ("California burritos") and distinct Devanagari vowel signs ("दाल" vs "दिल") use accurate DF.
+    const h3StemPack = scope.open();
+    await buildFixturePack(h3StemPack, meta('h3-stem'), [
+      ...Array.from({ length: 80 }, (_, i) => ({
+        food: food({ id: `gen-b-${i}`, name: `Generic Burrito ${i}` }),
+      })),
+      { food: food({ id: 'cal-salad', name: 'California Salad' }) },
+      ...Array.from({ length: 80 }, (_, i) => ({
+        food: food({ id: `dil-${i}`, name: `दिल मिठाई ${i}` }),
+      })),
+      { food: food({ id: 'dal-1', name: 'दाल तड़का' }) },
+    ]);
+    const h3StemRegistry = new FoodSourceRegistry(await scope.user());
+    await h3StemRegistry.mountPack('h3-stem', h3StemPack, 100);
+    expect((await h3StemRegistry.search('California burritos', { limit: 10 })).database[0]?.food.id).toBe('cal-salad');
+    const devRes = await h3StemRegistry.search('दाल दिल', { limit: 10 });
+    expect(devRes.database[0]?.food.id).toBe('dal-1');
+    await h3StemRegistry.close();
+
+    // M1 + M2: Limit 250 -> 300 keeps prefix stability, independent literal pin survives 605 generic "Coke" rows,
+    // and 7+ word reversed brand+name exact match is pinned independently of FTS window.
+    const m2BigPack = scope.open();
+    await buildFixturePack(m2BigPack, meta('m2-big'), [
+      ...Array.from({ length: 605 }, (_, i) => ({
+        food: food({ id: `coke-${i}`, name: 'Coke', basis: 'per_100ml', serving_ml: 250 }),
+      })),
+      { food: food({ id: 'coke-250-literal', name: '250 ml Coke', basis: 'per_100ml', serving_ml: 250 }) },
+      ...Array.from({ length: 305 }, (_, i) => ({
+        food: food({
+          id: `long-fill-${i}`,
+          name: `Dairy Milk Roast Almond Fruit Nut Cadbury Mix ${i}`,
+        }),
+      })),
+      {
+        food: food({
+          id: 'long-exact-rev',
+          name: 'Dairy Milk Roast Almond Fruit Nut',
+          brand: 'Cadbury',
+        }),
+      },
+    ]);
+    const m2BigRegistry = new FoodSourceRegistry(await scope.user());
+    await m2BigRegistry.mountPack('m2-big', m2BigPack, 100);
+    expect((await m2BigRegistry.search('250 ml Coke', { limit: 10 })).database[0]?.food.id).toBe('coke-250-literal');
+    expect(
+      (await m2BigRegistry.search('Dairy Milk Roast Almond Fruit Nut Cadbury', { limit: 10 })).database[0]?.food.id,
+    ).toBe('long-exact-rev');
+    const c250 = await m2BigRegistry.search('coke', { limit: 250 });
+    const c300 = await m2BigRegistry.search('coke', { limit: 300 });
+    expect(c300.database.slice(0, 250).map((c) => c.food.id)).toEqual(c250.database.map((c) => c.food.id));
+    await m2BigRegistry.close();
+
+    // L1: Pack IDs containing colons ("custom:local") still receive learned history boost.
+    const l1ColonPack = scope.open();
+    await buildFixturePack(l1ColonPack, meta('custom:local'), [
+      { food: food({ id: 'o1', name: 'Oats Bowl A', source_pack_id: 'custom:local', source_id: 'o1' }) },
+      { food: food({ id: 'o2', name: 'Oats Bowl B', source_pack_id: 'custom:local', source_id: 'o2' }) },
+      { food: food({ id: 'o3', name: 'Oats Bowl C', source_pack_id: 'custom:local', source_id: 'o3' }) },
+    ]);
+    const l1ColonUser = await scope.user();
+    const l1ColonLib = new LibraryRepo(l1ColonUser);
+    for (let i = 0; i < 8; i++) {
+      await l1ColonLib.recordLearnedPortion('custom:local:o3', { amount: 100, unit: 'g' });
+    }
+    const l1ColonRegistry = new FoodSourceRegistry(l1ColonUser);
+    await l1ColonRegistry.mountPack('custom:local', l1ColonPack, 100);
+    expect((await l1ColonRegistry.search('oats bowl', { limit: 10 })).database[0]?.food.id).toBe('o3');
+    await l1ColonRegistry.close();
+  });
 });

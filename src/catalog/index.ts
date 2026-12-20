@@ -1,8 +1,10 @@
 export * from './types';
 export * from './calorieQuery';
 export * from './intentQuery';
+export * from './quantityQuery';
 export * from './fuzzyVocab';
 export {
+  appendFallbackFoodUnits,
   demoteDuplicateNames,
   evaluateFoodMatch,
   matchClassToTier,

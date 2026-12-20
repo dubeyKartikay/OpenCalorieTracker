@@ -18,7 +18,9 @@ import {
   parsePinIdList,
   planShowMoreTransition,
   reconcileExpandedFoodKey,
+  reconcilePortionChoiceScope,
   resolveDisclosureState,
+  resolveRequestedPortionForFood,
   resolveRowInitialPortion,
   runSessionGuardedAdd,
   syncPaginatedSearchScope,
@@ -108,14 +110,89 @@ describe('foodSearchState helpers', () => {
       preferDefaultPortion: true,
     })).toEqual(defaultServing);
 
-    // Explicit user choice while expanded always wins.
+    // Explicit query serving (e.g. "30 g Cadbury Dairy Milk") overrides logged, learned, and default servings.
+    const requested30g = { amount: 30, unit: 'g' };
+    expect(resolveRowInitialPortion({
+      chosen: null,
+      requestedPortion: requested30g,
+      loggedQuantity: halfServing,
+      learnedPortion,
+      usualPortion: defaultServing,
+      preferDefaultPortion: false,
+    })).toEqual(requested30g);
+
+    // Explicit user choice while expanded always wins over both calorie default and requested query serving.
     expect(resolveRowInitialPortion({
       chosen: userPicked,
+      requestedPortion: requested30g,
       loggedQuantity: halfServing,
       learnedPortion,
       usualPortion: defaultServing,
       preferDefaultPortion: true,
     })).toEqual(userPicked);
+
+    // Unsupported requested serving resolves to null and falls back without inventing a package size.
+    expect(resolveRequestedPortionForFood(
+      {
+        id: 'cdm',
+        name: 'Cadbury Dairy Milk',
+        brand: 'Cadbury',
+        category: null,
+        prep_state: 'unknown',
+        basis: 'per_100g',
+        serving_g: 45,
+        serving_ml: null,
+        nutrients: {
+          kcal: 534,
+          protein_g: 7.3,
+          carbs_g: 59,
+          fat_g: 30,
+          fiber_g: null,
+          sugar_g: null,
+          sat_fat_g: null,
+          sodium_mg: null,
+          calcium_mg: null,
+          iron_mg: null,
+          potassium_mg: null,
+        },
+        units: [],
+        provenance_kind: 'database',
+        source_pack_id: 'pack',
+        source_id: 'cdm',
+        source_version: '1',
+      },
+      { amount: 1, unit: 'pack' },
+      ['g', 'oz', 'serving'],
+    )).toBeNull();
+  });
+
+  it('reconcilePortionChoiceScope clears stale manual edits when search quantity changes and returns (M4)', () => {
+    const scope30 = 'Breakfast:2026-12-21:usual:30:g';
+    const scope60 = 'Breakfast:2026-12-21:usual:60:g';
+    let chosen: { scope: string; quantity: { amount: number; unit: string } } | null = {
+      scope: scope30,
+      quantity: { amount: 45, unit: 'g' },
+    };
+
+    // Same-scope refresh / Show More preserves manual edit.
+    chosen = reconcilePortionChoiceScope(chosen, scope30, scope30);
+    expect(chosen).toEqual({ scope: scope30, quantity: { amount: 45, unit: 'g' } });
+
+    // Switching from 30 g -> 60 g clears the manual edit.
+    chosen = reconcilePortionChoiceScope(chosen, scope30, scope60);
+    expect(chosen).toBeNull();
+
+    // Returning from 60 g -> 30 g does NOT resurrect the old 45 g manual choice.
+    chosen = reconcilePortionChoiceScope(chosen, scope60, scope30);
+    expect(chosen).toBeNull();
+    expect(resolveRowInitialPortion({
+      chosen: chosen?.quantity ?? null,
+      requestedPortion: { amount: 30, unit: 'g' },
+      loggedQuantity: { amount: 100, unit: 'g' },
+      learnedPortion: { amount: 45, unit: 'g' },
+      usualPortion: { amount: 45, unit: 'g' },
+      preferDefaultPortion: false,
+    })).toEqual({ amount: 30, unit: 'g' });
   });
 
   it('runSessionGuardedAdd blocks concurrent second writes and still completes for the active session', async () => {

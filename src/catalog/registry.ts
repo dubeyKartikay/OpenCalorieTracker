@@ -1,9 +1,9 @@
 import { normalizeBarcode } from '../domain';
-import type { FoodRecord, PackMeta } from '../domain';
+import type { FoodRecord, FoodUnit, PackMeta } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { PacksRepo } from '../storage/repos/packsRepo';
-import { foodKey } from '../storage/repos/shared';
+import { foodKey, GLOBAL_FOOD_UNITS_KEY } from '../storage/repos/shared';
 import { parseCalorieQuery } from './calorieQuery';
 import {
   classifyQueryTokens,
@@ -12,7 +12,8 @@ import {
   type ExpandedToken,
   type VocabEntry,
 } from './fuzzyVocab';
-import { parseNutrientIntentQuery } from './intentQuery';
+import { parseNutrientIntentQuery, type NutrientIntentQuery } from './intentQuery';
+import { parseQuantityQuery, type ParsedQuantityQuery } from './quantityQuery';
 import { demoteDuplicateNames, mergeFoodUnits, preferredPreparation, rankCandidates } from './ranker';
 import { buildFtsMatchClause, SqlitePackAdapter, type PackSearchPlan } from './sqlitePackAdapter';
 import type { CatalogSearchResult, SearchCandidate, SearchOptions } from './types';
@@ -27,6 +28,21 @@ export interface MountedPack {
 
 function escapeFtsTerm(term: string): string {
   return `"${term.replace(/"/g, '""')}"`;
+}
+
+function formatCorrectedQuery(
+  base: string,
+  quantityQuery: ParsedQuantityQuery | null,
+  intentQuery: NutrientIntentQuery | null,
+): string {
+  const withQuantity = quantityQuery
+    ? quantityQuery.position === 'leading'
+      ? `${quantityQuery.rawQuantityText} ${base}`
+      : `${base} ${quantityQuery.rawQuantityText}`
+    : base;
+  return intentQuery && intentQuery.intentClauses.length > 0
+    ? `${withQuantity} ${intentQuery.intentClauses.join(' ')}`
+    : withQuantity;
 }
 
 /** Gently lifts foods the user has logged before without overriding matchClass/packPriority. */
@@ -70,18 +86,18 @@ export class FoodSourceRegistry {
     const promise = (async () => {
       const chunks = await Promise.all(
         enabledPacks.map(async (pack) => {
-          try {
-            return await pack.loadVocab();
-          } catch {
-            return [] as VocabEntry[];
-          }
+          const vocab = await pack.loadVocab().catch(() => [] as VocabEntry[]);
+          const foodCount = await pack.getFoodCount().catch(() => 0);
+          return { vocab, foodCount };
         }),
       );
       const flat: VocabEntry[] = [];
+      let totalFoodCount = 0;
       for (const chunk of chunks) {
-        for (const item of chunk) flat.push(item);
+        totalFoodCount += chunk.foodCount;
+        for (const item of chunk.vocab) flat.push(item);
       }
-      const index = new MergedVocabIndex(flat, buildVersion);
+      const index = new MergedVocabIndex(flat, buildVersion, totalFoodCount);
       if (this.vocabVersion === buildVersion) {
         this.mergedVocab = index;
       }
@@ -225,7 +241,7 @@ export class FoodSourceRegistry {
         isLast: i === tokens.length - 1,
         allowFuzzy,
       });
-      expanded.push(exp);
+      expanded.push({ ...exp, weight: vocab.tokenWeight(exp) });
       if (exp.correction) {
         anyCorrection = true;
         correctedWords.push(exp.correction);
@@ -261,12 +277,13 @@ export class FoodSourceRegistry {
       }
       if (changed && compoundTokens.length > 0) {
         alternateExpandedSets.push(
-          compoundTokens.map((tok, idx) =>
-            vocab.expandToken(tok, {
+          compoundTokens.map((tok, idx) => {
+            const exp = vocab.expandToken(tok, {
               isLast: idx === compoundTokens.length - 1,
               allowFuzzy: false,
-            }),
-          ),
+            });
+            return { ...exp, weight: vocab.tokenWeight(exp) };
+          }),
         );
       }
     }
@@ -297,10 +314,15 @@ export class FoodSourceRegistry {
 
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     const intentQuery = calorieQuery || options.exactMeals ? null : parseNutrientIntentQuery(query, options.energyUnit);
+    const baseTextQuery = intentQuery?.residualQuery || query;
+    const quantityQuery = calorieQuery || options.exactMeals || (intentQuery && !intentQuery.residualQuery)
+      ? null
+      : parseQuantityQuery(baseTextQuery);
 
     let userResults: SearchCandidate[] = [];
     let packResults: SearchCandidate[] = [];
     let correctedQueryCandidate: string | null = null;
+    let globalUnitsForRanking: FoodUnit[] = [];
 
     if (calorieQuery || (intentQuery && !intentQuery.residualQuery)) {
       const [yoursOut, ...packOutcomes] = await Promise.all([
@@ -319,7 +341,7 @@ export class FoodSourceRegistry {
       userResults = yoursOut;
       packResults = packOutcomes.flat();
     } else {
-      const effectiveQuery = intentQuery?.residualQuery || query;
+      const effectiveQuery = quantityQuery?.residualQuery || baseTextQuery;
       const classified = classifyQueryTokens(effectiveQuery);
       if (classified.required.length === 0) {
         return { yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false };
@@ -331,7 +353,7 @@ export class FoodSourceRegistry {
         ? await this.getMergedVocab(enabledPacks)
         : new MergedVocabIndex([], this.vocabVersion);
 
-      const { expanded, alternateExpandedSets, correctedBase } = isShortPrefix
+      const { expanded: rawExpanded, alternateExpandedSets, correctedBase } = isShortPrefix
         ? {
             expanded: classified.required.map<ExpandedToken>((token) => ({
               original: token,
@@ -343,26 +365,105 @@ export class FoodSourceRegistry {
           }
         : this.buildTokenExpansions(classified.required, vocab, allowFuzzy);
 
+      // Compute exact corpus document frequency across names, brands, aliases, exact/stem variants,
+      // and Unicode terms so stemmed plurals ("burritos" -> "burrito") and common alias-only or
+      // non-Latin words never receive artificially inflated distinctiveness.
+      const corpusN = Math.max(vocab.corpusDocCount, vocab.maxDocCount, 5);
+      const applyCorpusWeights = async (tokens: readonly ExpandedToken[]): Promise<ExpandedToken[]> => {
+        if (enabledPacks.length === 0 || tokens.length === 0) return [...tokens];
+        return Promise.all(
+          tokens.map(async (exp) => {
+            const dfTerms = exp.correction
+              ? [exp.correction]
+              : exp.variants.filter((v) => v.via === 'exact' || v.via === 'stem').map((v) => v.term);
+            const terms = dfTerms.length > 0 ? dfTerms : [exp.original];
+            const counts = await Promise.all(
+              enabledPacks.map((pack) => pack.getTermDocCount(terms).catch(() => 0)),
+            );
+            const df = counts.reduce((sum, c) => sum + c, 0);
+            return { ...exp, weight: Math.log((corpusN + 1) / (df + 1)) + 1 };
+          }),
+        );
+      };
+
+      const needsUnitsBeforePackFilter = Boolean(intentQuery && quantityQuery && enabledPacks.length > 0);
+      const [expanded, weightedAlternates, historyStatsByKey, allUserUnitsByKey] = await Promise.all([
+        isShortPrefix ? Promise.resolve(rawExpanded) : applyCorpusWeights(rawExpanded),
+        alternateExpandedSets.length > 0
+          ? Promise.all(alternateExpandedSets.map((set) => applyCorpusWeights(set)))
+          : Promise.resolve([] as ExpandedToken[][]),
+        !calorieQuery && !intentQuery && enabledPacks.length > 0
+          ? this.library.listAllLearnedPortionStats().catch(() => new Map<string, { useCount: number; lastUsedAt: string }>())
+          : Promise.resolve(new Map<string, { useCount: number; lastUsedAt: string }>()),
+        needsUnitsBeforePackFilter
+          ? this.library.listAllUserFoodUnits().catch(() => new Map<string, FoodUnit[]>())
+          : Promise.resolve(new Map<string, FoodUnit[]>()),
+      ]);
+
       if (correctedBase) {
-        // Preserve any stripped nutrient-intent clauses (e.g. "brocoli under 250 kcal" -> "broccoli under 250 kcal").
-        correctedQueryCandidate = intentQuery && intentQuery.intentClauses.length > 0
-          ? `${correctedBase} ${intentQuery.intentClauses.join(' ')}`
-          : correctedBase;
+        correctedQueryCandidate = formatCorrectedQuery(correctedBase, quantityQuery, intentQuery);
+      }
+
+      // Match keys against enabled pack prefixes longest-first so pack IDs containing ':' (e.g. "custom:local") work cleanly.
+      const packsLongestFirst = [...enabledPacks].sort((a, b) => b.sourceId.length - a.sourceId.length);
+      const splitPackFoodKey = (key: string): { packId: string; foodId: string } | null => {
+        for (const pack of packsLongestFirst) {
+          const prefix = `${pack.sourceId}:`;
+          if (key.startsWith(prefix)) {
+            return { packId: pack.sourceId, foodId: key.slice(prefix.length) };
+          }
+        }
+        return null;
+      };
+
+      const nowMs = Date.now();
+      const historyBoostByPack = new Map<string, Map<string, number>>();
+      if (historyStatsByKey.size > 0) {
+        for (const [key, stats] of historyStatsByKey) {
+          const parsed = splitPackFoodKey(key);
+          if (!parsed) continue;
+          const boost = historyBoostFor(stats, nowMs);
+          if (boost <= 0) continue;
+          let packMap = historyBoostByPack.get(parsed.packId);
+          if (!packMap) {
+            packMap = new Map<string, number>();
+            historyBoostByPack.set(parsed.packId, packMap);
+          }
+          packMap.set(parsed.foodId, boost);
+        }
+      }
+
+      const personalUnitsByPack = new Map<string, Map<string, FoodUnit[]>>();
+      if (needsUnitsBeforePackFilter) {
+        globalUnitsForRanking = allUserUnitsByKey.get(GLOBAL_FOOD_UNITS_KEY) ?? [];
+        for (const [key, units] of allUserUnitsByKey) {
+          if (key === GLOBAL_FOOD_UNITS_KEY || units.length === 0) continue;
+          const parsed = splitPackFoodKey(key);
+          if (!parsed) continue;
+          let packMap = personalUnitsByPack.get(parsed.packId);
+          if (!packMap) {
+            packMap = new Map<string, FoodUnit[]>();
+            personalUnitsByPack.set(parsed.packId, packMap);
+          }
+          packMap.set(parsed.foodId, units);
+        }
       }
 
       const needle = normalizeSearchText(effectiveQuery);
+      const literalNeedle = normalizeSearchText(baseTextQuery);
       const prep = preferredPreparation(effectiveQuery, options.preferredPrepState);
       const ftsClause = isShortPrefix
         ? `({name} : ^${escapeFtsTerm(classified.required[0]!)}* OR {brand} : ^${escapeFtsTerm(classified.required[0]!)}*)`
         : buildFtsMatchClause(expanded, 'AND');
 
-      const alternateQueries = alternateExpandedSets
+      const alternateQueries = weightedAlternates
         .map((requiredTokens) => ({ ftsClause: buildFtsMatchClause(requiredTokens, 'AND'), requiredTokens }))
         .filter((entry) => entry.ftsClause && entry.ftsClause !== ftsClause);
 
       const primaryPlan: PackSearchPlan = {
         rawQuery: effectiveQuery,
         needle,
+        literalNeedle,
         requiredTokens: expanded,
         softTokens: classified.soft,
         ftsClause,
@@ -373,6 +474,8 @@ export class FoodSourceRegistry {
         isRelaxedFallback: false,
         minRequiredMatches: expanded.length,
         intent: intentQuery,
+        requestedQuantity: quantityQuery?.quantity ?? null,
+        ...(globalUnitsForRanking.length > 0 ? { globalUnits: globalUnitsForRanking } : {}),
       };
 
       const runAcrossPacks = async (plan: PackSearchPlan): Promise<SearchCandidate[]> => {
@@ -380,7 +483,14 @@ export class FoodSourceRegistry {
           enabledPacks.map(async (source) => {
             if (failedSet.has(source.sourceId)) return [] as SearchCandidate[];
             try {
-              return await source.searchPrepared(plan, probeLimit);
+              const packBoosts = historyBoostByPack.get(source.sourceId);
+              const packPersonalUnits = personalUnitsByPack.get(source.sourceId);
+              const packPlan: PackSearchPlan = {
+                ...plan,
+                ...(packBoosts ? { historyBoostById: packBoosts } : {}),
+                ...(packPersonalUnits ? { personalUnitsById: packPersonalUnits } : {}),
+              };
+              return await source.searchPrepared(packPlan, probeLimit);
             } catch {
               recordFailure(source.sourceId);
               return [] as SearchCandidate[];
@@ -445,27 +555,16 @@ export class FoodSourceRegistry {
     const results = [...userResults, ...packResults];
     const databaseFoods = results.filter((candidate) => candidate.bucket === 'database').map((candidate) => candidate.food);
     const dbKeys = databaseFoods.map((food) => foodKey(food));
-    const [unitsByKey, historyStatsByKey] = await Promise.all([
-      this.library.listUserFoodUnitsForKeys(dbKeys),
-      !calorieQuery && !intentQuery
-        ? this.library.listLearnedPortionStatsForKeys(dbKeys)
-        : Promise.resolve(new Map<string, { useCount: number; lastUsedAt: string }>()),
-    ]);
+    const unitsByKey = await this.library.listUserFoodUnitsForKeys(dbKeys);
 
-    const nowMs = Date.now();
     const merged = results.map((candidate) => {
       if (candidate.bucket === 'yours') return candidate;
       const key = foodKey(candidate.food);
       const personal = unitsByKey.get(key);
-      const boost = historyBoostFor(historyStatsByKey.get(key), nowMs);
-      const updatedFood = personal?.length
-        ? { ...candidate.food, units: mergeFoodUnits(candidate.food.units, personal) }
-        : candidate.food;
-      if (updatedFood === candidate.food && boost === 0) return candidate;
+      if (!personal?.length) return candidate;
       return {
         ...candidate,
-        food: updatedFood,
-        ...(boost > 0 ? { withinPackScore: (candidate.withinPackScore ?? 0) + boost } : {}),
+        food: { ...candidate.food, units: mergeFoodUnits(candidate.food.units, personal) },
       };
     });
 
@@ -473,6 +572,8 @@ export class FoodSourceRegistry {
       ...(options.energyUnit !== undefined ? { energyUnit: options.energyUnit } : {}),
       allowCalorieMatch: !options.exactMeals,
       allowIntentMatch: !options.exactMeals,
+      ...(quantityQuery ? { requestedQuantity: quantityQuery.quantity } : {}),
+      ...(globalUnitsForRanking.length > 0 ? { globalUnits: globalUnitsForRanking } : {}),
     });
 
     const dedupeBucket = (items: SearchCandidate[]) => {
@@ -497,7 +598,9 @@ export class FoodSourceRegistry {
     const topDb = databaseFinal.slice(0, limit);
     const fuzzyHit = [...topYours, ...topDb].find((c) => (c.editDistance ?? 0) > 0);
     const resolvedCorrection = fuzzyHit
-      ? (correctedQueryCandidate ?? (fuzzyHit.bucket === 'yours' ? fuzzyHit.food.name : null))
+      ? (correctedQueryCandidate ?? (fuzzyHit.bucket === 'yours'
+          ? formatCorrectedQuery(fuzzyHit.food.name, quantityQuery, intentQuery)
+          : null))
       : null;
 
     return {
@@ -506,6 +609,7 @@ export class FoodSourceRegistry {
       hasMoreYours: yoursUnique.length > limit,
       hasMoreDatabase: databaseFinal.length > limit,
       ...(resolvedCorrection ? { correctedQuery: resolvedCorrection } : {}),
+      ...(quantityQuery ? { requestedQuantity: quantityQuery.quantity } : {}),
       ...(failedPackIds.length > 0 ? { failedPackIds } : {}),
     };
   }

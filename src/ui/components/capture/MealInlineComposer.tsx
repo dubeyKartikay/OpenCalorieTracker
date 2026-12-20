@@ -6,16 +6,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime, usePreferences } from '../../../app/AppRuntimeContext';
-import { defaultQuantity, MEALS } from '../../../app/controller';
-import { calculateNutrition, type DiaryEntrySnapshot, type FoodRecord } from '../../../domain';
-import { parseCalorieQuery, type SearchCandidate } from '../../../catalog';
+import { availableUnits, defaultQuantity, MEALS } from '../../../app/controller';
+import { calculateNutrition, type DiaryEntrySnapshot, type FoodRecord, type FoodUnit, type Quantity } from '../../../domain';
+import { parseCalorieQuery, resolveRequestedPortionForFood, type SearchCandidate } from '../../../catalog';
 import { foodKey } from '../../../storage';
 import { foodRowLabel, foodSource, packPrompt } from '../../foodLabels';
 import { energy, paginateList } from '../../format';
 import { hapticMedium, hapticSelection, hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, tabularNums, useLayoutClass } from '../../tokens';
 import { computeResultsPerPage, formatQuantityLabel } from '../customUnitMath';
-import { FoodSearchSections, kindOf, useLibrarySharedContext, usePaginatedFoodSearch, type FoodAddSubmission } from '../FoodSearch';
+import { FoodSearchSections, kindOf, useLibrarySharedContext, usePaginatedFoodSearch, withUnits, type FoodAddSubmission } from '../FoodSearch';
 import { isCalorieSearchQuery, isStaleQueryResults, reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
@@ -544,12 +544,14 @@ export interface LocalFoodSearchPagerProps {
   pending: boolean;
   error?: string | null | undefined;
   energyUnit: 'kcal' | 'kJ';
+  requestedQuantity?: Quantity | null | undefined;
+  globalUnits?: readonly FoodUnit[] | undefined;
   disabled?: boolean | undefined;
   emptyMessage?: string | undefined;
   emptyAction?: React.ReactNode;
   addLabel: (food: FoodRecord) => string;
-  onAdd: (food: FoodRecord) => void;
-  onSelectCandidate?: ((candidate: SearchCandidate) => void) | undefined;
+  onAdd: (food: FoodRecord, quantity: Quantity) => void;
+  onSelectCandidate?: ((candidate: SearchCandidate, quantity: Quantity) => void) | undefined;
   onLongPress?: ((food: FoodRecord) => void) | undefined;
   longPressLabel?: ((food: FoodRecord) => string) | undefined;
   loggedMealsForFood?: ((food: FoodRecord) => string[]) | undefined;
@@ -568,6 +570,8 @@ export function LocalFoodSearchPager({
   pending,
   error,
   energyUnit,
+  requestedQuantity = null,
+  globalUnits,
   disabled = false,
   emptyMessage = 'No local matches.',
   emptyAction,
@@ -706,11 +710,20 @@ export function LocalFoodSearchPager({
               const rows = (
                 <>
                   {pageItems.map(candidate => {
-                    const portion = defaultQuantity(candidate.food);
-                    const nutrients = calculateNutrition(candidate.food, portion);
+                    const effectiveFood = globalUnits && globalUnits.length > 0
+                      ? withUnits(candidate.food, globalUnits)
+                      : candidate.food;
+                    const resolvedRequested = resolveRequestedPortionForFood(
+                      effectiveFood,
+                      requestedQuantity,
+                      availableUnits(effectiveFood),
+                    );
+                    const portion = resolvedRequested ?? defaultQuantity(effectiveFood);
+                    const nutrients = calculateNutrition(effectiveFood, portion);
                     const portionText = formatQuantityLabel(portion);
                     const source = foodSource(candidate.food, candidate.sourceLabel);
                     const loggedMeals = loggedMealsForFood ? loggedMealsForFood(candidate.food) : [];
+                    const selectedFood = resolvedRequested ? effectiveFood : candidate.food;
                     return (
                       <Pressable
                         key={`${candidate.food.source_pack_id ?? 'yours'}:${candidate.food.id}`}
@@ -724,7 +737,7 @@ export function LocalFoodSearchPager({
                         disabled={disabled || pending}
                         delayLongPress={380}
                         onLongPress={onLongPress ? () => { hapticMedium(); onLongPress(candidate.food); } : undefined}
-                        onPress={() => (onSelectCandidate ? onSelectCandidate(candidate) : onAdd(candidate.food))}
+                        onPress={() => (onSelectCandidate ? onSelectCandidate({ ...candidate, food: selectedFood }, portion) : onAdd(selectedFood, portion))}
                         style={({ pressed }) => [styles.result, fill && styles.resultFill, pressed && styles.resultPressed]}
                       >
                         <View style={styles.resultGlyph}>
@@ -995,6 +1008,7 @@ export function MealComposerField({
               allowSwipeToPin={false}
               expandedKey={expandedFoodKey}
               preferDefaultPortion={isCalorieSearch}
+              requestedQuantity={search.requestedQuantity}
               resetPortionOnCollapse
               onToggleKey={toggleExpandedFood}
               onCloseKey={closeExpandedFood}

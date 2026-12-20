@@ -1,4 +1,4 @@
-import type { FoodRecord, NormalizedBarcode, PackMeta, PrepState } from '../domain';
+import type { FoodRecord, NormalizedBarcode, PackMeta, PrepState, Quantity } from '../domain';
 
 export type SearchKind = 'all' | 'food' | 'meal';
 
@@ -42,6 +42,8 @@ export interface SearchCandidate {
   matchClass?: SearchMatchClass | undefined;
   editDistance?: number | undefined;
   matchedVia?: SearchMatchedVia | undefined;
+  /** Pack-independent relevance score (distinctive term coverage, phrase match, conciseness) comparable across packs. */
+  relevanceScore?: number | undefined;
   /** Pack-local tie-break score (higher is better; only compared within the same pack). */
   withinPackScore?: number | undefined;
   /** True when an earlier candidate already occupies the same (normalizedName, normalizedBrand). */
@@ -60,6 +62,8 @@ export interface CatalogSearchResult {
   hasMoreDatabase: boolean;
   /** Populated when typo/phonetic correction expanded the user's query. */
   correctedQuery?: string | null;
+  /** Populated when the search query requested a specific serving (e.g. "30 g Cadbury Dairy Milk"). */
+  requestedQuantity?: Quantity | null;
   failedPackIds?: string[];
 }
 
