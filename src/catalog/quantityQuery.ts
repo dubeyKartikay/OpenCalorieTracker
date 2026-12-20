@@ -152,6 +152,8 @@ export function parseQuantityQuery(raw: string): ParsedQuantityQuery | null {
   return null;
 }
 
+const MEASUREMENT_ANNOTATION_RE = /\s*\(\s*\d+(?:\.\d+)?\s*(?:g|gm|gms|gram|grams|kg|ml|l|oz|lb|lbs)\s*\)\s*$/i;
+
 function normalizeUnitLabel(label: string): string {
   return label
     .trim()
@@ -160,8 +162,15 @@ function normalizeUnitLabel(label: string): string {
     .replace(/\s+/g, ' ');
 }
 
+function stripUnitMeasurementAnnotation(label: string): string {
+  return normalizeUnitLabel(label).replace(MEASUREMENT_ANNOTATION_RE, '').trim();
+}
+
 function singularizeUnitLabel(label: string): string {
-  if (label.endsWith('es') && label.length > 4 && /(?:ch|sh|x|z)es$/.test(label)) {
+  if (label.endsWith('ies') && label.length > 4) {
+    return `${label.slice(0, -3)}y`;
+  }
+  if (label.endsWith('es') && label.length > 4 && /(?:ch|sh|x|z|ss)es$/.test(label)) {
     return label.slice(0, -2);
   }
   if (label.endsWith('s') && !label.endsWith('ss') && label.length > 3) {
@@ -172,8 +181,9 @@ function singularizeUnitLabel(label: string): string {
 
 /**
  * Resolves a requested query serving against the units actually supported by `food`.
- * Never invents package sizes or unsupported conversions: returns `null` when the
- * requested unit cannot be converted to the food's nutrition basis.
+ * Recognizes explicit pack unit annotations like `"1 bar (36 g)"` or `"1 bottle (295 ml)"`
+ * only when unambiguous (never picks arbitrarily among multiple different sizes of the
+ * same unit, and never invents package sizes or unsupported conversions).
  */
 export function resolveRequestedPortionForFood(
   food: FoodRecord,
@@ -192,12 +202,23 @@ export function resolveRequestedPortionForFood(
   if (allowedUnits.includes(requested.unit)) {
     matchedUnit = requested.unit;
   } else {
+    const directMatches: string[] = [];
+    const annotatedMatches: string[] = [];
     for (const candidate of allowedUnits) {
       const candNorm = normalizeUnitLabel(candidate);
       if (candNorm === targetNorm || singularizeUnitLabel(candNorm) === targetSingular) {
-        matchedUnit = candidate;
-        break;
+        directMatches.push(candidate);
+        continue;
       }
+      const stripped = stripUnitMeasurementAnnotation(candidate);
+      if (stripped !== candNorm && (stripped === targetNorm || singularizeUnitLabel(stripped) === targetSingular)) {
+        annotatedMatches.push(candidate);
+      }
+    }
+    if (directMatches.length === 1) {
+      matchedUnit = directMatches[0]!;
+    } else if (directMatches.length === 0 && annotatedMatches.length === 1) {
+      matchedUnit = annotatedMatches[0]!;
     }
   }
 

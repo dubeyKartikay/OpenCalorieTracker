@@ -63,6 +63,25 @@ export function reconcileExpandedFoodKey(
   return visibleKeys.has(expandedKey) ? expandedKey : null;
 }
 
+export interface ScopedPortionChoice {
+  scope: string;
+  quantity: Quantity;
+}
+
+/**
+ * Clears a row's manual portion choice whenever the active portion scope changes
+ * (e.g. changing `"30 g …"` -> `"60 g …"` -> `"30 g …"` must not revive the earlier manual edit),
+ * while preserving it across same-scope refreshes and Show More pagination.
+ */
+export function reconcilePortionChoiceScope(
+  current: ScopedPortionChoice | null,
+  prevScope: string,
+  nextScope: string,
+): ScopedPortionChoice | null {
+  if (prevScope !== nextScope) return null;
+  return current?.scope === nextScope ? current : null;
+}
+
 export interface RowPortionResolutionInput {
   chosen: Quantity | null;
   requestedPortion?: Quantity | null | undefined;

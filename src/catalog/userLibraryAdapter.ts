@@ -13,6 +13,7 @@ import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatche
 function scoreUserFood(
   food: FoodRecord,
   needle: string,
+  literalNeedle: string,
   required: readonly string[],
   soft: readonly string[],
   allowFuzzy: boolean,
@@ -25,8 +26,9 @@ function scoreUserFood(
 } {
   const nameNorm = normalizeSearchText(food.name);
   const brandNorm = food.brand ? normalizeSearchText(food.brand) : '';
-  const combined = brandNorm ? `${brandNorm} ${nameNorm}` : nameNorm;
-  const reverseCombined = brandNorm ? `${nameNorm} ${brandNorm}` : nameNorm;
+  const nameHasBrandPrefix = Boolean(brandNorm && (nameNorm === brandNorm || nameNorm.startsWith(`${brandNorm} `)));
+  const combined = brandNorm && !nameHasBrandPrefix ? `${brandNorm} ${nameNorm}` : nameNorm;
+  const reverseCombined = brandNorm && !nameHasBrandPrefix ? `${nameNorm} ${brandNorm}` : nameNorm;
   const nameWords = nameNorm ? nameNorm.split(' ') : [];
   const brandWords = brandNorm ? brandNorm.split(' ') : [];
   const fullWords = brandWords.length > 0 ? [...nameWords, ...brandWords] : nameWords;
@@ -88,8 +90,14 @@ function scoreUserFood(
   let matchClass: SearchMatchClass = 8;
   let matchedVia: SearchMatchedVia = 'name';
   let editDistance = 0;
+  let literalExactBonus = 0;
 
-  if (nameNorm === needle || combined === needle || reverseCombined === needle) {
+  const hasDistinctLiteral = Boolean(literalNeedle && literalNeedle !== needle);
+  if (hasDistinctLiteral && (nameNorm === literalNeedle || combined === literalNeedle || reverseCombined === literalNeedle)) {
+    matchClass = 0;
+    matchedVia = nameNorm === literalNeedle ? 'name' : 'brand';
+    literalExactBonus = 20;
+  } else if (nameNorm === needle || combined === needle || reverseCombined === needle) {
     matchClass = 0;
     matchedVia = nameNorm === needle ? 'name' : 'brand';
   } else if (hasRealStem && nameNorm === stemmedSingle) {
@@ -116,7 +124,7 @@ function scoreUserFood(
 
   const extraWords = Math.max(0, nameWords.length - Math.max(1, required.length));
   const conciseness = Math.max(0, 12 - extraWords * 2.0) + softBonus;
-  const score = conciseness + (matchedCount / Math.max(1, required.length)) * 10 - editDistance * 3;
+  const score = conciseness + (matchedCount / Math.max(1, required.length)) * 10 + literalExactBonus - editDistance * 3;
   return { matched: true, matchClass, editDistance, matchedVia, score };
 }
 
@@ -235,7 +243,9 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     const classified = classifyQueryTokens(effectiveQuery);
     if (classified.required.length === 0) return [];
     const needle = normalizeSearchText(effectiveQuery);
+    const literalNeedle = normalizeSearchText(baseQuery);
     const allowFuzzy = !options.disableTypoCorrection && !options.exactMeals;
+    const requestedQuantity = quantityQuery?.quantity ?? null;
 
     const [custom, meals] = await Promise.all([
       includeFoods ? this.library.listCustomFoods() : Promise.resolve([]),
@@ -255,8 +265,8 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     }[] = [];
 
     for (const food of foods) {
-      if (intent && !matchesNutrientIntent(food, intent)) continue;
-      const res = scoreUserFood(food, needle, classified.required, classified.soft, allowFuzzy);
+      if (intent && !matchesNutrientIntent(food, intent, requestedQuantity)) continue;
+      const res = scoreUserFood(food, needle, literalNeedle, classified.required, classified.soft, allowFuzzy);
       if (!res.matched) continue;
       scored.push({
         food,
@@ -272,7 +282,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       (a, b) =>
         a.matchClass - b.matchClass ||
         Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
-        (intent ? compareByNutrientIntent(a.food, b.food, intent.sortBy) : 0) ||
+        (intent ? compareByNutrientIntent(a.food, b.food, intent.sortBy, requestedQuantity) : 0) ||
         b.score - a.score ||
         normalizeSearchText(a.food.name).localeCompare(normalizeSearchText(b.food.name)) ||
         a.food.id.localeCompare(b.food.id),

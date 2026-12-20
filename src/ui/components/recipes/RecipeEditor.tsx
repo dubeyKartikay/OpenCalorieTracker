@@ -3,7 +3,6 @@ import { useCallback, useRef, useState, type ComponentRef, type RefObject } from
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { packPrompt } from '../../foodLabels';
 import { useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
-import { defaultQuantity } from '../../../app/controller';
 import { scaleNutrients, type NutrientAggregate, type RecipeIngredient } from '../../../domain';
 import { hapticLight, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, spacing, tabularNums } from '../../tokens';
@@ -266,6 +265,7 @@ function IngredientSearch({
         pending={searchPending}
         error={search.error}
         energyUnit={energyUnit}
+        requestedQuantity={search.value?.requestedQuantity ?? null}
         disabled={disabled}
         emptyMessage={prompt?.message ?? 'No matches'}
         emptyAction={prompt ? (
@@ -279,9 +279,9 @@ function IngredientSearch({
         ) : undefined}
         trailingIcon="plus"
         addLabel={food => `Add ${food.name}`}
-        onAdd={food => {
+        onAdd={(food, quantity) => {
           hapticLight();
-          onAdd({ food, quantity: defaultQuantity(food) });
+          onAdd({ food, quantity });
           setLastAdded(food.name);
           setQuery('');
           inputRef.current?.focus();

@@ -94,6 +94,17 @@ export class LibraryRepo {
   }
   async listLearnedPortions(key: string): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions WHERE food_key=? ORDER BY use_count DESC,last_used_at DESC,unit,amount', key); }
   async listAllLearnedPortions(): Promise<LearnedPortion[]> { return this.db.getAllAsync<LearnedPortion>('SELECT * FROM learned_portions ORDER BY use_count DESC,last_used_at DESC,unit,amount'); }
+  async listAllLearnedPortionStats(): Promise<Map<string, { useCount: number; lastUsedAt: string }>> {
+    const map = new Map<string, { useCount: number; lastUsedAt: string }>();
+    const rows = await this.db.getAllAsync<{ food_key: string; use_count: number; last_used_at: string }>(
+      `SELECT food_key, SUM(use_count) AS use_count, MAX(last_used_at) AS last_used_at
+       FROM learned_portions GROUP BY food_key`,
+    );
+    for (const row of rows) {
+      map.set(row.food_key, { useCount: Number(row.use_count) || 0, lastUsedAt: row.last_used_at });
+    }
+    return map;
+  }
   async listLearnedPortionStatsForKeys(keys: readonly string[]): Promise<Map<string, { useCount: number; lastUsedAt: string }>> {
     const uniqueKeys = [...new Set(keys)];
     const map = new Map<string, { useCount: number; lastUsedAt: string }>();

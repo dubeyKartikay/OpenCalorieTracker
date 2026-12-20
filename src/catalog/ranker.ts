@@ -1,4 +1,4 @@
-import type { FoodUnit, PrepState } from '../domain';
+import type { FoodUnit, PrepState, Quantity } from '../domain';
 import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery, type EnergyUnit } from './calorieQuery';
 import {
   classifyQueryTokens,
@@ -212,12 +212,13 @@ export function evaluateFoodMatch(
   },
   query: {
     needle: string;
+    literalNeedle?: string | undefined;
     requiredTokens: readonly ExpandedToken[];
     softTokens: readonly string[];
     isRelaxedFallback?: boolean;
   },
 ): ScoredMatch {
-  const { needle, requiredTokens, softTokens, isRelaxedFallback } = query;
+  const { needle, literalNeedle, requiredTokens, softTokens, isRelaxedFallback } = query;
   const reqCount = requiredTokens.length;
   const totalWeight = requiredTokens.reduce((sum, exp) => sum + (exp.weight ?? 1), 0);
 
@@ -258,8 +259,20 @@ export function evaluateFoodMatch(
   let maxMatchedRequired = fullEval.matchedCount;
   let bestMatchedWeight = fullEval.matchedWeight;
   let bestEditDistSum = fullEval.totalEditDist;
+  let literalExactBonus = 0;
 
-  if (needle && (nameNorm === needle || combinedNorm === needle || reverseCombinedNorm === needle)) {
+  const hasDistinctLiteral = Boolean(literalNeedle && literalNeedle !== needle);
+  if (
+    hasDistinctLiteral &&
+    (nameNorm === literalNeedle || combinedNorm === literalNeedle || reverseCombinedNorm === literalNeedle)
+  ) {
+    bestClass = 0;
+    matchedVia = nameNorm === literalNeedle ? 'name' : 'brand';
+    maxMatchedRequired = reqCount;
+    bestMatchedWeight = totalWeight;
+    bestEditDistSum = 0;
+    literalExactBonus = 20;
+  } else if (needle && (nameNorm === needle || combinedNorm === needle || reverseCombinedNorm === needle)) {
     bestClass = 0;
     matchedVia = nameNorm === needle ? 'name' : 'brand';
     maxMatchedRequired = reqCount;
@@ -316,9 +329,11 @@ export function evaluateFoodMatch(
         bestPhraseBonus = Math.max(bestPhraseBonus, Math.max(0, aliasPhrase - 0.5));
       }
 
-      if (needle && aliasNorm === needle) {
+      if ((hasDistinctLiteral && aliasNorm === literalNeedle) || (needle && aliasNorm === needle)) {
+        const isLiteralAlias = Boolean(hasDistinctLiteral && aliasNorm === literalNeedle);
         maxMatchedRequired = reqCount;
         bestMatchedWeight = Math.max(bestMatchedWeight, totalWeight);
+        if (isLiteralAlias) literalExactBonus = Math.max(literalExactBonus, 20);
         if (1 < bestClass) {
           bestClass = 1;
           editDistance = 0;
@@ -328,7 +343,8 @@ export function evaluateFoodMatch(
         } else if (bestClass === 1 && matchedAlias === null && matchedVia !== 'name') {
           matchedAlias = alias;
         }
-        break;
+        if (isLiteralAlias) break;
+        if (!hasDistinctLiteral) break;
       }
 
       const aliasEval = evaluateFieldTokens(aliasWords, requiredTokens);
@@ -388,7 +404,7 @@ export function evaluateFoodMatch(
   const aliasPenalty = matchedVia === 'alias' && matchedAlias && matchedAlias.length > 40 ? -4 : 0;
   const weightedCoverageRatio = totalWeight > 0 ? bestMatchedWeight / totalWeight : 0;
   const coverageScore = round4(
-    conciseness + weightedCoverageRatio * 36 + bestPhraseBonus + aliasPenalty - bestEditDistSum * 3,
+    conciseness + weightedCoverageRatio * 36 + bestPhraseBonus + literalExactBonus + aliasPenalty - bestEditDistSum * 3,
   );
 
   return {
@@ -414,7 +430,7 @@ export function rankCandidates(
   candidates: readonly SearchCandidate[],
   query: string,
   preferredPrepState?: PrepState,
-  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean; allowIntentMatch?: boolean },
+  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean; allowIntentMatch?: boolean; requestedQuantity?: Quantity | null },
 ): SearchCandidate[] {
   const calorieQuery = options?.allowCalorieMatch === false ? null : parseCalorieQuery(query, options?.energyUnit);
   if (calorieQuery) {
@@ -451,9 +467,11 @@ export function rankCandidates(
   const baseQuery = intentQuery?.residualQuery || query;
   const quantityQuery = options?.allowIntentMatch === false ? null : parseQuantityQuery(baseQuery);
   const effectiveQuery = quantityQuery?.residualQuery || baseQuery;
+  const effectiveRequestedQuantity = options?.requestedQuantity ?? quantityQuery?.quantity ?? null;
   const prep = preferredPreparation(effectiveQuery, preferredPrepState);
   const { required, soft } = classifyQueryTokens(effectiveQuery);
   const needle = normalizeSearchText(effectiveQuery);
+  const literalNeedle = normalizeSearchText(baseQuery);
   const fallbackExpanded: ExpandedToken[] = required.map((token, idx) => ({
     original: token,
     variants: [{ term: token, editDistance: 0, via: 'exact', prefix: idx === required.length - 1 && token.length >= 1 }],
@@ -475,7 +493,7 @@ export function rankCandidates(
           category: candidate.food.category,
           ...(candidate.matchedAlias ? { aliases: [candidate.matchedAlias] } : {}),
         },
-        { needle, requiredTokens: fallbackExpanded, softTokens: soft },
+        { needle, literalNeedle, requiredTokens: fallbackExpanded, softTokens: soft },
       );
       return {
         ...candidate,
@@ -503,7 +521,7 @@ export function rankCandidates(
       if (prepDiff !== 0) return prepDiff;
       // 5. Nutrient intent sort (when combined with text, e.g. "high protein chowder")
       if (intentQuery) {
-        const intentDiff = compareByNutrientIntent(a.food, b.food, intentQuery.sortBy);
+        const intentDiff = compareByNutrientIntent(a.food, b.food, intentQuery.sortBy, effectiveRequestedQuantity);
         if (intentDiff !== 0) return intentDiff;
       }
       // 6. Pack-independent relevanceScore (distinctive term weights, phrase match, conciseness)

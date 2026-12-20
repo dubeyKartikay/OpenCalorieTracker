@@ -1,5 +1,5 @@
-import { foodRecordSchema, normalizeBarcode, nutrientKeys, packMetaSchema } from '../domain';
-import type { FoodRecord, FoodUnit, NormalizedBarcode, PackMeta, PrepState } from '../domain';
+import { foodRecordSchema, GRAMS_PER_OUNCE, normalizeBarcode, nutrientKeys, packMetaSchema } from '../domain';
+import type { FoodRecord, FoodUnit, NormalizedBarcode, PackMeta, PrepState, Quantity } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { calorieMatchTier, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
 import {
@@ -74,6 +74,8 @@ export function buildFtsMatchClause(expandedTokens: readonly ExpandedToken[], jo
 export interface PackSearchPlan {
   rawQuery: string;
   needle: string;
+  /** Original normalized query before stripping an explicit serving quantity (preserves literal food names like "250 ml Coke"). */
+  literalNeedle?: string | undefined;
   requiredTokens: readonly ExpandedToken[];
   softTokens: readonly string[];
   ftsClause: string;
@@ -85,6 +87,9 @@ export interface PackSearchPlan {
   isRelaxedFallback: boolean;
   minRequiredMatches: number;
   intent: NutrientIntentQuery | null;
+  requestedQuantity?: Quantity | null | undefined;
+  /** Optional per-food history boost map applied before per-pack truncation so Show More never jumps a logged food to #1. */
+  historyBoostById?: ReadonlyMap<string, number> | undefined;
 }
 
 interface ScoredFtsHit {
@@ -111,8 +116,9 @@ interface ScoredFtsHit {
 }
 
 const FTS_RANK_CACHE_MAX = 24;
+const TERM_DOC_COUNT_CACHE_MAX = 512;
 const SQL_IN_BATCH_SIZE = 200;
-const BASE_CANDIDATE_WINDOW = 300;
+const BASE_CANDIDATE_WINDOW = 600;
 const MAX_CANDIDATE_WINDOW = 2400;
 
 function computeCandidateWindow(limit: number): number {
@@ -120,7 +126,11 @@ function computeCandidateWindow(limit: number): number {
   return Math.ceil(target / BASE_CANDIDATE_WINDOW) * BASE_CANDIDATE_WINDOW;
 }
 
-function buildIntentSqlFilter(intent: NutrientIntentQuery, aliasPrefix = ''): { clause: string; params: number[] } {
+function buildIntentSqlFilter(
+  intent: NutrientIntentQuery,
+  aliasPrefix = '',
+  options?: { skipServingKcal?: boolean },
+): { clause: string; params: number[] } {
   const col = (name: string) => (aliasPrefix ? `${aliasPrefix}.${name}` : name);
   const where: string[] = [];
   const params: number[] = [];
@@ -128,11 +138,84 @@ function buildIntentSqlFilter(intent: NutrientIntentQuery, aliasPrefix = ''): { 
   if (intent.maxCarbsG !== undefined) { where.push(`${col('carbs_g')} <= ?`); params.push(intent.maxCarbsG); }
   if (intent.maxSugarG !== undefined) { where.push(`${col('sugar_g')} IS NOT NULL AND ${col('sugar_g')} <= ?`); params.push(intent.maxSugarG); }
   if (intent.minFiberG !== undefined) { where.push(`${col('fiber_g')} IS NOT NULL AND ${col('fiber_g')} >= ?`); params.push(intent.minFiberG); }
-  if (intent.maxServingKcal !== undefined) {
+  if (intent.maxServingKcal !== undefined && !options?.skipServingKcal) {
     where.push(`${col('serving_kcal')} ${intent.maxServingKcalExclusive ? '<' : '<='} ?`);
     params.push(intent.maxServingKcal);
   }
   return { clause: where.join(' AND '), params };
+}
+
+function computeMinimalRowServingKcal(
+  row: { basis: string | null; serving_g: number | null; serving_ml: number | null; kcal: number; serving_kcal: number },
+  requestedQuantity: Quantity | null | undefined,
+): number {
+  if (!requestedQuantity || !Number.isFinite(requestedQuantity.amount) || requestedQuantity.amount <= 0) {
+    return row.serving_kcal;
+  }
+  const { amount, unit } = requestedQuantity;
+  if (unit === 'g' || unit === 'oz') {
+    const grams = unit === 'oz' ? amount * GRAMS_PER_OUNCE : amount;
+    if (row.basis === 'per_100g') return (row.kcal * grams) / 100;
+    if (row.basis === 'per_serving' && row.serving_g !== null && row.serving_g > 0) {
+      return (row.kcal * grams) / row.serving_g;
+    }
+  } else if (unit === 'ml') {
+    if (row.basis === 'per_100ml') return (row.kcal * amount) / 100;
+    if (row.basis === 'per_serving' && row.serving_ml !== null && row.serving_ml > 0) {
+      return (row.kcal * amount) / row.serving_ml;
+    }
+  } else if (unit === 'serving') {
+    return row.serving_kcal * amount;
+  }
+  return row.serving_kcal;
+}
+
+function collectNeedleRotations(needle: string): string[] {
+  const words = needle ? needle.split(' ').filter(Boolean) : [];
+  if (words.length < 2 || words.length > 6) return [];
+  const rotations: string[] = [];
+  for (let split = 1; split < words.length; split++) {
+    rotations.push([...words.slice(split), ...words.slice(0, split)].join(' '));
+  }
+  return rotations;
+}
+
+function sortAndDemoteScoredHits(
+  hits: readonly ScoredFtsHit[],
+  intent: NutrientIntentQuery | null,
+): ScoredFtsHit[] {
+  const sorted = [...hits].sort(
+    (a, b) =>
+      a.matchClass - b.matchClass ||
+      Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
+      (intent ? compareScoredByIntent(a, b, intent.sortBy) : 0) ||
+      b.relevanceScore - a.relevanceScore ||
+      b.withinPackScore - a.withinPackScore ||
+      a.bm25Rank - b.bm25Rank ||
+      a.id.localeCompare(b.id),
+  );
+
+  // Demote same-name duplicates within the pack BEFORE truncating to `limit`,
+  // so distinct dishes aren't crowded out of page 1 and Show More never reorders earlier hits.
+  const firstByKey = new Map<string, number>();
+  const primary: ScoredFtsHit[] = [];
+  const demoted: ScoredFtsHit[] = [];
+  for (const rawHit of sorted) {
+    const hit: ScoredFtsHit = { ...rawHit, isDuplicateName: false, hasSameNamePeer: false };
+    const key = `${hit.nameNorm}\0${hit.brandNorm}`;
+    const existingIdx = hit.nameNorm ? firstByKey.get(key) : undefined;
+    if (existingIdx !== undefined) {
+      const first = primary[existingIdx]!;
+      if (first.editDistance === 0 && hit.editDistance === 0 && first.tier === hit.tier) {
+        first.hasSameNamePeer = true;
+      }
+      demoted.push({ ...hit, isDuplicateName: true });
+    } else {
+      if (hit.nameNorm) firstByKey.set(key, primary.length);
+      primary.push(hit);
+    }
+  }
+  return demoted.length > 0 ? [...primary, ...demoted] : primary;
 }
 
 function compareScoredByIntent(a: ScoredFtsHit, b: ScoredFtsHit, sortBy: NutrientIntentQuery['sortBy']): number {
@@ -154,9 +237,11 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
   readonly bucket = 'database' as const;
   readonly sourceId: string;
   private readonly ftsRankCache = new Map<string, { hits: ScoredFtsHit[]; rawHitCount: number }>();
+  private readonly termDocCountCache = new Map<string, number>();
   private hasAliasesCache: boolean | null = null;
   private foodCountCache: number | null = null;
   private vocabCache: VocabEntry[] | null = null;
+  private vocabFreqMap: Map<string, number> | null = null;
   private localVocabIndex: MergedVocabIndex | null = null;
 
   constructor(private readonly db: SqlDatabase, private readonly meta: PackMeta, public priority = 100) {
@@ -187,12 +272,61 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       });
     }
     this.vocabCache = entries;
+    this.vocabFreqMap = new Map(entries.map((entry) => [entry.term, entry.docCount]));
     return entries;
   }
 
-  /** Returns the total number of foods in this pack (cached in memory for IDF corpus sizing). */
+  private cacheTermDocCount(term: string, count: number): void {
+    if (this.termDocCountCache.has(term)) {
+      this.termDocCountCache.delete(term);
+    } else if (this.termDocCountCache.size >= TERM_DOC_COUNT_CACHE_MAX) {
+      const oldestKey = this.termDocCountCache.keys().next().value;
+      if (oldestKey !== undefined) this.termDocCountCache.delete(oldestKey);
+    }
+    this.termDocCountCache.set(term, count);
+  }
+
+  /**
+   * Returns exact per-food document frequency for `term` across names, brands, and aliases
+   * (including non-Latin scripts), using `foods_vocab` when safe and falling back to a cached
+   * FTS5 postings count when aliases or non-Latin terms are involved.
+   */
+  async getTermDocCount(term: string): Promise<number> {
+    if (!term) return 0;
+    const cached = this.termDocCountCache.get(term);
+    if (cached !== undefined) return cached;
+    const hasAliases = await this.packHasAliases();
+    if (!hasAliases && /^[a-z]+$/.test(term)) {
+      if (!this.vocabFreqMap) await this.loadVocab();
+      const count = this.vocabFreqMap?.get(term) ?? 0;
+      this.cacheTermDocCount(term, count);
+      return count;
+    }
+    try {
+      const row = await this.db.getFirstAsync<{ count: unknown }>(
+        'SELECT COUNT(*) AS count FROM foods_fts WHERE foods_fts MATCH ?',
+        escapeFtsTerm(term),
+      );
+      const count = typeof row?.count === 'number' && Number.isFinite(row.count) && row.count >= 0 ? row.count : 0;
+      this.cacheTermDocCount(term, count);
+      return count;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Returns the total number of foods in this pack, preferring v2 `pack_meta.food_count` to avoid scanning `foods`. */
   async getFoodCount(): Promise<number> {
     if (this.foodCountCache !== null) return this.foodCountCache;
+    try {
+      const metaRow = await this.db.getFirstAsync<{ food_count: unknown }>('SELECT food_count FROM pack_meta LIMIT 1');
+      if (typeof metaRow?.food_count === 'number' && Number.isFinite(metaRow.food_count) && metaRow.food_count >= 0) {
+        this.foodCountCache = metaRow.food_count;
+        return metaRow.food_count;
+      }
+    } catch {
+      /* Older or custom pack_meta without food_count falls back to COUNT(*). */
+    }
     const row = await this.db.getFirstAsync<{ count: unknown }>('SELECT COUNT(*) AS count FROM foods');
     const count = typeof row?.count === 'number' && Number.isFinite(row.count) && row.count >= 0 ? row.count : 0;
     this.foodCountCache = count;
@@ -201,7 +335,8 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
 
   private async getLocalVocabIndex(): Promise<MergedVocabIndex> {
     if (this.localVocabIndex) return this.localVocabIndex;
-    const [entries, foodCount] = await Promise.all([this.loadVocab(), this.getFoodCount()]);
+    const entries = await this.loadVocab();
+    const foodCount = await this.getFoodCount().catch(() => 0);
     this.localVocabIndex = new MergedVocabIndex(entries, 1, foodCount);
     return this.localVocabIndex;
   }
@@ -313,10 +448,12 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
 
   private async loadScoredHits(plan: PackSearchPlan, windowSize: number): Promise<{ hits: ScoredFtsHit[]; rawHitCount: number }> {
     const intentKey = plan.intent
-      ? `${plan.intent.sortBy}:${plan.intent.minProteinG ?? ''}:${plan.intent.maxCarbsG ?? ''}:${plan.intent.maxSugarG ?? ''}:${plan.intent.minFiberG ?? ''}:${plan.intent.maxServingKcal ?? ''}`
+      ? `${plan.intent.sortBy}:${plan.intent.minProteinG ?? ''}:${plan.intent.maxCarbsG ?? ''}:${plan.intent.maxSugarG ?? ''}:${plan.intent.minFiberG ?? ''}:${plan.intent.maxServingKcal ?? ''}:${plan.intent.maxServingKcalExclusive ? '1' : '0'}`
       : '';
+    const qtyKey = plan.requestedQuantity ? `${plan.requestedQuantity.amount}:${plan.requestedQuantity.unit}` : '';
+    const weightKey = plan.requiredTokens.map((t) => `${t.original}:${Math.round((t.weight ?? 1) * 1000)}`).join(',');
     const altKey = plan.alternateQueries?.map((a) => a.ftsClause).join('\u0001') ?? '';
-    const cacheKey = `${plan.ftsClause}\0${altKey}\0${plan.needle}\0${plan.prep ?? ''}\0${plan.isRelaxedFallback ? '1' : '0'}\0${plan.minRequiredMatches}\0${plan.vocabVersion}\0${intentKey}\0${windowSize}`;
+    const cacheKey = `${plan.ftsClause}\0${altKey}\0${plan.needle}\0${plan.literalNeedle ?? ''}\0${plan.prep ?? ''}\0${plan.isRelaxedFallback ? '1' : '0'}\0${plan.minRequiredMatches}\0${plan.vocabVersion}\0${weightKey}\0${intentKey}\0${qtyKey}\0${windowSize}`;
     const cached = this.ftsRankCache.get(cacheKey);
     if (cached) {
       this.ftsRankCache.delete(cacheKey);
@@ -330,6 +467,10 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       brand: unknown;
       category: unknown;
       prep_state: unknown;
+      basis: unknown;
+      serving_g: unknown;
+      serving_ml: unknown;
+      kcal: unknown;
       search_priority: unknown;
       protein_g: unknown;
       carbs_g: unknown;
@@ -338,7 +479,10 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       serving_kcal: unknown;
     }
 
-    const intentSql = plan.intent ? buildIntentSqlFilter(plan.intent, 'f') : { clause: '', params: [] as number[] };
+    const skipSqlServingKcal = Boolean(plan.requestedQuantity);
+    const intentSql = plan.intent
+      ? buildIntentSqlFilter(plan.intent, 'f', { skipServingKcal: skipSqlServingKcal })
+      : { clause: '', params: [] as number[] };
     const intentAndClause = intentSql.clause ? ` AND ${intentSql.clause}` : '';
 
     // Step 1: Bounded FTS5 retrieval. When nutrient intent is active, apply nutrient SQL predicates
@@ -354,7 +498,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
           case 'sugar_asc': intentOrder = 'COALESCE(f.sugar_g, 1e9) ASC, f.serving_kcal ASC'; break;
         }
         return this.db.getAllAsync<MinimalFoodRow>(
-          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.basis, f.serving_g, f.serving_ml, f.kcal, f.search_priority,
                   f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
            FROM foods_fts s
            JOIN foods f ON f.id = s.food_id
@@ -374,7 +518,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
              WHERE foods_fts MATCH ?
              LIMIT ?
            )
-           SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+           SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.basis, f.serving_g, f.serving_ml, f.kcal, f.search_priority,
                   f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
            FROM hits h
            JOIN foods f ON f.id = h.food_id`,
@@ -390,7 +534,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
            ORDER BY rank
            LIMIT ?
          )
-         SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+         SELECT f.id, f.name, f.brand, f.category, f.prep_state, f.basis, f.serving_g, f.serving_ml, f.kcal, f.search_priority,
                 f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
          FROM hits h
          JOIN foods f ON f.id = h.food_id
@@ -403,35 +547,45 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     const mainPromise = runFtsQuery(plan.ftsClause);
     const altPromises = (plan.alternateQueries ?? []).map((alt) => runFtsQuery(alt.ftsClause));
 
-    // Exact-match pinning via indexed normalized keys (independent of FTS window; handles both brand+name and name+brand order).
+    // Exact-match pinning via indexed normalized keys (independent of FTS window;
+    // handles literal quantity-named foods and multiword brand+name / name+brand rotations).
     const shouldPinExact = !plan.isRelaxedFallback && plan.needle.length > 0;
-    const needleWords = plan.needle ? plan.needle.split(' ') : [];
-    const reversedNeedle = needleWords.length === 2 ? `${needleWords[1]} ${needleWords[0]}` : plan.needle;
+    const nameExactKeys = shouldPinExact
+      ? [...new Set([plan.needle, ...(plan.literalNeedle && plan.literalNeedle !== plan.needle ? [plan.literalNeedle] : [])])]
+      : [];
+    const brandNameExactKeys = shouldPinExact
+      ? [...new Set([
+          ...nameExactKeys,
+          ...collectNeedleRotations(plan.needle),
+          ...(plan.literalNeedle && plan.literalNeedle !== plan.needle ? collectNeedleRotations(plan.literalNeedle) : []),
+        ])]
+      : [];
+    const namePlaceholders = nameExactKeys.map(() => '?').join(',');
+    const brandPlaceholders = brandNameExactKeys.map(() => '?').join(',');
     const exactFoodPinPromise = shouldPinExact
       ? this.db.getAllAsync<MinimalFoodRow>(
-          `SELECT id, name, brand, category, prep_state, search_priority,
+          `SELECT id, name, brand, category, prep_state, basis, serving_g, serving_ml, kcal, search_priority,
                   protein_g, carbs_g, sugar_g, fiber_g, serving_kcal
            FROM foods f
-           WHERE (f.name_norm = ? OR f.brand_name_norm = ? OR f.brand_name_norm = ?)${intentAndClause}
+           WHERE (f.name_norm IN (${namePlaceholders}) OR f.brand_name_norm IN (${brandPlaceholders}))${intentAndClause}
            ORDER BY f.search_priority DESC, f.id
            LIMIT 64`,
-          plan.needle,
-          plan.needle,
-          reversedNeedle,
+          ...nameExactKeys,
+          ...brandNameExactKeys,
           ...intentSql.params,
         )
       : Promise.resolve([] as MinimalFoodRow[]);
 
     const exactAliasPinPromise = shouldPinExact && (await this.packHasAliases())
       ? this.db.getAllAsync<MinimalFoodRow>(
-          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.search_priority,
+          `SELECT DISTINCT f.id, f.name, f.brand, f.category, f.prep_state, f.basis, f.serving_g, f.serving_ml, f.kcal, f.search_priority,
                   f.protein_g, f.carbs_g, f.sugar_g, f.fiber_g, f.serving_kcal
            FROM food_aliases a
            JOIN foods f ON f.id = a.food_id
-           WHERE a.alias_norm = ?${intentAndClause}
+           WHERE a.alias_norm IN (${namePlaceholders})${intentAndClause}
            ORDER BY f.search_priority DESC, f.id
            LIMIT 64`,
-          plan.needle,
+          ...nameExactKeys,
           ...intentSql.params,
         )
       : Promise.resolve([] as MinimalFoodRow[]);
@@ -450,6 +604,10 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       brand: string | null;
       category: string | null;
       prep_state: string | null;
+      basis: string | null;
+      serving_g: number | null;
+      serving_ml: number | null;
+      kcal: number;
       search_priority: number;
       protein_g: number;
       carbs_g: number;
@@ -467,6 +625,10 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
         brand: typeof row.brand === 'string' ? row.brand : null,
         category: typeof row.category === 'string' ? row.category : null,
         prep_state: typeof row.prep_state === 'string' ? row.prep_state : null,
+        basis: typeof row.basis === 'string' ? row.basis : null,
+        serving_g: typeof row.serving_g === 'number' && Number.isFinite(row.serving_g) ? row.serving_g : null,
+        serving_ml: typeof row.serving_ml === 'number' && Number.isFinite(row.serving_ml) ? row.serving_ml : null,
+        kcal: typeof row.kcal === 'number' && Number.isFinite(row.kcal) ? row.kcal : 0,
         search_priority: typeof row.search_priority === 'number' && Number.isFinite(row.search_priority)
           ? row.search_priority
           : 0.5,
@@ -507,6 +669,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       };
       let evaluated = evaluateFoodMatch(rowInput, {
         needle: plan.needle,
+        literalNeedle: plan.literalNeedle,
         requiredTokens: plan.requiredTokens,
         softTokens: plan.softTokens,
         isRelaxedFallback: plan.isRelaxedFallback,
@@ -541,6 +704,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       const relevanceScore = evaluated.coverageScore;
       const withinPackScore = row.search_priority * 6 + bm25Percentile;
       const prepStateMatch = plan.prep !== undefined && row.prep_state === plan.prep;
+      const effectiveKcal = computeMinimalRowServingKcal(row, plan.requestedQuantity);
 
       scored.push({
         id: row.id,
@@ -561,42 +725,11 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
         carbsG: row.carbs_g,
         sugarG: row.sugar_g,
         fiberG: row.fiber_g,
-        servingKcal: row.serving_kcal,
+        servingKcal: effectiveKcal,
       });
     }
 
-    scored.sort(
-      (a, b) =>
-        a.matchClass - b.matchClass ||
-        Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
-        (plan.intent ? compareScoredByIntent(a, b, plan.intent.sortBy) : 0) ||
-        b.relevanceScore - a.relevanceScore ||
-        b.withinPackScore - a.withinPackScore ||
-        a.bm25Rank - b.bm25Rank ||
-        a.id.localeCompare(b.id),
-    );
-
-    // Demote same-name duplicates within the pack BEFORE truncating to `limit`,
-    // so distinct dishes aren't crowded out of page 1 and Show More never reorders earlier hits.
-    const firstByKey = new Map<string, number>();
-    const primary: ScoredFtsHit[] = [];
-    const demoted: ScoredFtsHit[] = [];
-    for (const hit of scored) {
-      const key = `${hit.nameNorm}\0${hit.brandNorm}`;
-      const existingIdx = hit.nameNorm ? firstByKey.get(key) : undefined;
-      if (existingIdx !== undefined) {
-        const first = primary[existingIdx]!;
-        if (first.editDistance === 0 && hit.editDistance === 0 && first.tier === hit.tier) {
-          first.hasSameNamePeer = true;
-        }
-        demoted.push({ ...hit, isDuplicateName: true });
-      } else {
-        if (hit.nameNorm) firstByKey.set(key, primary.length);
-        primary.push(hit);
-      }
-    }
-    const finalScored = demoted.length > 0 ? [...primary, ...demoted] : primary;
-
+    const finalScored = sortAndDemoteScoredHits(scored, plan.intent);
     const result = { hits: finalScored, rawHitCount: maxBranchHits };
     this.cacheScoredHits(cacheKey, result);
     return result;
@@ -747,7 +880,17 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     let windowSize = computeCandidateWindow(limit);
 
     while (true) {
-      const { hits: scored, rawHitCount } = await this.loadScoredHits(plan, windowSize);
+      const { hits: baseScored, rawHitCount } = await this.loadScoredHits(plan, windowSize);
+      const historyBoosts = plan.historyBoostById;
+      const scored = historyBoosts && historyBoosts.size > 0
+        ? sortAndDemoteScoredHits(
+            baseScored.map((hit) => {
+              const boost = historyBoosts.get(hit.id) ?? 0;
+              return boost > 0 ? { ...hit, withinPackScore: hit.withinPackScore + boost } : hit;
+            }),
+            plan.intent,
+          )
+        : baseScored;
       const collected: SearchCandidate[] = [];
       let cursor = 0;
 
@@ -763,7 +906,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
           if (!fullRow) continue;
           try {
             const food = this.parseFoodRow(fullRow, unitsById.get(item.id) ?? []);
-            if (plan.intent && !matchesNutrientIntent(food, plan.intent)) continue;
+            if (plan.intent && !matchesNutrientIntent(food, plan.intent, plan.requestedQuantity)) continue;
             collected.push({
               food,
               bucket: this.bucket,
@@ -876,13 +1019,21 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     const allowFuzzy = !options.disableTypoCorrection && !options.exactMeals;
     const isShortPrefix = classified.required.length === 1 && classified.required[0]!.length <= 2;
     const vocab = !isShortPrefix ? await this.getLocalVocabIndex() : new MergedVocabIndex([], 0);
-    const expanded = classified.required.map((token, idx) => {
-      const exp = vocab.expandToken(token, {
+    const expandedBase = classified.required.map((token, idx) =>
+      vocab.expandToken(token, {
         isLast: idx === classified.required.length - 1,
         allowFuzzy,
-      });
-      return { ...exp, weight: vocab.tokenWeight(exp) };
-    });
+      }),
+    );
+    const totalDocs = Math.max(vocab.corpusDocCount, vocab.maxDocCount, 5);
+    const expanded = await Promise.all(
+      expandedBase.map(async (exp) => {
+        const dfTerm = exp.correction ?? exp.original;
+        const df = await this.getTermDocCount(dfTerm);
+        const weight = Math.log((totalDocs + 1) / (df + 1)) + 1;
+        return { ...exp, weight };
+      }),
+    );
 
     const ftsClause = isShortPrefix
       ? `({name} : ^${escapeFtsTerm(classified.required[0]!)}* OR {brand} : ^${escapeFtsTerm(classified.required[0]!)}*)`
@@ -891,6 +1042,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     const plan: PackSearchPlan = {
       rawQuery: effectiveQuery,
       needle: normalizeSearchText(effectiveQuery),
+      literalNeedle: normalizeSearchText(baseQuery),
       requiredTokens: expanded,
       softTokens: classified.soft,
       ftsClause,
@@ -900,6 +1052,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       isRelaxedFallback: false,
       minRequiredMatches: expanded.length,
       intent,
+      requestedQuantity: quantityQuery?.quantity ?? null,
     };
 
     const hits = await this.searchPrepared(plan, limit);

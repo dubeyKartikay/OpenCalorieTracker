@@ -18,6 +18,7 @@ import {
   parsePinIdList,
   planShowMoreTransition,
   reconcileExpandedFoodKey,
+  reconcilePortionChoiceScope,
   resolveDisclosureState,
   resolveRequestedPortionForFood,
   resolveRowInitialPortion,
@@ -163,6 +164,35 @@ describe('foodSearchState helpers', () => {
       { amount: 1, unit: 'pack' },
       ['g', 'oz', 'serving'],
     )).toBeNull();
+  });
+
+  it('reconcilePortionChoiceScope clears stale manual edits when search quantity changes and returns (M4)', () => {
+    const scope30 = 'Breakfast:2026-12-21:usual:30:g';
+    const scope60 = 'Breakfast:2026-12-21:usual:60:g';
+    let chosen: { scope: string; quantity: { amount: number; unit: string } } | null = {
+      scope: scope30,
+      quantity: { amount: 45, unit: 'g' },
+    };
+
+    // Same-scope refresh / Show More preserves manual edit.
+    chosen = reconcilePortionChoiceScope(chosen, scope30, scope30);
+    expect(chosen).toEqual({ scope: scope30, quantity: { amount: 45, unit: 'g' } });
+
+    // Switching from 30 g -> 60 g clears the manual edit.
+    chosen = reconcilePortionChoiceScope(chosen, scope30, scope60);
+    expect(chosen).toBeNull();
+
+    // Returning from 60 g -> 30 g does NOT resurrect the old 45 g manual choice.
+    chosen = reconcilePortionChoiceScope(chosen, scope60, scope30);
+    expect(chosen).toBeNull();
+    expect(resolveRowInitialPortion({
+      chosen: chosen?.quantity ?? null,
+      requestedPortion: { amount: 30, unit: 'g' },
+      loggedQuantity: { amount: 100, unit: 'g' },
+      learnedPortion: { amount: 45, unit: 'g' },
+      usualPortion: { amount: 45, unit: 'g' },
+      preferDefaultPortion: false,
+    })).toEqual({ amount: 30, unit: 'g' });
   });
 
   it('runSessionGuardedAdd blocks concurrent second writes and still completes for the active session', async () => {

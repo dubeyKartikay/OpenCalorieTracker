@@ -42,6 +42,7 @@ import {
   normalizeSearchDisclosureConfig,
   parsePinIdList,
   planShowMoreTransition,
+  reconcilePortionChoiceScope,
   resolveDisclosureState,
   resolveRequestedPortionForFood,
   resolveRowInitialPortion,
@@ -1101,7 +1102,14 @@ export function FoodRow({
   const targetDate = date ?? localDate();
   const requestedScope = requestedQuantity ? `${requestedQuantity.amount}:${requestedQuantity.unit}` : '';
   const portionScope = `${meal}:${targetDate}:${preferDefaultPortion ? 'default' : 'usual'}:${requestedScope}`;
+  const [prevPortionScope, setPrevPortionScope] = useState(portionScope);
   const [chosenState, setChosenState] = useState<{ scope: string; quantity: Quantity } | null>(null);
+  if (portionScope !== prevPortionScope) {
+    setPrevPortionScope(portionScope);
+    const reconciled = reconcilePortionChoiceScope(chosenState, prevPortionScope, portionScope);
+    if (reconciled !== chosenState) setChosenState(reconciled);
+    if (livePreview !== null) setLivePreviewRaw(null);
+  }
   const [expandSession, setExpandSession] = useState(0);
   const [wasExpanded, setWasExpanded] = useState(expanded);
   if (expanded !== wasExpanded) {

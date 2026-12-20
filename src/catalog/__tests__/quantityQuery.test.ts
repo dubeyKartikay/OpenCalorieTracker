@@ -109,5 +109,47 @@ describe('quantityQuery parsing and food-safe portion resolution', () => {
     });
     expect(resolveRequestedPortionForFood(drink, { amount: 30, unit: 'g' })).toBeNull();
     expect(resolveRequestedPortionForFood(drink, { amount: 250, unit: 'ml' })).toEqual({ amount: 250, unit: 'ml' });
+
+    // Recognizes unambiguous measurement-annotated pack units and plural "glasses",
+    // while refusing ambiguous multi-size units.
+    const annotatedBar = food({
+      ...cadburyPer100g,
+      units: [{ label: '1 bar (36 g)', grams: 36, ml: null }],
+    });
+    const resolved2Bars = resolveRequestedPortionForFood(annotatedBar, { amount: 2, unit: 'bar' });
+    expect(resolved2Bars).toEqual({ amount: 2, unit: '1 bar (36 g)' });
+    expect(calculateNutrition(annotatedBar, resolved2Bars!).kcal).toBeCloseTo(534 * 0.72, 4);
+
+    const ambiguousBars = food({
+      ...cadburyPer100g,
+      units: [
+        { label: '1 bar (36 g)', grams: 36, ml: null },
+        { label: '1 bar (50 g)', grams: 50, ml: null },
+      ],
+    });
+    expect(resolveRequestedPortionForFood(ambiguousBars, { amount: 2, unit: 'bar' })).toBeNull();
+
+    const bottleCoke = food({
+      id: 'coke',
+      name: 'Coke',
+      basis: 'per_100ml',
+      serving_g: null,
+      serving_ml: 295,
+      units: [{ label: '1 bottle (295 ml)', grams: null, ml: 295 }],
+      nutrients: { ...food().nutrients, kcal: 42 },
+    });
+    expect(resolveRequestedPortionForFood(bottleCoke, { amount: 2, unit: 'bottle' })).toEqual({
+      amount: 2,
+      unit: '1 bottle (295 ml)',
+    });
+
+    const milkGlasses = food({
+      ...drink,
+      units: [{ label: 'glasses', grams: null, ml: 250 }],
+    });
+    expect(resolveRequestedPortionForFood(milkGlasses, { amount: 2, unit: 'glass' })).toEqual({
+      amount: 2,
+      unit: 'glasses',
+    });
   });
 });
