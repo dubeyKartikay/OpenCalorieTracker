@@ -430,7 +430,13 @@ export function rankCandidates(
   candidates: readonly SearchCandidate[],
   query: string,
   preferredPrepState?: PrepState,
-  options?: { energyUnit?: EnergyUnit; allowCalorieMatch?: boolean; allowIntentMatch?: boolean; requestedQuantity?: Quantity | null },
+  options?: {
+    energyUnit?: EnergyUnit;
+    allowCalorieMatch?: boolean;
+    allowIntentMatch?: boolean;
+    requestedQuantity?: Quantity | null;
+    globalUnits?: readonly FoodUnit[] | undefined;
+  },
 ): SearchCandidate[] {
   const calorieQuery = options?.allowCalorieMatch === false ? null : parseCalorieQuery(query, options?.energyUnit);
   if (calorieQuery) {
@@ -521,7 +527,13 @@ export function rankCandidates(
       if (prepDiff !== 0) return prepDiff;
       // 5. Nutrient intent sort (when combined with text, e.g. "high protein chowder")
       if (intentQuery) {
-        const intentDiff = compareByNutrientIntent(a.food, b.food, intentQuery.sortBy, effectiveRequestedQuantity);
+        const foodA = options?.globalUnits?.length
+          ? { ...a.food, units: appendFallbackFoodUnits(a.food.units, options.globalUnits) }
+          : a.food;
+        const foodB = options?.globalUnits?.length
+          ? { ...b.food, units: appendFallbackFoodUnits(b.food.units, options.globalUnits) }
+          : b.food;
+        const intentDiff = compareByNutrientIntent(foodA, foodB, intentQuery.sortBy, effectiveRequestedQuantity);
         if (intentDiff !== 0) return intentDiff;
       }
       // 6. Pack-independent relevanceScore (distinctive term weights, phrase match, conciseness)
@@ -578,6 +590,14 @@ export function demoteDuplicateNames(candidates: readonly SearchCandidate[]): Se
   return demoted.length > 0 ? [...primary, ...demoted] : primary;
 }
 
-export function mergeFoodUnits(base: FoodUnit[], personal: FoodUnit[]): FoodUnit[] {
+export function mergeFoodUnits(base: readonly FoodUnit[], personal: readonly FoodUnit[]): FoodUnit[] {
   return [...new Map([...base, ...personal].map((unit) => [unit.label, unit])).values()];
+}
+
+/** Appends global fallback units only for labels not already defined by the food or its personal units. */
+export function appendFallbackFoodUnits(baseUnits: readonly FoodUnit[], fallbackUnits: readonly FoodUnit[]): FoodUnit[] {
+  if (fallbackUnits.length === 0) return [...baseUnits];
+  const present = new Set(baseUnits.map((unit) => unit.label));
+  const extras = fallbackUnits.filter((unit) => !present.has(unit.label));
+  return extras.length > 0 ? [...baseUnits, ...extras] : [...baseUnits];
 }

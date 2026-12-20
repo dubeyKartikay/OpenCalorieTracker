@@ -11,7 +11,7 @@ import type { DiaryEntrySnapshot, FoodRecord, FoodUnit, NutrientProfile, Quantit
 import type { CatalogSearchResult, SearchCandidate, SearchKind } from '../../catalog';
 import { parseDecimalInput } from '../format';
 import { foodRowLabel, foodSource } from '../foodLabels';
-import { foodKey } from '../../storage';
+import { foodKey, GLOBAL_FOOD_UNITS_KEY } from '../../storage';
 import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from '../haptics';
 import { colors, fontFace, MIN_TOUCH_TARGET, radius, tabularNums } from '../tokens';
 import { CUSTOM_FOOD_BASIS_OPTIONS, customFoodNutrientFields, parseCustomFoodNutrients, type CustomFoodBasis } from './capture/customFoodForm';
@@ -58,7 +58,7 @@ import { SwipeToPinRow } from './gestures';
 import { DoopIcon, inferFoodGlyph } from './DoopIcons';
 import { energy, energyValue, ErrorMessage, number } from './primitives';
 
-export const GLOBAL_UNITS = 'library:all-foods';
+export const GLOBAL_UNITS = GLOBAL_FOOD_UNITS_KEY;
 export const PIN_KEY = 'libraryVisualPins';
 export const kindOf = kindOfFood;
 export const labelOf = formatQuantityLabel;
@@ -1495,7 +1495,7 @@ export function FoodRow({
         style={settledOpen ? undefined : styles.expandMeasureInner}
       >
         <PortionEditor
-          key={expandSession}
+          key={`${expandSession}:${portionScope}`}
           food={food}
           meal={meal}
           date={targetDate}

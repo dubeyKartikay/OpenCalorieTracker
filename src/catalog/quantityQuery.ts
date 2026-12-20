@@ -182,8 +182,9 @@ function singularizeUnitLabel(label: string): string {
 /**
  * Resolves a requested query serving against the units actually supported by `food`.
  * Recognizes explicit pack unit annotations like `"1 bar (36 g)"` or `"1 bottle (295 ml)"`
- * only when unambiguous (never picks arbitrarily among multiple different sizes of the
- * same unit, and never invents package sizes or unsupported conversions).
+ * only when every matching unit definition agrees on a single unambiguous conversion
+ * (rejects conflicting sizes like `bar = 20 g` alongside `1 bar (45 g)` or duplicate
+ * conflicting labels, and never invents package sizes or unsupported conversions).
  */
 export function resolveRequestedPortionForFood(
   food: FoodRecord,
@@ -197,38 +198,60 @@ export function resolveRequestedPortionForFood(
 
   const targetNorm = normalizeUnitLabel(requested.unit);
   const targetSingular = singularizeUnitLabel(targetNorm);
+  const matchesTarget = (label: string): { matched: boolean; exact: boolean; direct: boolean } => {
+    const exact = label === requested.unit;
+    const candNorm = normalizeUnitLabel(label);
+    const direct = exact || candNorm === targetNorm || singularizeUnitLabel(candNorm) === targetSingular;
+    if (direct) return { matched: true, exact, direct: true };
+    const stripped = stripUnitMeasurementAnnotation(label);
+    const annotated = stripped !== candNorm && (stripped === targetNorm || singularizeUnitLabel(stripped) === targetSingular);
+    return { matched: annotated, exact: false, direct: false };
+  };
 
-  let matchedUnit: string | null = null;
-  if (allowedUnits.includes(requested.unit)) {
-    matchedUnit = requested.unit;
-  } else {
-    const directMatches: string[] = [];
-    const annotatedMatches: string[] = [];
-    for (const candidate of allowedUnits) {
-      const candNorm = normalizeUnitLabel(candidate);
-      if (candNorm === targetNorm || singularizeUnitLabel(candNorm) === targetSingular) {
-        directMatches.push(candidate);
-        continue;
-      }
-      const stripped = stripUnitMeasurementAnnotation(candidate);
-      if (stripped !== candNorm && (stripped === targetNorm || singularizeUnitLabel(stripped) === targetSingular)) {
-        annotatedMatches.push(candidate);
+  // Check duplicate conflicting raw definitions inside `food.units` for matching unit labels.
+  const matchingRawUnits = food.units.filter((u) => matchesTarget(u.label).matched);
+  if (matchingRawUnits.length > 1) {
+    const rawFactors: number[] = [];
+    for (const rawUnit of matchingRawUnits) {
+      try {
+        const probeFood: FoodRecord = { ...food, units: [rawUnit] };
+        const res = resolveQuantityToBasis(probeFood, { amount: 1, unit: rawUnit.label });
+        if (Number.isFinite(res.factor) && res.factor > 0) rawFactors.push(res.factor);
+      } catch {
+        /* ignore non-convertible duplicate */
       }
     }
-    if (directMatches.length === 1) {
-      matchedUnit = directMatches[0]!;
-    } else if (directMatches.length === 0 && annotatedMatches.length === 1) {
-      matchedUnit = annotatedMatches[0]!;
+    if (rawFactors.length > 1) {
+      const baseline = rawFactors[0]!;
+      const hasConflict = rawFactors.some((f) => Math.abs(f - baseline) > Math.max(1e-6, baseline * 1e-4));
+      if (hasConflict) return null;
     }
   }
 
-  if (!matchedUnit) return null;
-
-  const resolvedQuantity: Quantity = { amount: requested.amount, unit: matchedUnit };
-  try {
-    const resolved = resolveQuantityToBasis(food, resolvedQuantity);
-    return Number.isFinite(resolved.factor) && resolved.factor > 0 ? resolvedQuantity : null;
-  } catch {
-    return null;
+  const candidateMatches: { label: string; factor: number; exact: boolean; direct: boolean }[] = [];
+  for (const candidate of allowedUnits) {
+    const m = matchesTarget(candidate);
+    if (!m.matched) continue;
+    try {
+      const res = resolveQuantityToBasis(food, { amount: requested.amount, unit: candidate });
+      if (Number.isFinite(res.factor) && res.factor > 0) {
+        candidateMatches.push({ label: candidate, factor: res.factor, exact: m.exact, direct: m.direct });
+      }
+    } catch {
+      /* unit cannot convert to food basis */
+    }
   }
+
+  if (candidateMatches.length === 0) return null;
+  const baselineFactor = candidateMatches[0]!.factor;
+  const hasConflictingSize = candidateMatches.some(
+    (entry) => Math.abs(entry.factor - baselineFactor) > Math.max(1e-6, baselineFactor * 1e-4),
+  );
+  if (hasConflictingSize) return null;
+
+  const chosen =
+    candidateMatches.find((entry) => entry.exact)
+    ?? candidateMatches.find((entry) => entry.direct)
+    ?? candidateMatches[0]!;
+  return { amount: requested.amount, unit: chosen.label };
 }

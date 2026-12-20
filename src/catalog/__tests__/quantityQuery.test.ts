@@ -151,5 +151,37 @@ describe('quantityQuery parsing and food-safe portion resolution', () => {
       amount: 2,
       unit: 'glasses',
     });
+
+    // Rejects conflicting unit sizes even when one label is an exact match (M3).
+    const conflictingExactAndAnnotated = food({
+      ...cadburyPer100g,
+      units: [
+        { label: 'bar', grams: 20, ml: null },
+        { label: '1 bar (45 g)', grams: 45, ml: null },
+      ],
+    });
+    expect(resolveRequestedPortionForFood(conflictingExactAndAnnotated, { amount: 1, unit: 'bar' })).toBeNull();
+
+    const conflictingDuplicateLabels = food({
+      ...cadburyPer100g,
+      units: [
+        { label: 'bar', grams: 20, ml: null },
+        { label: 'bar', grams: 45, ml: null },
+      ],
+    });
+    expect(resolveRequestedPortionForFood(conflictingDuplicateLabels, { amount: 1, unit: 'bar' })).toBeNull();
+
+    // Accepts duplicate/annotated labels when they agree on the exact same weight.
+    const agreeingBarLabels = food({
+      ...cadburyPer100g,
+      units: [
+        { label: 'bar', grams: 36, ml: null },
+        { label: '1 bar (36 g)', grams: 36, ml: null },
+      ],
+    });
+    expect(resolveRequestedPortionForFood(agreeingBarLabels, { amount: 2, unit: 'bar' })).toEqual({
+      amount: 2,
+      unit: 'bar',
+    });
   });
 });

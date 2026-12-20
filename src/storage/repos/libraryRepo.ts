@@ -65,6 +65,19 @@ export class LibraryRepo {
     await this.db.runAsync('INSERT INTO user_food_units VALUES(?,?,?,?) ON CONFLICT(food_key,label) DO UPDATE SET grams=excluded.grams,ml=excluded.ml', key, unit.label, unit.grams, unit.ml);
   }
   async listUserFoodUnits(key: string): Promise<FoodUnit[]> { return this.db.getAllAsync<FoodUnit>('SELECT label,grams,ml FROM user_food_units WHERE food_key=? ORDER BY label', key); }
+  async listAllUserFoodUnits(): Promise<Map<string, FoodUnit[]>> {
+    const map = new Map<string, FoodUnit[]>();
+    const rows = await this.db.getAllAsync<{ food_key: string; label: string; grams: number | null; ml: number | null }>(
+      'SELECT food_key,label,grams,ml FROM user_food_units ORDER BY food_key,label',
+    );
+    for (const row of rows) {
+      const unit: FoodUnit = { label: row.label, grams: row.grams, ml: row.ml };
+      const list = map.get(row.food_key);
+      if (list) list.push(unit);
+      else map.set(row.food_key, [unit]);
+    }
+    return map;
+  }
   async listUserFoodUnitsForKeys(keys: readonly string[]): Promise<Map<string, FoodUnit[]>> {
     const uniqueKeys = [...new Set(keys)];
     const map = new Map<string, FoodUnit[]>();

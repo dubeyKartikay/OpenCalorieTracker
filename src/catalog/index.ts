@@ -4,6 +4,7 @@ export * from './intentQuery';
 export * from './quantityQuery';
 export * from './fuzzyVocab';
 export {
+  appendFallbackFoodUnits,
   demoteDuplicateNames,
   evaluateFoodMatch,
   matchClassToTier,

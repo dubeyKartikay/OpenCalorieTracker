@@ -112,6 +112,9 @@ export function parseNutrientIntentQuery(raw: string, defaultUnit: EnergyUnit = 
   };
 }
 
+const KCAL_COMPARE_EPS = 1e-6;
+const quantizeKcal = (kcal: number): number => Math.round(kcal * 1e6);
+
 export function effectiveServingKcal(food: FoodRecord, requestedQuantity?: Quantity | null): number {
   const resolved = resolveRequestedPortionForFood(food, requestedQuantity);
   if (resolved) {
@@ -136,7 +139,13 @@ export function matchesNutrientIntent(
   if (intent.minFiberG !== undefined && (n.fiber_g === null || n.fiber_g < intent.minFiberG)) return false;
   if (intent.maxServingKcal !== undefined) {
     const kcal = effectiveServingKcal(food, requestedQuantity);
-    if (intent.maxServingKcalExclusive ? kcal >= intent.maxServingKcal : kcal > intent.maxServingKcal) return false;
+    if (
+      intent.maxServingKcalExclusive
+        ? kcal >= intent.maxServingKcal - KCAL_COMPARE_EPS
+        : kcal > intent.maxServingKcal + KCAL_COMPARE_EPS
+    ) {
+      return false;
+    }
   }
   return true;
 }
@@ -147,16 +156,18 @@ export function compareByNutrientIntent(
   sortBy: NutrientSortKey,
   requestedQuantity?: Quantity | null,
 ): number {
+  const kcalDiff = () =>
+    quantizeKcal(effectiveServingKcal(a, requestedQuantity)) - quantizeKcal(effectiveServingKcal(b, requestedQuantity));
   switch (sortBy) {
     case 'protein_desc':
-      return b.nutrients.protein_g - a.nutrients.protein_g || effectiveServingKcal(a, requestedQuantity) - effectiveServingKcal(b, requestedQuantity);
+      return b.nutrients.protein_g - a.nutrients.protein_g || kcalDiff();
     case 'carbs_asc':
       return a.nutrients.carbs_g - b.nutrients.carbs_g || b.nutrients.protein_g - a.nutrients.protein_g;
     case 'serving_kcal_asc':
-      return effectiveServingKcal(a, requestedQuantity) - effectiveServingKcal(b, requestedQuantity) || b.nutrients.protein_g - a.nutrients.protein_g;
+      return kcalDiff() || b.nutrients.protein_g - a.nutrients.protein_g;
     case 'fiber_desc':
-      return (b.nutrients.fiber_g ?? -1) - (a.nutrients.fiber_g ?? -1) || effectiveServingKcal(a, requestedQuantity) - effectiveServingKcal(b, requestedQuantity);
+      return (b.nutrients.fiber_g ?? -1) - (a.nutrients.fiber_g ?? -1) || kcalDiff();
     case 'sugar_asc':
-      return (a.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) - (b.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) || effectiveServingKcal(a, requestedQuantity) - effectiveServingKcal(b, requestedQuantity);
+      return (a.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) - (b.nutrients.sugar_g ?? Number.POSITIVE_INFINITY) || kcalDiff();
   }
 }

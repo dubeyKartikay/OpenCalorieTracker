@@ -2,8 +2,9 @@ import { router } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { packPrompt } from '../../foodLabels';
-import { useAppRuntime, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
+import { useAppRuntime, useAsyncResource, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
 import { scaleNutrients, type NutrientAggregate, type RecipeIngredient } from '../../../domain';
+import { GLOBAL_FOOD_UNITS_KEY } from '../../../storage';
 import { hapticLight, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, spacing, tabularNums } from '../../tokens';
 import { LocalFoodSearchPager, useScrollNodeIntoView } from '../capture';
@@ -202,11 +203,19 @@ function IngredientSearch({
   energyUnit: 'kcal' | 'kJ';
 }) {
   const { controller } = useAppRuntime();
+  const revision = controller.getRevision();
   const [query, setQuery] = useState('');
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const liveQuery = query.trim();
   const prompt = packPrompt(controller.deps.catalog.listMountedPacks());
+  const globalUnits = useAsyncResource(
+    useCallback(() => {
+      void revision;
+      return controller.deps.library.listUserFoodUnits(GLOBAL_FOOD_UNITS_KEY);
+    }, [controller, revision]),
+    'recipe-global-units',
+  );
   const search = useCatalogSearch(liveQuery);
   const searchPending = Boolean(liveQuery) && (search.debouncing || search.loading);
   const candidates = liveQuery && search.value ? [...search.value.yours, ...search.value.database] : [];
@@ -266,6 +275,7 @@ function IngredientSearch({
         error={search.error}
         energyUnit={energyUnit}
         requestedQuantity={search.value?.requestedQuantity ?? null}
+        globalUnits={globalUnits.value}
         disabled={disabled}
         emptyMessage={prompt?.message ?? 'No matches'}
         emptyAction={prompt ? (
