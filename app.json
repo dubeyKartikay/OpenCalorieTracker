@@ -53,6 +53,7 @@
       "./modules/oct-speech/app.plugin.js",
       "./plugins/withWindowsCmake.js",
       "./plugins/withDisableAndroidBackup.js",
+      "./plugins/withReleaseSigning.js",
       "expo-status-bar",
       "expo-asset",
       "expo-secure-store",
