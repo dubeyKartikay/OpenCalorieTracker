@@ -13,6 +13,7 @@ import {
   type VocabEntry,
 } from './fuzzyVocab';
 import { parseNutrientIntentQuery } from './intentQuery';
+import { parseQuantityQuery } from './quantityQuery';
 import { demoteDuplicateNames, mergeFoodUnits, preferredPreparation, rankCandidates } from './ranker';
 import { buildFtsMatchClause, SqlitePackAdapter, type PackSearchPlan } from './sqlitePackAdapter';
 import type { CatalogSearchResult, SearchCandidate, SearchOptions } from './types';
@@ -71,17 +72,20 @@ export class FoodSourceRegistry {
       const chunks = await Promise.all(
         enabledPacks.map(async (pack) => {
           try {
-            return await pack.loadVocab();
+            const [vocab, foodCount] = await Promise.all([pack.loadVocab(), pack.getFoodCount()]);
+            return { vocab, foodCount };
           } catch {
-            return [] as VocabEntry[];
+            return { vocab: [] as VocabEntry[], foodCount: 0 };
           }
         }),
       );
       const flat: VocabEntry[] = [];
+      let totalFoodCount = 0;
       for (const chunk of chunks) {
-        for (const item of chunk) flat.push(item);
+        totalFoodCount += chunk.foodCount;
+        for (const item of chunk.vocab) flat.push(item);
       }
-      const index = new MergedVocabIndex(flat, buildVersion);
+      const index = new MergedVocabIndex(flat, buildVersion, totalFoodCount);
       if (this.vocabVersion === buildVersion) {
         this.mergedVocab = index;
       }
@@ -225,7 +229,7 @@ export class FoodSourceRegistry {
         isLast: i === tokens.length - 1,
         allowFuzzy,
       });
-      expanded.push(exp);
+      expanded.push({ ...exp, weight: vocab.tokenWeight(exp) });
       if (exp.correction) {
         anyCorrection = true;
         correctedWords.push(exp.correction);
@@ -261,12 +265,13 @@ export class FoodSourceRegistry {
       }
       if (changed && compoundTokens.length > 0) {
         alternateExpandedSets.push(
-          compoundTokens.map((tok, idx) =>
-            vocab.expandToken(tok, {
+          compoundTokens.map((tok, idx) => {
+            const exp = vocab.expandToken(tok, {
               isLast: idx === compoundTokens.length - 1,
               allowFuzzy: false,
-            }),
-          ),
+            });
+            return { ...exp, weight: vocab.tokenWeight(exp) };
+          }),
         );
       }
     }
@@ -297,6 +302,10 @@ export class FoodSourceRegistry {
 
     const calorieQuery = options.exactMeals ? null : parseCalorieQuery(query, options.energyUnit);
     const intentQuery = calorieQuery || options.exactMeals ? null : parseNutrientIntentQuery(query, options.energyUnit);
+    const baseTextQuery = intentQuery?.residualQuery || query;
+    const quantityQuery = calorieQuery || options.exactMeals || (intentQuery && !intentQuery.residualQuery)
+      ? null
+      : parseQuantityQuery(baseTextQuery);
 
     let userResults: SearchCandidate[] = [];
     let packResults: SearchCandidate[] = [];
@@ -319,7 +328,7 @@ export class FoodSourceRegistry {
       userResults = yoursOut;
       packResults = packOutcomes.flat();
     } else {
-      const effectiveQuery = intentQuery?.residualQuery || query;
+      const effectiveQuery = quantityQuery?.residualQuery || baseTextQuery;
       const classified = classifyQueryTokens(effectiveQuery);
       if (classified.required.length === 0) {
         return { yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false };
@@ -344,10 +353,16 @@ export class FoodSourceRegistry {
         : this.buildTokenExpansions(classified.required, vocab, allowFuzzy);
 
       if (correctedBase) {
-        // Preserve any stripped nutrient-intent clauses (e.g. "brocoli under 250 kcal" -> "broccoli under 250 kcal").
-        correctedQueryCandidate = intentQuery && intentQuery.intentClauses.length > 0
-          ? `${correctedBase} ${intentQuery.intentClauses.join(' ')}`
+        // Preserve any requested quantity and stripped nutrient-intent clauses
+        // (e.g. "30 g Cadbury Dairy Mlik" -> "30 g cadbury dairy milk", "brocoli under 250 kcal" -> "broccoli under 250 kcal").
+        const withQuantity = quantityQuery
+          ? quantityQuery.position === 'leading'
+            ? `${quantityQuery.rawQuantityText} ${correctedBase}`
+            : `${correctedBase} ${quantityQuery.rawQuantityText}`
           : correctedBase;
+        correctedQueryCandidate = intentQuery && intentQuery.intentClauses.length > 0
+          ? `${withQuantity} ${intentQuery.intentClauses.join(' ')}`
+          : withQuantity;
       }
 
       const needle = normalizeSearchText(effectiveQuery);
@@ -506,6 +521,7 @@ export class FoodSourceRegistry {
       hasMoreYours: yoursUnique.length > limit,
       hasMoreDatabase: databaseFinal.length > limit,
       ...(resolvedCorrection ? { correctedQuery: resolvedCorrection } : {}),
+      ...(quantityQuery ? { requestedQuantity: quantityQuery.quantity } : {}),
       ...(failedPackIds.length > 0 ? { failedPackIds } : {}),
     };
   }

@@ -2,10 +2,12 @@ import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import { buildFixturePack, food, meta, resources } from '../../storage/__tests__/fixtures';
+import { calculateNutrition } from '../../domain';
 import { LibraryRepo } from '../../storage/repos/libraryRepo';
 import { foodKey } from '../../storage/repos/shared';
 import { normalizeSearchText } from '../fuzzyVocab';
 import { parseNutrientIntentQuery } from '../intentQuery';
+import { resolveRequestedPortionForFood } from '../quantityQuery';
 import { FoodSourceRegistry } from '../registry';
 
 const scope = resources();
@@ -550,4 +552,230 @@ describe('search quality, error tolerance, anti-bogus guardrails, and intent que
 
     await registry.close();
   }, 30000);
+
+  it('ranks exact and distinctive multi-pack matches first across pack order, names, aliases, misspellings, missing items, and serving queries (issue #33)', async () => {
+    const buildTwoPacks = async (genericPriority: number, specialtyPriority: number) => {
+      const genericDb = scope.open();
+      await buildFixturePack(genericDb, meta('generic-pack'), [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          food: food({
+            id: `gen-burrito-${i}`,
+            name: i === 0 ? 'Burrito' : i === 1 ? 'Bean Burrito' : i === 2 ? 'Chicken Burrito' : i === 3 ? 'Beef Burrito' : `Loaded Burrito Style ${i}`,
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 320 + i },
+          }),
+        })),
+        ...Array.from({ length: 15 }, (_, i) => ({
+          food: food({
+            id: `gen-milk-${i}`,
+            name: i === 0 ? 'Dairy Milk' : i === 1 ? 'Whole Milk' : i === 2 ? 'Milk Chocolate' : `Dairy Milk Drink ${i}`,
+            category: 'Dairy',
+            nutrients: { ...food().nutrients, kcal: 150 + i },
+          }),
+        })),
+        {
+          food: food({
+            id: 'cadbury-family-pack',
+            name: 'Dairy Milk Roast Almond Chocolate Bar Family Pack',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 50,
+            category: 'Confectionery',
+            nutrients: { ...food().nutrients, kcal: 540 },
+          }),
+        },
+        {
+          food: food({
+            id: 'generic-wrap',
+            name: 'Spicy Burrito Wrap',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 380 },
+          }),
+        },
+        {
+          food: food({
+            id: 'scattered-cal-burrito',
+            name: 'California Grilled Spicy Chicken Bean Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 610 },
+          }),
+        },
+        {
+          food: food({
+            id: 'unrelated-apple',
+            name: 'Honeycrisp Apple',
+            category: 'Fruit',
+            nutrients: { ...food().nutrients, kcal: 52 },
+          }),
+        },
+      ]);
+
+      const specialtyDb = scope.open();
+      await buildFixturePack(specialtyDb, meta('specialty-pack'), [
+        {
+          food: food({
+            id: 'cal-burrito-exact',
+            name: 'California Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 680 },
+          }),
+        },
+        {
+          food: food({
+            id: 'grilled-cal-burrito',
+            name: 'Grilled California Burrito',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 640 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cal-alias-dish',
+            name: 'West Coast Taco Plate',
+            category: 'Mexican',
+            nutrients: { ...food().nutrients, kcal: 510 },
+          }),
+          aliases: ['california street plate'],
+        },
+        {
+          food: food({
+            id: 'cadbury-name-only',
+            name: 'Cadbury Dairy Milk',
+            brand: null,
+            basis: 'per_100g',
+            serving_g: 45,
+            nutrients: { ...food().nutrients, kcal: 534, protein_g: 7.3, carbs_g: 59, fat_g: 30 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-brand-name',
+            name: 'Dairy Milk',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 45,
+            nutrients: { ...food().nutrients, kcal: 530, protein_g: 7.5, carbs_g: 58, fat_g: 30 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-silk',
+            name: 'Dairy Milk Silk',
+            brand: 'Cadbury',
+            basis: 'per_100g',
+            serving_g: 60,
+            nutrients: { ...food().nutrients, kcal: 545 },
+          }),
+        },
+        {
+          food: food({
+            id: 'cadbury-alias-only',
+            name: 'Smooth Milk Chocolate Bar',
+            brand: null,
+            category: 'Confectionery',
+            nutrients: { ...food().nutrients, kcal: 525 },
+          }),
+          aliases: ['cadbury classic bar'],
+        },
+      ]);
+
+      const user = await scope.user();
+      const registry = new FoodSourceRegistry(user);
+      await registry.mountPack('generic-pack', genericDb, genericPriority);
+      await registry.mountPack('specialty-pack', specialtyDb, specialtyPriority);
+      return registry;
+    };
+
+    // 1. Exact "California burrito" ranks #1 regardless of case or pack priority order,
+    //    and contiguous phrase ("Grilled California Burrito") beats scattered words across packs.
+    for (const [genericPrio, specialtyPrio] of [[10, 200], [200, 10]] as const) {
+      const registry = await buildTwoPacks(genericPrio, specialtyPrio);
+      for (const q of ['California burrito', 'california burrito', 'CALIFORNIA BURRITO']) {
+        const res = await registry.search(q, { limit: 10 });
+        expect(res.database[0]?.food.id).toBe('cal-burrito-exact');
+        expect(res.database[0]?.matchClass).toBe(0);
+        expect(res.database[0]?.matchTier).toBe(0);
+        expect(res.database[1]?.food.id).toBe('grilled-cal-burrito');
+      }
+      await registry.close();
+    }
+
+    // 2. Partial matches weight distinctive terms & aliases higher than common words across packs.
+    const partialPackA = scope.open();
+    await buildFixturePack(partialPackA, meta('partial-a'), [
+      ...Array.from({ length: 12 }, (_, i) => ({
+        food: food({ id: `p-burrito-${i}`, name: i === 0 ? 'Burrito' : `Common Burrito ${i}` }),
+      })),
+    ]);
+    const partialPackB = scope.open();
+    await buildFixturePack(partialPackB, meta('partial-b'), [
+      {
+        food: food({ id: 'west-coast-alias', name: 'West Coast Plate' }),
+        aliases: ['california street bowl'],
+      },
+      {
+        food: food({ id: 'cal-salad', name: 'California Salad' }),
+      },
+    ]);
+    const partialRegistry = new FoodSourceRegistry(await scope.user());
+    await partialRegistry.mountPack('partial-a', partialPackA, 10);
+    await partialRegistry.mountPack('partial-b', partialPackB, 200);
+
+    const partialRes = await partialRegistry.search('California burrito', { limit: 10 });
+    expect(partialRes.database[0]?.food.id).toBe('cal-salad');
+    expect(partialRes.database[1]?.food.id).toBe('west-coast-alias');
+    expect(partialRes.database[1]?.matchedAlias).toBe('california street bowl');
+    // Partial alternatives must NOT present as exact matches.
+    expect(partialRes.database.every((c) => c.matchClass === 8 && c.matchTier === 3)).toBe(true);
+    await partialRegistry.close();
+
+    // 3. Cadbury Dairy Milk (name-only + brand-plus-name), misspelling, missing item, plain "burrito", and "30 g Cadbury Dairy Milk".
+    const registry = await buildTwoPacks(10, 200);
+
+    const cdm = await registry.search('Cadbury Dairy Milk', { limit: 10 });
+    expect(cdm.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(cdm.database[0]?.matchClass).toBe(0);
+    expect(cdm.database[1]?.matchClass).toBe(0);
+    expect(cdm.database[2]?.food.id).toBe('cadbury-silk');
+    expect(cdm.database[2]?.matchClass).toBe(2);
+
+    // Misspelling: exact intended foods beat longer family-pack variant across packs, without masquerading as exact match.
+    const typo = await registry.search('Cadbury Dairy Mlik', { limit: 10 });
+    expect(typo.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(typo.database[0]?.editDistance).toBeGreaterThan(0);
+    expect(typo.database[0]?.matchTier).toBe(3);
+    expect(typo.correctedQuery).toBe('cadbury dairy milk');
+
+    // Missing item: keeps relevant alternatives (including alias hit) as non-exact matches; total gibberish stays empty.
+    const missingPartial = await registry.search('Cadbury truffle', { limit: 10 });
+    expect(missingPartial.database.length).toBeGreaterThan(0);
+    expect(missingPartial.database.every((c) => c.matchClass === 8 && c.matchTier === 3)).toBe(true);
+    expect(missingPartial.database.slice(0, 3).map((c) => c.food.id)).toContain('cadbury-alias-only');
+    expect((await registry.search('Zorbian Quasar Roll')).database).toEqual([]);
+
+    // Plain "burrito": exact Burrito ranks first; other burritos stay relevant non-exact matches.
+    const plainBurrito = await registry.search('burrito', { limit: 10 });
+    expect(plainBurrito.database[0]?.food.id).toBe('gen-burrito-0');
+    expect(plainBurrito.database[0]?.matchClass).toBe(0);
+    expect(plainBurrito.database[1]?.matchClass).toBe(3);
+    expect(plainBurrito.database[1]?.matchTier).toBe(2);
+
+    // "30 g Cadbury Dairy Milk": ranks exact Cadbury Dairy Milk first and returns 30 g serving scaled to 160.2 kcal.
+    const serving30g = await registry.search('30 g Cadbury Dairy Milk', { limit: 10 });
+    expect(serving30g.requestedQuantity).toEqual({ amount: 30, unit: 'g' });
+    expect(serving30g.database.slice(0, 2).map((c) => c.food.id).sort()).toEqual(['cadbury-brand-name', 'cadbury-name-only']);
+    expect(serving30g.database[0]?.matchClass).toBe(0);
+    const nameOnlyHit = serving30g.database.find((c) => c.food.id === 'cadbury-name-only')!;
+    const resolved30g = resolveRequestedPortionForFood(nameOnlyHit.food, serving30g.requestedQuantity);
+    expect(resolved30g).toEqual({ amount: 30, unit: 'g' });
+    expect(calculateNutrition(nameOnlyHit.food, resolved30g!).kcal).toBeCloseTo(160.2, 4);
+
+    // Unsupported package size ("1 pack Cadbury Dairy Milk"): finds the food, does not invent a pack size.
+    const packQuery = await registry.search('1 pack Cadbury Dairy Milk', { limit: 10 });
+    expect(packQuery.requestedQuantity).toEqual({ amount: 1, unit: 'pack' });
+    expect(packQuery.database[0]?.matchClass).toBe(0);
+    expect(resolveRequestedPortionForFood(nameOnlyHit.food, packQuery.requestedQuantity)).toBeNull();
+
+    await registry.close();
+  });
 });

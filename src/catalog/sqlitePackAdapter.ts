@@ -11,6 +11,7 @@ import {
   type VocabEntry,
 } from './fuzzyVocab';
 import { matchesNutrientIntent, parseNutrientIntentQuery, type NutrientIntentQuery } from './intentQuery';
+import { parseQuantityQuery } from './quantityQuery';
 import { evaluateFoodMatch, preferredPreparation } from './ranker';
 import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatchedVia, SearchOptions } from './types';
 
@@ -95,6 +96,7 @@ interface ScoredFtsHit {
   tier: SearchCandidate['matchTier'];
   editDistance: number;
   matchedVia: SearchMatchedVia;
+  relevanceScore: number;
   withinPackScore: number;
   matchedAlias: string | null;
   prepStateMatch: boolean;
@@ -153,6 +155,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
   readonly sourceId: string;
   private readonly ftsRankCache = new Map<string, { hits: ScoredFtsHit[]; rawHitCount: number }>();
   private hasAliasesCache: boolean | null = null;
+  private foodCountCache: number | null = null;
   private vocabCache: VocabEntry[] | null = null;
   private localVocabIndex: MergedVocabIndex | null = null;
 
@@ -187,10 +190,19 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return entries;
   }
 
+  /** Returns the total number of foods in this pack (cached in memory for IDF corpus sizing). */
+  async getFoodCount(): Promise<number> {
+    if (this.foodCountCache !== null) return this.foodCountCache;
+    const row = await this.db.getFirstAsync<{ count: unknown }>('SELECT COUNT(*) AS count FROM foods');
+    const count = typeof row?.count === 'number' && Number.isFinite(row.count) && row.count >= 0 ? row.count : 0;
+    this.foodCountCache = count;
+    return count;
+  }
+
   private async getLocalVocabIndex(): Promise<MergedVocabIndex> {
     if (this.localVocabIndex) return this.localVocabIndex;
-    const entries = await this.loadVocab();
-    this.localVocabIndex = new MergedVocabIndex(entries, 1);
+    const [entries, foodCount] = await Promise.all([this.loadVocab(), this.getFoodCount()]);
+    this.localVocabIndex = new MergedVocabIndex(entries, 1, foodCount);
     return this.localVocabIndex;
   }
 
@@ -526,7 +538,8 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       }
 
       const bm25Percentile = ((total - bm25Rank) / Math.max(1, total)) * 8;
-      const withinPackScore = evaluated.coverageScore + row.search_priority * 6 + bm25Percentile;
+      const relevanceScore = evaluated.coverageScore;
+      const withinPackScore = row.search_priority * 6 + bm25Percentile;
       const prepStateMatch = plan.prep !== undefined && row.prep_state === plan.prep;
 
       scored.push({
@@ -538,6 +551,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
         tier: evaluated.matchTier,
         editDistance: evaluated.editDistance,
         matchedVia: evaluated.matchedVia,
+        relevanceScore,
         withinPackScore,
         matchedAlias: evaluated.matchedAlias,
         prepStateMatch,
@@ -556,6 +570,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
         a.matchClass - b.matchClass ||
         Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
         (plan.intent ? compareScoredByIntent(a, b, plan.intent.sortBy) : 0) ||
+        b.relevanceScore - a.relevanceScore ||
         b.withinPackScore - a.withinPackScore ||
         a.bm25Rank - b.bm25Rank ||
         a.id.localeCompare(b.id),
@@ -758,6 +773,7 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
               matchClass: item.matchClass,
               editDistance: item.editDistance,
               matchedVia: item.matchedVia,
+              relevanceScore: item.relevanceScore,
               withinPackScore: item.withinPackScore,
               ...(item.isDuplicateName ? { isDuplicateName: true } : {}),
               ...(item.hasSameNamePeer ? { hasSameNamePeer: true } : {}),
@@ -851,19 +867,22 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
       return this.searchNutrientIntentOnly(intent, limit);
     }
 
-    const effectiveQuery = intent?.residualQuery || query;
+    const baseQuery = intent?.residualQuery || query;
+    const quantityQuery = options.exactMeals ? null : parseQuantityQuery(baseQuery);
+    const effectiveQuery = quantityQuery?.residualQuery || baseQuery;
     const classified = classifyQueryTokens(effectiveQuery);
     if (classified.required.length === 0) return [];
 
     const allowFuzzy = !options.disableTypoCorrection && !options.exactMeals;
     const isShortPrefix = classified.required.length === 1 && classified.required[0]!.length <= 2;
-    const vocab = allowFuzzy && !isShortPrefix ? await this.getLocalVocabIndex() : new MergedVocabIndex([], 0);
-    const expanded = classified.required.map((token, idx) =>
-      vocab.expandToken(token, {
+    const vocab = !isShortPrefix ? await this.getLocalVocabIndex() : new MergedVocabIndex([], 0);
+    const expanded = classified.required.map((token, idx) => {
+      const exp = vocab.expandToken(token, {
         isLast: idx === classified.required.length - 1,
         allowFuzzy,
-      }),
-    );
+      });
+      return { ...exp, weight: vocab.tokenWeight(exp) };
+    });
 
     const ftsClause = isShortPrefix
       ? `({name} : ^${escapeFtsTerm(classified.required[0]!)}* OR {brand} : ^${escapeFtsTerm(classified.required[0]!)}*)`

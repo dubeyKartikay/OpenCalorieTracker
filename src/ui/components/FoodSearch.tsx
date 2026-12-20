@@ -43,6 +43,7 @@ import {
   parsePinIdList,
   planShowMoreTransition,
   resolveDisclosureState,
+  resolveRequestedPortionForFood,
   resolveRowInitialPortion,
   syncPaginatedSearchScope,
   type FailedPageRequest,
@@ -1021,6 +1022,7 @@ export function usePaginatedFoodSearch(
     hasMoreYours: effectiveValue?.hasMoreYours ?? false,
     hasMoreDatabase: effectiveValue?.hasMoreDatabase ?? false,
     correctedQuery: effectiveValue?.correctedQuery ?? null,
+    requestedQuantity: effectiveValue?.requestedQuantity ?? null,
     disclosure: syncedPagination.disclosure,
     config,
     showMore,
@@ -1054,6 +1056,7 @@ export function FoodRow({
   disabled = false,
   allowSwipeToPin = false,
   preferDefaultPortion = false,
+  requestedQuantity = null,
   resetPortionOnCollapse = false,
   meal,
   date,
@@ -1071,6 +1074,7 @@ export function FoodRow({
   disabled?: boolean | undefined;
   allowSwipeToPin?: boolean | undefined;
   preferDefaultPortion?: boolean | undefined;
+  requestedQuantity?: Quantity | null | undefined;
   resetPortionOnCollapse?: boolean | undefined;
   meal: string;
   date?: string;
@@ -1095,7 +1099,8 @@ export function FoodRow({
     setLivePreviewRaw(prev => (sameLivePreview(prev, next) ? prev : next));
   }, []);
   const targetDate = date ?? localDate();
-  const portionScope = `${meal}:${targetDate}:${preferDefaultPortion ? 'default' : 'usual'}`;
+  const requestedScope = requestedQuantity ? `${requestedQuantity.amount}:${requestedQuantity.unit}` : '';
+  const portionScope = `${meal}:${targetDate}:${preferDefaultPortion ? 'default' : 'usual'}:${requestedScope}`;
   const [chosenState, setChosenState] = useState<{ scope: string; quantity: Quantity } | null>(null);
   const [expandSession, setExpandSession] = useState(0);
   const [wasExpanded, setWasExpanded] = useState(expanded);
@@ -1149,6 +1154,10 @@ export function FoodRow({
     [globalUnits, original],
   );
   const validUnits = useMemo(() => availableUnits(food), [food]);
+  const requestedPortion = useMemo(
+    () => resolveRequestedPortionForFood(food, requestedQuantity, validUnits),
+    [food, requestedQuantity, validUnits],
+  );
   const learnedList = shared ? shared.learnedByFoodKey.get(key) : rowMeta.value?.learned;
   const learnedPortion = useMemo(() => {
     if (!learnedList?.length) return null;
@@ -1172,12 +1181,13 @@ export function FoodRow({
   const basePortion = useMemo(
     () => resolveRowInitialPortion({
       chosen: safeChosen,
+      requestedPortion,
       loggedQuantity: logged?.quantity ?? null,
       learnedPortion,
       usualPortion,
       preferDefaultPortion,
     }),
-    [learnedPortion, logged?.quantity, preferDefaultPortion, safeChosen, usualPortion],
+    [learnedPortion, logged?.quantity, preferDefaultPortion, requestedPortion, safeChosen, usualPortion],
   );
   const localNutrients = useMemo(() => {
     try {
@@ -1186,7 +1196,7 @@ export function FoodRow({
       return undefined;
     }
   }, [basePortion, food]);
-  const useLoggedSnapshot = Boolean(!preferDefaultPortion && !safeChosen && logged);
+  const useLoggedSnapshot = Boolean(!preferDefaultPortion && !safeChosen && !requestedPortion && logged);
   const display = expanded && livePreview ? livePreview.quantity : basePortion;
   const nutrients = expanded && livePreview ? livePreview.nutrients : (useLoggedSnapshot ? logged?.nutrients : localNutrients);
   const pinned = shared
@@ -1552,6 +1562,7 @@ export interface FoodSearchSectionsProps {
   disabled?: boolean | undefined;
   allowSwipeToPin?: boolean | undefined;
   preferDefaultPortion?: boolean | undefined;
+  requestedQuantity?: Quantity | null | undefined;
   resetPortionOnCollapse?: boolean | undefined;
   searchResult?: boolean | undefined;
   yoursLabel?: string | undefined;
@@ -1633,6 +1644,7 @@ export function FoodSearchSections({
   disabled = false,
   allowSwipeToPin = false,
   preferDefaultPortion = false,
+  requestedQuantity = null,
   resetPortionOnCollapse = false,
   searchResult = true,
   yoursLabel = 'Your items',
@@ -1717,6 +1729,7 @@ export function FoodSearchSections({
         disabled={disabled}
         allowSwipeToPin={allowSwipeToPin}
         preferDefaultPortion={preferDefaultPortion}
+        requestedQuantity={requestedQuantity}
         resetPortionOnCollapse={resetPortionOnCollapse}
         expanded={expandedKey === key}
         onEnsureVisible={onEnsureVisible}

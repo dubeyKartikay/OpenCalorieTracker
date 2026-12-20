@@ -19,6 +19,7 @@ import {
   planShowMoreTransition,
   reconcileExpandedFoodKey,
   resolveDisclosureState,
+  resolveRequestedPortionForFood,
   resolveRowInitialPortion,
   runSessionGuardedAdd,
   syncPaginatedSearchScope,
@@ -108,14 +109,60 @@ describe('foodSearchState helpers', () => {
       preferDefaultPortion: true,
     })).toEqual(defaultServing);
 
-    // Explicit user choice while expanded always wins.
+    // Explicit query serving (e.g. "30 g Cadbury Dairy Milk") overrides logged, learned, and default servings.
+    const requested30g = { amount: 30, unit: 'g' };
+    expect(resolveRowInitialPortion({
+      chosen: null,
+      requestedPortion: requested30g,
+      loggedQuantity: halfServing,
+      learnedPortion,
+      usualPortion: defaultServing,
+      preferDefaultPortion: false,
+    })).toEqual(requested30g);
+
+    // Explicit user choice while expanded always wins over both calorie default and requested query serving.
     expect(resolveRowInitialPortion({
       chosen: userPicked,
+      requestedPortion: requested30g,
       loggedQuantity: halfServing,
       learnedPortion,
       usualPortion: defaultServing,
       preferDefaultPortion: true,
     })).toEqual(userPicked);
+
+    // Unsupported requested serving resolves to null and falls back without inventing a package size.
+    expect(resolveRequestedPortionForFood(
+      {
+        id: 'cdm',
+        name: 'Cadbury Dairy Milk',
+        brand: 'Cadbury',
+        category: null,
+        prep_state: 'unknown',
+        basis: 'per_100g',
+        serving_g: 45,
+        serving_ml: null,
+        nutrients: {
+          kcal: 534,
+          protein_g: 7.3,
+          carbs_g: 59,
+          fat_g: 30,
+          fiber_g: null,
+          sugar_g: null,
+          sat_fat_g: null,
+          sodium_mg: null,
+          calcium_mg: null,
+          iron_mg: null,
+          potassium_mg: null,
+        },
+        units: [],
+        provenance_kind: 'database',
+        source_pack_id: 'pack',
+        source_id: 'cdm',
+        source_version: '1',
+      },
+      { amount: 1, unit: 'pack' },
+      ['g', 'oz', 'serving'],
+    )).toBeNull();
   });
 
   it('runSessionGuardedAdd blocks concurrent second writes and still completes for the active session', async () => {

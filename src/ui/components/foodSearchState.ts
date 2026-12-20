@@ -1,7 +1,10 @@
 import { parseCalorieQuery, type EnergyUnit } from '../../catalog/calorieQuery';
 import { parseNutrientIntentQuery } from '../../catalog/intentQuery';
+import { resolveRequestedPortionForFood } from '../../catalog/quantityQuery';
 import type { SearchKind } from '../../catalog/types';
 import type { Quantity } from '../../domain';
+
+export { resolveRequestedPortionForFood };
 
 /**
  * Safely parses the JSON array stored under `libraryVisualPins`.
@@ -62,6 +65,7 @@ export function reconcileExpandedFoodKey(
 
 export interface RowPortionResolutionInput {
   chosen: Quantity | null;
+  requestedPortion?: Quantity | null | undefined;
   loggedQuantity: Quantity | null;
   learnedPortion: Quantity | null;
   usualPortion: Quantity;
@@ -70,17 +74,21 @@ export interface RowPortionResolutionInput {
 
 /**
  * Selects the resting / initial portion for a food row.
+ * Explicit query servings (e.g. "30 g Cadbury Dairy Milk") override previous
+ * logged/learned portions and the default serving when supported by the food.
  * Calorie queries seed from the matched default serving (`usualPortion`) so a
  * 450 kcal match isn't overridden by a half-serving logged in another meal.
  */
 export function resolveRowInitialPortion({
   chosen,
+  requestedPortion,
   loggedQuantity,
   learnedPortion,
   usualPortion,
   preferDefaultPortion,
 }: RowPortionResolutionInput): Quantity {
   if (chosen) return chosen;
+  if (requestedPortion) return requestedPortion;
   if (preferDefaultPortion) return usualPortion;
   return loggedQuantity ?? learnedPortion ?? usualPortion;
 }

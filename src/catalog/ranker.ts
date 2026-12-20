@@ -9,6 +9,7 @@ import {
   type ExpandedToken,
 } from './fuzzyVocab';
 import { compareByNutrientIntent, parseNutrientIntentQuery } from './intentQuery';
+import { parseQuantityQuery } from './quantityQuery';
 import type { SearchCandidate, SearchMatchClass, SearchMatchedVia } from './types';
 
 export { foldLatinDiacritics, normalizeSearchText, queryTokens };
@@ -60,11 +61,19 @@ export interface ScoredMatch {
   coverageScore: number;
 }
 
+function wordMatchesToken(word: string, exp: ExpandedToken): boolean {
+  for (const v of exp.variants) {
+    if (word === v.term || (v.prefix && word.startsWith(v.term))) return true;
+  }
+  return false;
+}
+
 function evaluateFieldTokens(
   words: readonly string[],
   expandedTokens: readonly ExpandedToken[],
 ): {
   matchedCount: number;
+  matchedWeight: number;
   exactWordCount: number;
   stemOrSynCount: number;
   prefixCount: number;
@@ -74,6 +83,7 @@ function evaluateFieldTokens(
   usedSynonym: boolean;
 } {
   let matchedCount = 0;
+  let matchedWeight = 0;
   let exactWordCount = 0;
   let stemOrSynCount = 0;
   let prefixCount = 0;
@@ -110,6 +120,15 @@ function evaluateFieldTokens(
 
     if (bestRank < 99) {
       matchedCount++;
+      const tokenWeight = exp.weight ?? 1;
+      const qualityMultiplier =
+        bestRank === 0 ? 1
+          : bestRank === 1 ? 0.98
+            : bestRank === 3 ? 0.92
+              : bestRank === 2 ? 0.9
+                : bestRank === 4 ? 0.78
+                  : 0.62;
+      matchedWeight += tokenWeight * qualityMultiplier;
       if (bestRank === 0) exactWordCount++;
       else if (bestRank === 1 || bestRank === 3) stemOrSynCount++;
       else if (bestRank === 2) prefixCount++;
@@ -122,6 +141,7 @@ function evaluateFieldTokens(
 
   return {
     matchedCount,
+    matchedWeight,
     exactWordCount,
     stemOrSynCount,
     prefixCount,
@@ -132,10 +152,56 @@ function evaluateFieldTokens(
   };
 }
 
+function computeFieldPhraseBonus(
+  fieldNorm: string,
+  fieldWords: readonly string[],
+  requiredTokens: readonly ExpandedToken[],
+  correctedNeedle: string,
+  totalWeight: number,
+): number {
+  if (!fieldNorm || !correctedNeedle) return 0;
+  if (fieldNorm === correctedNeedle) return 12;
+  if (fieldNorm.startsWith(`${correctedNeedle} `)) return 8;
+  if (
+    requiredTokens.length >= 2 &&
+    (fieldNorm.endsWith(` ${correctedNeedle}`) || fieldNorm.includes(` ${correctedNeedle} `))
+  ) {
+    return 6;
+  }
+  if (requiredTokens.length < 2 || fieldWords.length < 2) return 0;
+
+  let bigramWeightSum = 0;
+  for (let i = 0; i < requiredTokens.length - 1; i++) {
+    const left = requiredTokens[i]!;
+    const right = requiredTokens[i + 1]!;
+    for (let pos = 0; pos < fieldWords.length - 1; pos++) {
+      if (wordMatchesToken(fieldWords[pos]!, left) && wordMatchesToken(fieldWords[pos + 1]!, right)) {
+        bigramWeightSum += ((left.weight ?? 1) + (right.weight ?? 1)) / 2;
+        break;
+      }
+    }
+  }
+  const bigramBonus = totalWeight > 0 ? Math.min(5, (bigramWeightSum / totalWeight) * 6) : 0;
+
+  let prevIdx = -1;
+  let ordered = true;
+  for (const exp of requiredTokens) {
+    const idx = fieldWords.findIndex((w, pos) => pos > prevIdx && wordMatchesToken(w, exp));
+    if (idx === -1) {
+      ordered = false;
+      break;
+    }
+    prevIdx = idx;
+  }
+  return Math.max(bigramBonus, ordered ? 2 : 0);
+}
+
+const round4 = (value: number): number => Math.round(value * 10_000) / 10_000;
+
 /**
  * Evaluates a food row (name, brand, category, aliases) against a prepared query plan
  * and returns a pack-independent `SearchMatchClass` (0..8), editDistance, matched token count,
- * and within-pack coverage score.
+ * and pack-independent relevance/coverage score.
  */
 export function evaluateFoodMatch(
   input: {
@@ -153,15 +219,19 @@ export function evaluateFoodMatch(
 ): ScoredMatch {
   const { needle, requiredTokens, softTokens, isRelaxedFallback } = query;
   const reqCount = requiredTokens.length;
+  const totalWeight = requiredTokens.reduce((sum, exp) => sum + (exp.weight ?? 1), 0);
 
   const nameNorm = normalizeSearchText(input.name);
   const brandNorm = input.brand ? normalizeSearchText(input.brand) : '';
   const catNorm = input.category ? normalizeSearchText(input.category) : '';
-  const combinedNorm = brandNorm ? `${brandNorm} ${nameNorm}` : nameNorm;
-  const reverseCombinedNorm = brandNorm ? `${nameNorm} ${brandNorm}` : nameNorm;
+  const nameHasBrandPrefix = Boolean(brandNorm && (nameNorm === brandNorm || nameNorm.startsWith(`${brandNorm} `)));
+  const combinedNorm = brandNorm && !nameHasBrandPrefix ? `${brandNorm} ${nameNorm}` : nameNorm;
+  const reverseCombinedNorm = brandNorm && !nameHasBrandPrefix ? `${nameNorm} ${brandNorm}` : nameNorm;
 
   const nameWords = nameNorm ? nameNorm.split(' ') : [];
   const brandWords = brandNorm ? brandNorm.split(' ') : [];
+  const combinedWords = combinedNorm ? combinedNorm.split(' ') : [];
+  const reverseCombinedWords = reverseCombinedNorm ? reverseCombinedNorm.split(' ') : [];
   const fullWords = brandWords.length > 0 ? [...nameWords, ...brandWords] : nameWords;
 
   let softBonus = 0;
@@ -170,9 +240,6 @@ export function evaluateFoodMatch(
       if (fullWords.includes(s)) softBonus += 1.5;
     }
   }
-
-  const extraWords = Math.max(0, nameWords.length - Math.max(1, reqCount));
-  const conciseness = Math.max(0, 12 - extraWords * 2.0) + softBonus;
 
   // Require an ACTUAL stem transformation on a single-token query without soft tokens ("rotis" -> "roti"),
   // never firing when soft tokens stripped the query (e.g. "raw rice" must NOT give cooked "Rice" class 1).
@@ -189,6 +256,8 @@ export function evaluateFoodMatch(
   let matchedVia: SearchMatchedVia = usedBrand ? 'brand' : 'name';
   let matchedAlias: string | null = null;
   let maxMatchedRequired = fullEval.matchedCount;
+  let bestMatchedWeight = fullEval.matchedWeight;
+  let bestEditDistSum = fullEval.totalEditDist;
 
   if (needle && (nameNorm === needle || combinedNorm === needle || reverseCombinedNorm === needle)) {
     bestClass = 0;
@@ -228,26 +297,51 @@ export function evaluateFoodMatch(
     }
   }
 
-  // Check aliases (exact alias -> class 1; non-exact alias/fuzzy -> class 5..7).
+  const correctedNeedle = requiredTokens.map((t) => t.correction ?? t.original).join(' ');
+  let bestPhraseBonus = Math.max(
+    computeFieldPhraseBonus(nameNorm, nameWords, requiredTokens, correctedNeedle, totalWeight),
+    brandNorm ? computeFieldPhraseBonus(combinedNorm, combinedWords, requiredTokens, correctedNeedle, totalWeight) : 0,
+    brandNorm ? computeFieldPhraseBonus(reverseCombinedNorm, reverseCombinedWords, requiredTokens, correctedNeedle, totalWeight) : 0,
+  );
+
+  // Check aliases (exact alias -> class 1; non-exact alias/fuzzy -> class 5..7; partial aliases also contribute
+  // distinctive term weight and phrase bonus without relying on any brand list).
   if (input.aliases && input.aliases.length > 0) {
     for (const alias of input.aliases) {
       const aliasNorm = normalizeSearchText(alias);
       if (!aliasNorm) continue;
+      const aliasWords = aliasNorm.split(' ');
+      const aliasPhrase = computeFieldPhraseBonus(aliasNorm, aliasWords, requiredTokens, correctedNeedle, totalWeight);
+      if (aliasPhrase > 0) {
+        bestPhraseBonus = Math.max(bestPhraseBonus, Math.max(0, aliasPhrase - 0.5));
+      }
+
       if (needle && aliasNorm === needle) {
         maxMatchedRequired = reqCount;
+        bestMatchedWeight = Math.max(bestMatchedWeight, totalWeight);
         if (1 < bestClass) {
           bestClass = 1;
           editDistance = 0;
           matchedVia = 'alias';
           matchedAlias = alias;
+          bestEditDistSum = 0;
         } else if (bestClass === 1 && matchedAlias === null && matchedVia !== 'name') {
           matchedAlias = alias;
         }
         break;
       }
-      const aliasWords = aliasNorm.split(' ');
+
       const aliasEval = evaluateFieldTokens(aliasWords, requiredTokens);
       if (aliasEval.matchedCount > maxMatchedRequired) maxMatchedRequired = aliasEval.matchedCount;
+      const aliasWeighted = aliasEval.matchedWeight * 0.96;
+      if (aliasWeighted > bestMatchedWeight) {
+        bestMatchedWeight = aliasWeighted;
+        bestEditDistSum = aliasEval.totalEditDist;
+        if (bestClass === 8 && aliasEval.matchedCount > 0) {
+          matchedVia = aliasEval.usedFuzzy ? 'fuzzy' : 'alias';
+          matchedAlias = alias;
+        }
+      }
       if (bestClass > 5 && reqCount > 0 && aliasEval.matchedCount === reqCount) {
         const aliasClass: SearchMatchClass = !aliasEval.usedFuzzy
           ? 5
@@ -259,6 +353,7 @@ export function evaluateFoodMatch(
           editDistance = aliasEval.usedFuzzy ? Math.max(1, aliasEval.maxEditDist) : 0;
           matchedVia = aliasEval.usedFuzzy ? 'fuzzy' : 'alias';
           matchedAlias = alias;
+          bestEditDistSum = aliasEval.totalEditDist;
         }
       }
     }
@@ -273,6 +368,8 @@ export function evaluateFoodMatch(
       bestClass = 5;
       editDistance = 0;
       matchedVia = 'category';
+      bestMatchedWeight = Math.max(bestMatchedWeight, catEval.matchedWeight * 0.9);
+      bestEditDistSum = catEval.totalEditDist;
     }
   }
 
@@ -280,27 +377,19 @@ export function evaluateFoodMatch(
     bestClass = 8;
   }
 
-  // Reward matching the exact corrected phrase / prefix / word order within the same matchClass.
-  const correctedNeedle = requiredTokens.map((t) => t.correction ?? t.original).join(' ');
-  let phraseOrderBonus = 0;
-  if (correctedNeedle) {
-    if (nameNorm === correctedNeedle || combinedNorm === correctedNeedle) phraseOrderBonus = 10;
-    else if (nameNorm.startsWith(`${correctedNeedle} `) || combinedNorm.startsWith(`${correctedNeedle} `)) phraseOrderBonus = 5;
-    else if (requiredTokens.length >= 2) {
-      let prevIdx = -1;
-      let ordered = true;
-      for (const exp of requiredTokens) {
-        const idx = nameWords.findIndex((w, pos) => pos > prevIdx && exp.variants.some((v) => w === v.term || (v.prefix && w.startsWith(v.term))));
-        if (idx === -1) { ordered = false; break; }
-        prevIdx = idx;
-      }
-      if (ordered) phraseOrderBonus = 2;
-    }
-  }
+  const effectiveWordCount = usedBrand
+    ? combinedWords.length
+    : matchedVia === 'alias' && matchedAlias
+      ? Math.min(nameWords.length, Math.max(1, normalizeSearchText(matchedAlias).split(' ').filter(Boolean).length))
+      : nameWords.length;
+  const extraWords = Math.max(0, effectiveWordCount - Math.max(1, reqCount));
+  const conciseness = Math.max(0, 8 - extraWords * 1.5) + softBonus;
 
   const aliasPenalty = matchedVia === 'alias' && matchedAlias && matchedAlias.length > 40 ? -4 : 0;
-  const wordCoverageRatio = reqCount > 0 ? maxMatchedRequired / reqCount : 0;
-  const coverageScore = conciseness + wordCoverageRatio * 10 + phraseOrderBonus + aliasPenalty - fullEval.totalEditDist * 3;
+  const weightedCoverageRatio = totalWeight > 0 ? bestMatchedWeight / totalWeight : 0;
+  const coverageScore = round4(
+    conciseness + weightedCoverageRatio * 36 + bestPhraseBonus + aliasPenalty - bestEditDistSum * 3,
+  );
 
   return {
     matchClass: bestClass,
@@ -359,7 +448,9 @@ export function rankCandidates(
     );
   }
 
-  const effectiveQuery = intentQuery?.residualQuery || query;
+  const baseQuery = intentQuery?.residualQuery || query;
+  const quantityQuery = options?.allowIntentMatch === false ? null : parseQuantityQuery(baseQuery);
+  const effectiveQuery = quantityQuery?.residualQuery || baseQuery;
   const prep = preferredPreparation(effectiveQuery, preferredPrepState);
   const { required, soft } = classifyQueryTokens(effectiveQuery);
   const needle = normalizeSearchText(effectiveQuery);
@@ -392,6 +483,7 @@ export function rankCandidates(
         matchTier: scored.matchTier,
         editDistance: scored.editDistance,
         matchedVia: scored.matchedVia,
+        relevanceScore: scored.coverageScore,
         prepStateMatch: prep !== undefined && candidate.food.prep_state === prep,
       };
     })
@@ -414,17 +506,21 @@ export function rankCandidates(
         const intentDiff = compareByNutrientIntent(a.food, b.food, intentQuery.sortBy);
         if (intentDiff !== 0) return intentDiff;
       }
-      // 6. Pack priority
+      // 6. Pack-independent relevanceScore (distinctive term weights, phrase match, conciseness)
+      const relA = a.relevanceScore ?? 0;
+      const relB = b.relevanceScore ?? 0;
+      if (relA !== relB) return relB - relA;
+      // 7. Pack priority
       const prioDiff = a.packPriority - b.packPriority;
       if (prioDiff !== 0) return prioDiff;
-      // 7. Pack ID grouping (guarantees transitivity before comparing pack-local scores)
+      // 8. Pack ID grouping (guarantees transitivity before comparing pack-local scores)
       const packDiff = (a.food.source_pack_id ?? '').localeCompare(b.food.source_pack_id ?? '');
       if (packDiff !== 0) return packDiff;
-      // 8. Pack-local score (only compares rows within the exact same pack)
+      // 9. Pack-local score (only compares rows within the exact same pack)
       const scoreA = a.withinPackScore ?? 0;
       const scoreB = b.withinPackScore ?? 0;
       if (scoreA !== scoreB) return scoreB - scoreA;
-      // 9. Deterministic tie-breakers
+      // 10. Deterministic tie-breakers
       return a.withinPackRank - b.withinPackRank || a.food.id.localeCompare(b.food.id);
     });
 }

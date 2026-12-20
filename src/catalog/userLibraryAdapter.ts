@@ -6,6 +6,7 @@ import { foodKey } from '../storage/repos/shared';
 import { calorieMatchTier, compareCalorieFoods, defaultServingKcal, parseCalorieQuery } from './calorieQuery';
 import { classifyQueryTokens, lightStem, matchWordWithTypoGuardrails, normalizeSearchText } from './fuzzyVocab';
 import { compareByNutrientIntent, matchesNutrientIntent, parseNutrientIntentQuery } from './intentQuery';
+import { parseQuantityQuery } from './quantityQuery';
 import { matchClassToTier, matchTier, mergeFoodUnits, preferredPreparation } from './ranker';
 import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatchedVia, SearchOptions } from './types';
 
@@ -228,7 +229,9 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       }));
     }
 
-    const effectiveQuery = intent?.residualQuery || query;
+    const baseQuery = intent?.residualQuery || query;
+    const quantityQuery = options.exactMeals ? null : parseQuantityQuery(baseQuery);
+    const effectiveQuery = quantityQuery?.residualQuery || baseQuery;
     const classified = classifyQueryTokens(effectiveQuery);
     if (classified.required.length === 0) return [];
     const needle = normalizeSearchText(effectiveQuery);
@@ -286,6 +289,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       matchClass: item.matchClass,
       editDistance: item.editDistance,
       matchedVia: item.matchedVia,
+      relevanceScore: Math.round(item.score * 10_000) / 10_000,
       withinPackScore: item.score,
       prepStateMatch: item.prepStateMatch,
       withinPackRank: index,

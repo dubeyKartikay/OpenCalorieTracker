@@ -3,6 +3,8 @@ const ASCII_TOKEN_RE = /[a-z0-9]+/g;
 const UNICODE_TOKEN_RE = /[\p{L}\p{M}\p{N}]+/gu;
 const PURE_LATIN_RE = /^[a-z]+$/;
 const PURE_DIGITS_RE = /^\d+$/;
+const NUMERIC_TOKEN_RE = /^\d+(?:\.\d+)?$/;
+const STANDALONE_MEASUREMENT_UNIT_RE = /^(?:g|gm|gms|gram|grams|kg|kilogram|kilograms|ml|milliliter|milliliters|millilitre|millilitres|l|liter|liters|litre|litres|oz|ounce|ounces|lb|lbs|pound|pounds)$/i;
 const QTY_UNIT_TOKEN_RE = /^(?:\d+(?:\.\d+)?(?:g|gm|gms|gram|grams|kg|ml|l|oz|lb|lbs|kcal|cal)?|cup|cups|bowl|bowls|tbsp|tsp|slice|slices|piece|pieces|pcs|serving|servings|plate|plates|glass|glasses|katori|katoris|scoop|scoops|pack|packet|medium|small|large)$/i;
 
 /**
@@ -145,8 +147,10 @@ export function classifyQueryTokens(query: string): ClassifiedQueryTokens {
 
   const required: string[] = [];
   const soft: string[] = [];
-  for (const token of all) {
-    if (SOFT_FILLER_WORDS.has(token) || PREP_SOFT_WORDS.has(token) || QTY_UNIT_TOKEN_RE.test(token)) {
+  for (let i = 0; i < all.length; i++) {
+    const token = all[i]!;
+    const afterNumberUnit = i > 0 && NUMERIC_TOKEN_RE.test(all[i - 1]!) && STANDALONE_MEASUREMENT_UNIT_RE.test(token);
+    if (afterNumberUnit || SOFT_FILLER_WORDS.has(token) || PREP_SOFT_WORDS.has(token) || QTY_UNIT_TOKEN_RE.test(token)) {
       soft.push(token);
     } else {
       required.push(token);
@@ -273,6 +277,8 @@ export interface ExpandedToken {
   variants: TokenVariant[];
   /** Best non-exact correction if a typo/phonetic correction was used. */
   correction: string | null;
+  /** Corpus-wide distinctiveness weight (smooth IDF from merged pack vocab; defaults to 1). */
+  weight?: number | undefined;
 }
 
 /**
@@ -282,12 +288,14 @@ export interface ExpandedToken {
  */
 export class MergedVocabIndex {
   readonly version: number;
+  readonly corpusDocCount: number;
+  readonly maxDocCount: number;
   private readonly docCountByTerm = new Map<string, number>();
   private readonly byPhonetic = new Map<string, string[]>();
   private readonly byInitialAndLen = new Map<string, string[]>();
   private readonly byPrefix2 = new Map<string, string[]>();
 
-  constructor(entries: Iterable<VocabEntry>, version = 1) {
+  constructor(entries: Iterable<VocabEntry>, version = 1, corpusDocCount?: number) {
     this.version = version;
     const mergedCounts = new Map<string, { count: number; phonetic: string }>();
     for (const entry of entries) {
@@ -300,8 +308,10 @@ export class MergedVocabIndex {
       }
     }
 
+    let maxCount = 0;
     for (const [term, { count, phonetic }] of mergedCounts) {
       this.docCountByTerm.set(term, count);
+      if (count > maxCount) maxCount = count;
       if (count < 2 || !PURE_LATIN_RE.test(term)) continue;
 
       if (term.length >= 3 && phonetic.length >= 2) {
@@ -323,6 +333,9 @@ export class MergedVocabIndex {
       }
     }
 
+    this.maxDocCount = maxCount;
+    this.corpusDocCount = Math.max(corpusDocCount ?? 0, maxCount, 1);
+
     // Sort buckets by descending docCount so frequent words come first.
     const byFreqDesc = (a: string, b: string) => (this.docCountByTerm.get(b) ?? 0) - (this.docCountByTerm.get(a) ?? 0);
     for (const list of this.byPhonetic.values()) list.sort(byFreqDesc);
@@ -336,6 +349,24 @@ export class MergedVocabIndex {
 
   freq(term: string): number {
     return this.docCountByTerm.get(term) ?? 0;
+  }
+
+  /**
+   * Smooth inverse-document-frequency weight across all enabled packs so distinctive
+   * query words count more than common category/dish words (e.g. "california" > "burrito").
+   */
+  tokenWeight(token: Pick<ExpandedToken, 'original' | 'correction'>): number {
+    if (this.size === 0) return 1;
+    let df = this.freq(token.original);
+    if (df === 0) {
+      const stem = lightStem(token.original);
+      if (stem !== token.original) df = this.freq(stem);
+    }
+    if (df === 0 && token.correction) {
+      df = this.freq(token.correction);
+    }
+    const n = Math.max(this.corpusDocCount, this.maxDocCount, 5);
+    return Math.log((n + 1) / (df + 1)) + 1;
   }
 
   hasPrefixMatch(prefix: string): boolean {

@@ -995,6 +995,7 @@ export function MealComposerField({
               allowSwipeToPin={false}
               expandedKey={expandedFoodKey}
               preferDefaultPortion={isCalorieSearch}
+              requestedQuantity={search.requestedQuantity}
               resetPortionOnCollapse
               onToggleKey={toggleExpandedFood}
               onCloseKey={closeExpandedFood}

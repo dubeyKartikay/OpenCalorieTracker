@@ -305,6 +305,7 @@ export default function Library() {
             allowSwipeToPin
             expandedKey={activeSearchExpanded}
             preferDefaultPortion={isCalorieSearch}
+            requestedQuantity={search.requestedQuantity}
             disabled={staleQuery}
             onToggleKey={toggleRowKey}
             onCloseKey={closeRowKey}
