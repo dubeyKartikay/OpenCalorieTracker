@@ -1,0 +1,20 @@
+{
+  "name": "@opencalorietracker/packaged-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build the Everyday Packaged Foods .octpack.sqlite pack from Open Food Facts bulk dumps",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "extract": "node src/cli.mjs extract",
+    "build": "node src/cli.mjs build",
+    "run": "node src/cli.mjs run",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^1.4.3-r.1"
+  }
+}

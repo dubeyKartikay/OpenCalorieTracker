@@ -6,6 +6,13 @@
     "countries": [],
     "tags": ["all-in-one", "global", "world", "restaurants"]
   },
+  "everyday-packaged": {
+    "name": "Everyday packaged foods",
+    "description": "Popular drinks, snacks, groceries and branded items with barcodes.",
+    "countries": [],
+    "standalone": true,
+    "tags": ["packaged", "branded", "groceries", "snacks", "drinks", "beverages", "barcodes", "processed", "supermarket", "Red Bull", "Monster Energy", "Coca-Cola", "Oreo", "Nutella", "Lays", "Amul", "Maggi"]
+  },
   "south-asian": {
     "name": "South Asian",
     "description": "Everyday ingredients and dishes from India, Pakistan, Nepal and Bangladesh.",

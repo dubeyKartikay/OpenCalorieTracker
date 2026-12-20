@@ -6,6 +6,7 @@ interface PackCopy {
   legacyName?: string;
   description: string;
   countries: string[];
+  standalone?: boolean;
   examples?: Record<string, string>;
   tags: string[];
 }
@@ -36,14 +37,15 @@ export function presentCatalog(catalog: RemotePackCatalog, country: string | und
       name: copy.name,
       description: examples ? `Includes ${examples}.` : copy.description,
       tags: [...new Set([...tags, ...copy.tags, ...copy.countries, copy.description, ...Object.values(copy.examples ?? {})])],
-      recommended: pack.schema_version === 2 && (pack.pack_id === 'all-in-one' || local),
+      recommended: pack.schema_version === 2 && (pack.pack_id === 'all-in-one' || Boolean(copy.standalone) || local),
     };
   });
 }
 
 export function includedInAllFoods(catalog: RemotePackCatalog, entry: RemotePackEntry,
   installed: readonly { pack_id: string; mounted: boolean; enabled: boolean; meta: { version: string; name: string } }[]) {
-  if (catalog.catalog_id !== 'opencalorietracker-official' || entry.pack_id === 'all-in-one' || !officialPack(entry.pack_id)) return false;
+  const copy = officialPack(entry.pack_id);
+  if (catalog.catalog_id !== 'opencalorietracker-official' || entry.pack_id === 'all-in-one' || !copy || copy.standalone) return false;
   const bundle = catalog.packs.find(pack => pack.pack_id === 'all-in-one');
   if (bundle?.schema_version !== 2 || entry.schema_version !== 2 || !bundle.built_at || bundle.built_at !== entry.built_at) return false;
   return installed.some(pack => pack.pack_id === bundle.pack_id && pack.mounted && pack.enabled

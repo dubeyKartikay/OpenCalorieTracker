@@ -11,6 +11,14 @@
       "official_pack": "all-in-one"
     },
     {
+      "source": "../../dist/broad-packs/everyday-packaged.octpack.sqlite",
+      "asset_name": "everyday-packaged.octpack.sqlite",
+      "recommended": true,
+      "default_priority": 125,
+      "official_pack": "everyday-packaged",
+      "optional": true
+    },
+    {
       "source": "../../dist/broad-packs/south-asian.octpack.sqlite",
       "asset_name": "south-asian.octpack.sqlite",
       "recommended": false,
