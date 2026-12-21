@@ -1310,7 +1310,11 @@ export class AppController {
         } catch (error) {
           if (this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen && this.modelFetchAttempt === requestId) {
             const message = error instanceof AIError
-              ? (error.code === 'auth_expired' ? 'Sign-in expired. Reconnect to load models.' : 'Could not load models from OpenAI.')
+              ? error.code === 'auth_expired'
+                ? 'Sign-in expired. Reconnect to load models.'
+                : error.code === 'plan_ineligible'
+                  ? error.message
+                  : 'Could not load models from OpenAI.'
               : 'Could not load models from OpenAI.';
             this.modelsCatalogState = { gen: capturedGen, status: 'error', error: message };
             this.refresh();

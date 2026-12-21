@@ -6,7 +6,8 @@ import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
 import { localDate, shiftDate } from './controller';
 import type { AppController, AppPreferences } from './controller';
-import type { MealCaptureStage } from '../ai';
+import { AIError } from '../ai';
+import type { AIErrorCode, MealCaptureStage } from '../ai';
 import type { MealTemplate, OfflinePhotoDraft, Quantity, WaterLog } from '../domain';
 import type { HealthCapability, HealthPermissionsState } from '../health';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
@@ -327,6 +328,7 @@ type CaptureInput = { text: string; imageDataUrl?: string; meal: string; date?: 
 type NormalizedCaptureInput = { text: string; imageDataUrl?: string; meal: string; date: string; sourcePhotoDraftId?: string };
 export interface DraftActionError {
   message: string;
+  code?: AIErrorCode | undefined;
   operation: 'capture' | 'draft';
   meal: string;
   date: string;
@@ -367,6 +369,7 @@ export function useActiveDraft() {
       if (actionState.activeRunId === runId) {
         actionState.actionError = {
           message: reason instanceof Error ? reason.message : String(reason),
+          ...(reason instanceof AIError ? { code: reason.code } : {}),
           ...context,
         };
       }

@@ -1,16 +1,24 @@
-import { AIError } from './types';
+import { AIError, type AIErrorCode } from './types';
 
 type JsonObject = Record<string, unknown>;
 function object(value: unknown): JsonObject { return value !== null && typeof value === 'object' ? value as JsonObject : {}; }
-export function mapProviderError(value: unknown): AIError {
+export function classifyProviderErrorCode(value: unknown): AIErrorCode | null {
   const root = object(value);
   const error = object(root.error ?? object(root.response).error ?? root);
-  const code = String(error.code ?? error.type ?? '').toLowerCase();
-  if (/quota|rate_limit|usage_limit/.test(code)) return new AIError('quota_exhausted');
-  if (/auth|token|api_key|permission|access_denied/.test(code)) return new AIError('auth_expired');
-  if (/timeout|timed_out/.test(code)) return new AIError('timeout');
-  if (/refus|content_filter/.test(code)) return new AIError('refusal');
-  return new AIError('network');
+  const candidates = [error.code, error.type]
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map(entry => entry.trim().toLowerCase());
+  for (const code of candidates) {
+    if (code === 'subscription_sharing_user_not_eligible') return 'plan_ineligible';
+    if (/quota|rate_limit|usage_limit/.test(code)) return 'quota_exhausted';
+    if (code === 'subscription_sharing_invalid_user' || /auth|token|api_key|permission|access_denied/.test(code)) return 'auth_expired';
+    if (/timeout|timed_out/.test(code)) return 'timeout';
+    if (/refus|content_filter/.test(code)) return 'refusal';
+  }
+  return null;
+}
+export function mapProviderError(value: unknown): AIError {
+  return new AIError(classifyProviderErrorCode(value) ?? 'network');
 }
 export type ResponsesSseInput = string | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array | string>;
 async function* chunks(input: Exclude<ResponsesSseInput, string>): AsyncGenerator<string> {

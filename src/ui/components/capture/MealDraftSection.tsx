@@ -185,11 +185,12 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
     && activeDraft.actionError.operation === 'capture'
     && activeDraft.actionError.meal === meal
     && activeDraft.actionError.date === date
-    ? activeDraft.actionError.message
+    ? activeDraft.actionError
     : null;
   const retryInput = activeDraft.lastCapture?.meal === meal && activeDraft.lastCapture?.date === date
     ? activeDraft.lastCapture
     : null;
+  const canRetryCapture = Boolean(retryInput) && captureError?.code !== 'plan_ineligible';
   const photos = (offlinePhotos ?? []).filter(saved => saved.meal === meal && saved.date === date);
   const busy = blocked || action.busy;
   const capturingHere = activeDraft.capturing
@@ -212,8 +213,8 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
       {captureError ? (
         <AIFailedCard
           mealLabel={meal}
-          reasonText={captureError}
-          {...(retryInput ? { onRetry: () => composer.capture(retryInput) } : {})}
+          reasonText={captureError.message}
+          {...(canRetryCapture && retryInput ? { onRetry: () => composer.capture(retryInput) } : {})}
           onSearchInstead={() => composer.openField(meal)}
           onDismiss={activeDraft.clearError}
         />
