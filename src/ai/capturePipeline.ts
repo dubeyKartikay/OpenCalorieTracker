@@ -5,7 +5,7 @@ import type { FoodRecord, Quantity } from '../domain';
 import { validateImageDataUrl } from './openaiProvider';
 import { agentFinalizeDraftSchema, agentSearchFoodsSchema, agentSetDraftSchema, disambiguationSchema, mealDraftProposalSchema, mealExtractionSchema, nutritionLabelExtractionSchema } from './schemas';
 import { AIError, DEFAULT_AI_MODEL, modelSupportsVision } from './types';
-import type { AICompletionRequest, AIModelOption, AIProvider, AIResponseItem, AIResponseTool, ExtractedMealItem, MealCaptureCatalog, MealCaptureStage, MealDraftItem, MealDraftProposal, NutritionLabelExtraction } from './types';
+import type { DraftActivity, AICompletionRequest, AIModelOption, AIProvider, AIResponseItem, AIResponseTool, ExtractedMealItem, MealCaptureCatalog, MealCaptureStage, MealDraftItem, MealDraftProposal, NutritionLabelExtraction } from './types';
 
 async function complete<T>(provider: AIProvider, request: AICompletionRequest, schema: z.ZodType<T>): Promise<T> {
   if (request.signal?.aborted) throw new AIError('timeout');
@@ -175,8 +175,27 @@ async function preserveCompositeCoverage(items: MealDraftItem[], catalog: MealCa
 export interface CaptureMealDraftOptions {
   provider: AIProvider; catalog: MealCaptureCatalog; text: string; imageDataUrl?: string;
   model?: string; knownModels?: readonly AIModelOption[] | undefined; meal: string; signal?: AbortSignal;
+  onActivity?: ((event: DraftActivity) => void) | undefined;
   onStage?: ((stage: MealCaptureStage) => void) | undefined;
 }
+async function searchBatch(options: CaptureMealDraftOptions, queries: { query: string; prep_state?: FoodRecord['prep_state'] | undefined }[]) {
+  options.onStage?.('matching');
+  const rows = queries.map(({ query }) => ({ query, candidates: null as string[] | null }));
+  const report = () => options.onActivity?.({ kind: 'search', rows: [...rows] });
+  report();
+  return Promise.all(queries.map(async ({ query, prep_state }, index) => {
+    const matches = await search(options.catalog, query, prep_state);
+    if (options.signal?.aborted) throw new AIError('timeout');
+    rows[index] = { query, candidates: matches.map(match => match.food.name) };
+    report();
+    return matches;
+  }));
+}
+
+function reportCalculation(options: CaptureMealDraftOptions, proposal: MealDraftProposal) {
+  options.onActivity?.({ kind: 'calculate', foods: proposal.items.map(item => item.food.name), kcal: proposal.totals.nutrients?.kcal ?? null });
+}
+
 /** Read-only capture. Only current input and shortlisted local candidates reach the provider. */
 export async function captureMealDraft(options: CaptureMealDraftOptions): Promise<MealDraftProposal> {
   const { provider, catalog, text, meal, signal, imageDataUrl, knownModels, onStage } = options;
@@ -188,14 +207,14 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
     instructions: instructions(mealExtractionSchema, 'Extract the current meal into foods and portions, not final nutrition totals. Use singular household units or grams (g) / ml. For restaurant, composite, photo, or unmeasured items, mark portion_certainty "estimated" and always provide a realistic estimate_range (min_g, max_g) in grams. Provide an explicit estimated_fallback_per_100g for each item in case no local food matches, with missing fiber null. At most two material clarification questions; keep question labels short (1–3 words, e.g. "Filling", "Cooking fat") and option labels crisp (1–2 words, e.g. "Plain", "Cheese", "Veggies"). Include a "Not sure" option with a stated assumption. Effects target zero-based item indices. Use replace_item (with targetItemIndex, display_name, optional query, and estimated_fallback_per_100g) when clarifying fillings, variants, or recipes on an item. Never apply cooking fat twice.'),
     userText: text, imageDataUrl, model, signal,
   }, mealExtractionSchema);
-  onStage?.('matching');
-  const candidates = await Promise.all(extracted.items.map(item => search(catalog, item.query, item.prep_state)));
+  const candidates = await searchBatch(options, extracted.items);
   if (signal?.aborted) throw new AIError('timeout');
   const ambiguous = candidates.flatMap((list, item_index) =>
     list.length && !strongMatch(list, extracted.items[item_index]?.prep_state) ? [{ item_index, candidates: list }] : [],
   );
   const choices = new Map<number, number | null>();
   if (ambiguous.length) {
+    onStage?.('extracting');
     const selection = await complete(provider, {
       instructions: instructions(disambiguationSchema, 'Choose one zero-based candidate index for every supplied item_index. Use null if none credibly fits. Return exactly one selection per item. Do not calculate nutrition.'),
       userText: JSON.stringify(ambiguous.map(item => ({
@@ -224,7 +243,9 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
     }, list, candidate?.sourceLabel ?? 'AI estimate');
   }), catalog);
   if (signal?.aborted) throw new AIError('timeout');
-  return validCalculation(() => mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: extracted.clarifying_questions, base_items: items, answers: {} }));
+  const proposal = validCalculation(() => mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: extracted.clarifying_questions, base_items: items, answers: {} }));
+  reportCalculation(options, proposal);
+  return proposal;
 }
 
 function tool(name: string, description: string, schema: z.ZodType): AIResponseTool {
@@ -300,6 +321,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
   try {
     for (let turn = 0; turn < 8; turn++) {
       checkActive();
+      if (turn > 0) onStage?.('extracting');
       const output = await completeWithTools({ userText: text, imageDataUrl, model, instructions: agentInstructions, history, tools: mealTools, signal: controller.signal });
       checkActive();
       const calls = output.filter(item => item.type === 'function_call');
@@ -311,9 +333,8 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
       try {
         const args: unknown = JSON.parse(call.arguments);
         if (call.name === 'search_foods') {
-          onStage?.('matching');
           const { queries } = agentSearchFoodsSchema.parse(args);
-          const matches = await Promise.all(queries.map(query => search(catalog, query.query, query.prep_state)));
+          const matches = await searchBatch(options, queries);
           searched = true;
           result = { results: matches.map((list, index) => ({
             query: queries[index]!.query,
@@ -348,10 +369,11 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
           result = { revision: ++revision, items: items.map(item => ({
             name: item.food.name, source: item.sourceLabel, quantity: item.quantity, nutrients: item.nutrients, assumption: item.assumption_note,
           })), totals: calculated.totals.nutrients, clarification_needs };
-          onStage?.('verifying');
+          reportCalculation(options, calculated);
         } else if (call.name === 'finalize_draft') {
           const { reviewed_revision, clarifying_questions: choices } = agentFinalizeDraftSchema.parse(args);
           if (!calculated || revision !== reviewed_revision) throw new DraftToolError('Review the results of set_draft and return its latest revision.');
+          onStage?.('verifying');
           const clarifying_questions = buildClarificationQuestions(clarificationNeeds, choices);
           const verified_clarification_foods = Object.fromEntries(clarifying_questions.flatMap(question => question.options.flatMap(({ effect }) => {
             if (effect.kind === 'set_prep_state') throw new DraftToolError('Use replace_item with a matching prepared food instead of set_prep_state.');
@@ -375,6 +397,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
           };
           await validateQuestionPaths(proposal, 0);
           checkActive();
+          options.onActivity?.({ kind: 'verify', count: proposal.items.length });
           return proposal;
         } else {
           throw new DraftToolError('Unknown meal draft tool.');
@@ -392,6 +415,95 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
     clearTimeout(deadline);
     signal?.removeEventListener('abort', abort);
   }
+}
+
+const revisionSchema = z.strictObject({
+  portions: z.array(z.strictObject({
+    index: z.number().int().nonnegative(),
+    amount: z.number().positive(),
+    unit: z.string().trim().min(1),
+  })),
+  remove: z.array(z.number().int().nonnegative()),
+  additions: z.string().trim(),
+});
+
+/** Apply a sparse edit against the reviewed snapshot. Only new foods enter the matching pipeline. */
+export async function reviseMealDraft(options: CaptureMealDraftOptions, previous: MealDraftProposal): Promise<MealDraftProposal> {
+  options.onStage?.('extracting');
+  const patch = await complete(options.provider, {
+    model: options.model, signal: options.signal,
+    instructions: instructions(revisionSchema, [
+      'Interpret a meal correction. Return only explicitly requested edits to these zero-based rows.',
+      'For portions return the new absolute amount and unit. Keep the current unit when possible.',
+      'Never change unrelated rows, including manual portions. For replacements remove the old index and add the new food.',
+      'additions is one meal description of ONLY new foods including amounts, or an empty string. Use empty arrays for no changes.',
+    ].join(' ')),
+    userText: JSON.stringify({
+      correction: options.text,
+      rows: previous.items.map(({ food, quantity }, index) => ({
+        index, food: food.name, brand: food.brand, quantity, manual: !!previous.manual_quantities?.[index],
+        units: food.units.map(unit => unit.label),
+      })),
+    }),
+  }, revisionSchema);
+  const targets = [...patch.remove, ...patch.portions.map(edit => edit.index)];
+  if ((!targets.length && !patch.additions) || new Set(targets).size !== targets.length ||
+      targets.some(index => index >= previous.items.length)) throw new AIError('malformed_output');
+
+  // Fold already selected answers into the new baseline so future chips cannot reapply them.
+  const kept: MealDraftItem[] = [];
+  const indices = new Map<number, number>();
+  const manual: Record<string, Quantity> = {};
+  for (const [index, item] of previous.items.entries()) {
+    if (patch.remove.includes(index)) continue;
+    indices.set(index, kept.length);
+    const edit = patch.portions.find(change => change.index === index);
+    if (!edit) {
+      const quantity = previous.manual_quantities?.[index];
+      if (quantity) manual[kept.length] = quantity;
+      kept.push(item);
+      continue;
+    }
+    const quantity = quantityFor(item.food, { amount: edit.amount, unit: edit.unit });
+    const nutrients = calculateNutrition(item.food, quantity);
+    kept.push({ ...item, quantity, nutrients, portion_certainty: 'stated', assumption_note: null, estimate_range: null });
+  }
+  const added = patch.additions ? await captureMealDraft({ ...options, text: patch.additions }) : null;
+  const items = [...kept, ...(added?.items ?? [])];
+  if (!items.length || options.signal?.aborted) throw new AIError(options.signal?.aborted ? 'timeout' : 'malformed_output');
+  options.onStage?.('calculating');
+
+  // Keep questions with valid targets. Namespace candidate references across independent tool runs.
+  const verified: NonNullable<MealDraftProposal['verified_clarification_foods']> = {};
+  const questions: MealDraftProposal['clarifying_questions'] = [];
+  function retain(source: MealDraftProposal, mapIndex: (index: number) => number | undefined) {
+    for (const question of source.clarifying_questions) {
+      if (questions.length >= 2 || source.answers[question.id]) continue;
+      if (question.options.some(({ effect }) => effect.targetItemIndex !== undefined && mapIndex(effect.targetItemIndex) === undefined)) continue;
+      const id = 'q' + questions.length;
+      const choices = question.options.map((option, index) => {
+        const effect = { ...option.effect };
+        if (effect.targetItemIndex !== undefined) effect.targetItemIndex = mapIndex(effect.targetItemIndex)!;
+        if (effect.candidate_ref) {
+          const candidate = source.verified_clarification_foods?.[effect.candidate_ref];
+          if (!candidate) throw new AIError('malformed_output');
+          effect.candidate_ref = id + '_' + index;
+          verified[effect.candidate_ref] = candidate;
+        }
+        return { ...option, effect };
+      });
+      questions.push({ ...question, id, options: choices });
+    }
+  }
+  retain(previous, index => targets.includes(index) ? undefined : indices.get(index));
+  if (added) retain(added, index => kept.length + index);
+  const proposal = mealDraftProposalSchema.parse({
+    meal: previous.meal, items, base_items: items, totals: totals(items), answers: {},
+    manual_quantities: manual, clarifying_questions: questions,
+    ...(previous.verified_clarification_foods || added?.verified_clarification_foods ? { verified_clarification_foods: verified } : {}),
+  });
+  reportCalculation(options, proposal);
+  return proposal;
 }
 
 function asExtraction(item: MealDraftItem): ExtractedMealItem {

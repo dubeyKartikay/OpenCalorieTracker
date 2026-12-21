@@ -7,6 +7,8 @@ import { macroShare } from '../../format';
 import { hapticLight, hapticSelection, hapticWarning } from '../../haptics';
 import { colors, fontFace, macroColors, radius, spacing, tabularNums } from '../../tokens';
 import { DoopIcon, inferFoodGlyph, type FoodGlyph } from '../DoopIcons';
+import { formatQuantityLabel } from '../customUnitMath';
+import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { NumericEditor } from '../doop/InlineKeypad';
 import { RevealPanel } from '../doop/Motion';
 import { MacroProportionBar } from '../doop/PortionAndMacro';
@@ -21,6 +23,7 @@ export function RecipeHero({
   rightSub,
   basisToggle,
   compact = false,
+  rollEnergy = false,
   estimated = false,
 }: {
   nutrients: NutrientProfile | null | undefined;
@@ -29,8 +32,10 @@ export function RecipeHero({
   rightSub?: string | null | undefined;
   basisToggle?: { label: string; onPress: () => void } | undefined;
   compact?: boolean;
+  rollEnergy?: boolean;
   estimated?: boolean;
 }) {
+  const reduced = useReducedMotion();
   const shares = macroShare(nutrients?.protein_g ?? 0, nutrients?.carbs_g ?? 0, nutrients?.fat_g ?? 0);
   const energy = number(energyValue(nutrients?.kcal, energyUnit));
   return (
@@ -42,9 +47,22 @@ export function RecipeHero({
           accessibilityLiveRegion={compact ? 'polite' : undefined}
           style={styles.heroEnergyRow}
         >
-          <Text style={[styles.heroEnergyValue, compact && styles.compactEnergyValue]}>
-            {estimated && <Text style={styles.approximate}>~</Text>}{energy}
-          </Text>
+          {rollEnergy && !reduced ? (
+            <View style={styles.digits}>
+              {estimated && <Text style={[styles.heroEnergyValue, styles.approximate]}>~</Text>}
+              {Array.from(energy, (digit, i) => (
+                <Animated.Text key={`${energy.length - i}:${digit}`}
+                  entering={FadeInDown.delay(i * 45).duration(220)}
+                  style={[styles.heroEnergyValue, compact && styles.compactEnergyValue]}>
+                  {digit}
+                </Animated.Text>
+              ))}
+            </View>
+          ) : (
+            <Text style={[styles.heroEnergyValue, compact && styles.compactEnergyValue]}>
+              {estimated && <Text style={styles.approximate}>~</Text>}{energy}
+            </Text>
+          )}
           <Text style={styles.heroEnergyUnit}>{energyUnit}</Text>
         </View>
         <View style={styles.heroRight}>
@@ -127,6 +145,7 @@ export function RecIngredientRow({
     kcal: number;
     estimated: boolean;
     estimatedPortion: boolean;
+    quickEdit?: boolean | undefined;
     glyph?: FoodGlyph | undefined;
     details?: ReactNode;
   } | undefined;
@@ -149,7 +168,9 @@ export function RecIngredientRow({
   const canEdit = Boolean(onChange);
   const canOpen = Boolean(onChange || review?.details);
   const brand = foodBrand(ingredient.food);
-  const portion = `${number(appliedAmount, 2)} ${appliedUnit}`;
+  const portion = formatQuantityLabel(ingredient.quantity);
+  const quick = review?.quickEdit && onChange && !editing;
+  const step = /^(g|ml)$/i.test(appliedUnit) ? 10 : 1;
   const energy = number(energyValue(kcal, energyUnit));
 
   const toggleEdit = () => {
@@ -161,29 +182,47 @@ export function RecIngredientRow({
 
   return (
     <View style={styles.ingredient}>
-      <Pressable
-        accessibilityRole={canOpen ? 'button' : 'text'}
-        accessibilityLabel={`${ingredient.food.name}, ${brand ? brand + ', ' : ''}${review?.estimatedPortion ? 'about ' : ''}${portion}, ${review?.estimated ? 'about ' : ''}${energy} ${energyUnit}`}
-        accessibilityState={canOpen ? { expanded: editing, disabled } : undefined}
-        disabled={!canOpen || disabled}
-        onPress={toggleEdit}
-        style={({ pressed }) => [styles.ingredientLine, pressed && styles.pressed]}
-      >
-        <View style={styles.ingredientGlyph}>
-          <DoopIcon name={review?.glyph ?? inferFoodGlyph(ingredient.food.name, 'food')} size={17} color={colors.muted} />
-        </View>
-        <View style={styles.ingredientMain}>
-          <Text numberOfLines={1} style={styles.ingredientName}>{ingredient.food.name}</Text>
-          {brand && <Text style={styles.ingredientBrand}>{brand}</Text>}
-          {delta ? <Text style={styles.deltaText}>{delta}</Text> : null}
-        </View>
-        <View style={[styles.qtyPill, editing && styles.qtyPillActive, delta && styles.qtyPillChanged]}>
-          <Text style={[styles.qtyPillText, (editing || delta) && styles.qtyPillTextAccent]}>
-            {review?.estimatedPortion ? '~' : ''}{portion}
-          </Text>
-        </View>
-        <Text style={styles.ingredientKcal}>{review?.estimated ? '~' : ''}{energy}</Text>
-      </Pressable>
+      <View style={styles.line}>
+        <Pressable
+          accessibilityRole={canOpen ? 'button' : 'text'}
+          accessibilityLabel={`${ingredient.food.name}, ${brand ? brand + ', ' : ''}${review?.estimatedPortion ? 'about ' : ''}${portion}, ${review?.estimated ? 'about ' : ''}${energy} ${energyUnit}`}
+          accessibilityState={canOpen ? { expanded: editing, disabled } : undefined}
+          disabled={!canOpen || disabled}
+          onPress={toggleEdit}
+          style={({ pressed }) => [styles.ingredientLine, styles.stretch, pressed && styles.pressed]}
+        >
+          {!quick && <View style={styles.ingredientGlyph}>
+            <DoopIcon name={review?.glyph ?? inferFoodGlyph(ingredient.food.name, 'food')} size={17} color={colors.muted} />
+          </View>}
+          <View style={styles.ingredientMain}>
+            <Text numberOfLines={1} style={styles.ingredientName}>{ingredient.food.name}</Text>
+            {brand && <Text style={styles.ingredientBrand}>{brand}</Text>}
+            {quick && <Text style={styles.ingredientBrand}>{review.estimated ? '~' : ''}{energy} {energyUnit}</Text>}
+            {delta ? <Text style={styles.deltaText}>{delta}</Text> : null}
+          </View>
+          <View style={[styles.qtyPill, editing && styles.qtyPillActive, delta && styles.qtyPillChanged]}>
+            <Text style={[styles.qtyPillText, (editing || delta) && styles.qtyPillTextAccent]}>
+              {review?.estimatedPortion ? '~' : ''}{portion}
+            </Text>
+          </View>
+          {!quick && <Text style={styles.ingredientKcal}>{review?.estimated ? '~' : ''}{energy}</Text>}
+        </Pressable>
+        {quick && [-step, step].map(change => {
+          const next = Math.round((appliedAmount + change) * 100) / 100;
+          const inactive = disabled || next <= 0;
+          return (
+            <Pressable key={change} accessibilityRole="button" style={styles.step}
+              accessibilityLabel={(change < 0 ? 'Decrease ' : 'Increase ') + ingredient.food.name}
+              disabled={inactive}
+              onPress={() => {
+                hapticSelection();
+                onChange({ ...ingredient, quantity: { amount: next, unit: appliedUnit } });
+              }}>
+              <DoopIcon name={change < 0 ? 'minus' : 'plus'} size={16} color={inactive ? colors.border : colors.accent} />
+            </Pressable>
+          );
+        })}
+      </View>
 
       {editing && canOpen ? (
         <RevealPanel visible direction="down" style={styles.ingredientEditor}>
@@ -232,6 +271,7 @@ export function RecIngredientRow({
 const styles = StyleSheet.create({
   hero: { paddingTop: spacing.s2, paddingBottom: spacing.s2 },
   heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.s12 },
+  digits: { flexDirection: 'row', alignItems: 'baseline', overflow: 'hidden' },
   heroEnergyRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
   heroEnergyValue: { ...fontFace('bold'), ...tabularNums, fontSize: 36, lineHeight: 40, color: colors.ink, letterSpacing: -0.6 },
   compactEnergyValue: { fontSize: 30, lineHeight: 34 },
@@ -242,6 +282,7 @@ const styles = StyleSheet.create({
   heroRightSub: { ...fontFace('medium'), ...tabularNums, fontSize: 12, color: colors.muted },
   basisPill: {
     minHeight: 30,
+    maxWidth: '48%',
     paddingHorizontal: 10,
     borderRadius: radius.full,
     borderWidth: 1,
@@ -263,6 +304,9 @@ const styles = StyleSheet.create({
   macroColLabel: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
   macroColVal: { ...fontFace('semibold'), ...tabularNums, fontSize: 15, color: colors.ink },
   macroColPct: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
+  line: { flexDirection: 'row', alignItems: 'center' },
+  stretch: { flex: 1, minWidth: 0 },
+  step: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   ingredient: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
   ingredientLine: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
   ingredientGlyph: {
@@ -281,6 +325,7 @@ const styles = StyleSheet.create({
   deltaText: { ...fontFace('semibold'), ...tabularNums, fontSize: 11, color: colors.accent },
   qtyPill: {
     minHeight: 30,
+    maxWidth: '48%',
     paddingHorizontal: 10,
     borderRadius: radius.full,
     borderWidth: 1,

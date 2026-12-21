@@ -25,7 +25,9 @@ export interface MealActiveDraftBlockProps {
   entries: DiaryEntrySnapshot[];
   energyUnit: 'kcal' | 'kJ';
   blocked: boolean;
-  onConfirmed?: ((meal: string) => void) | undefined;
+  embedded?: boolean;
+  onEdit?: () => void;
+  onClosed?: (() => void) | undefined;
   onSavedAsMeal: (name: string) => void;
 }
 
@@ -36,7 +38,9 @@ export function MealActiveDraftBlock({
   entries,
   energyUnit,
   blocked,
-  onConfirmed,
+  embedded,
+  onEdit,
+  onClosed,
   onSavedAsMeal,
 }: MealActiveDraftBlockProps) {
   const activeDraft = useActiveDraft();
@@ -49,7 +53,9 @@ export function MealActiveDraftBlock({
     && activeDraft.actionError.operation === 'draft'
     && activeDraft.actionError.meal === meal
     && activeDraft.actionError.date === date
-    ? activeDraft.actionError.message
+    ? activeDraft.actionError.code === 'malformed_output'
+      ? 'Couldn’t apply that edit. Draft unchanged.'
+      : activeDraft.actionError.message
     : null;
 
   const photoUri = activeDraft.photoUri
@@ -65,6 +71,8 @@ export function MealActiveDraftBlock({
 
   return (
     <MealDraftPanel
+      embedded={embedded}
+      onEdit={onEdit}
       key={draftKey}
       mealLabel={meal}
       title={suggestMealName(items)}
@@ -100,6 +108,7 @@ export function MealActiveDraftBlock({
         let ok = false;
         await saveMeal.run(async () => {
           const saved = await activeDraft.saveAsMeal(name);
+          if (!saved) return;
           onSavedAsMeal(saved.name);
           ok = true;
         });
@@ -108,10 +117,10 @@ export function MealActiveDraftBlock({
       onConfirmAll={() => {
         setConfirming(true);
         void activeDraft.confirmAll().then(confirmed => {
-          if (confirmed) onConfirmed?.(meal);
+          if (confirmed) onClosed?.();
         }).finally(() => setConfirming(false));
       }}
-      onDismissAll={() => activeDraft.discard()}
+      onDismissAll={() => { activeDraft.discard(); onClosed?.(); }}
     >
       {items.map((item, itemIndex) => {
         const changeQuantity = (quantity: Quantity) => activeDraft.updateItemQuantity(itemIndex, quantity);
@@ -126,6 +135,7 @@ export function MealActiveDraftBlock({
             energyUnit={energyUnit}
             disabled={controlsDisabled}
             review={{
+              quickEdit: embedded,
               kcal: item.nutrients.kcal,
               estimated: estimatedPortion || estimatedFood,
               estimatedPortion,
@@ -204,9 +214,8 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
     <>
       {capturingHere ? (
         <AICaptureLoadingCard
-          promptText={capturingHere.text}
-          photoUri={capturingHere.imageDataUrl}
-          stage={capturingHere.stage}
+          unit={composer.unit}
+          capture={capturingHere}
           onCancel={activeDraft.cancelCapture}
         />
       ) : null}

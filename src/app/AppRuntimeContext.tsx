@@ -5,9 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
 import { localDate, shiftDate } from './controller';
-import type { AppController, AppPreferences } from './controller';
+import type { AppController, AppPreferences, DraftCaptureInput } from './controller';
 import { AIError } from '../ai';
-import type { AIErrorCode, MealCaptureStage } from '../ai';
+import type { AIErrorCode, DraftActivity, MealCaptureStage } from '../ai';
 import type { MealTemplate, OfflinePhotoDraft, Quantity, WaterLog } from '../domain';
 import type { HealthCapability, HealthPermissionsState } from '../health';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
@@ -324,8 +324,8 @@ export function useAIStatus() {
 }
 
 // Capture can start in Library and finish in Today or History. Keep its action state and photo with the controller.
-type CaptureInput = { text: string; imageDataUrl?: string; meal: string; date?: string; sourcePhotoDraftId?: string };
-type NormalizedCaptureInput = { text: string; imageDataUrl?: string; meal: string; date: string; sourcePhotoDraftId?: string };
+type CaptureInput = Omit<DraftCaptureInput, 'onActivity' | 'onStage' | 'signal'>;
+type NormalizedCaptureInput = CaptureInput & { date: string };
 export interface DraftActionError {
   message: string;
   code?: AIErrorCode | undefined;
@@ -339,24 +339,36 @@ export interface ActiveCaptureState {
   meal: string;
   date: string;
   stage: MealCaptureStage;
+  activity: DraftActivity[];
+  started: number;
 }
 const draftActions = new WeakMap<AppController, {
   busy: boolean;
   actionError: DraftActionError | null;
   lastCapture: NormalizedCaptureInput | null;
   capturing: ActiveCaptureState | null;
+  listeners: Set<() => void>;
   abortController: AbortController | null;
   activeRunId: number;
   photoUri: string | null;
 }>();
-export function useActiveDraft() {
-  const { controller } = useAppRuntime();
+function draftStateFor(controller: AppController) {
   let state = draftActions.get(controller);
   if (!state) {
-    state = { busy: false, actionError: null, lastCapture: null, capturing: null, abortController: null, activeRunId: 0, photoUri: null };
+    state = { listeners: new Set(), busy: false, actionError: null, lastCapture: null, capturing: null, abortController: null, activeRunId: 0, photoUri: null };
     draftActions.set(controller, state);
   }
-  const actionState = state;
+  return state;
+}
+export function useActiveDraft() {
+  const { controller } = useAppRuntime();
+  const actionState = draftStateFor(controller);
+  // Tool responses should not invalidate the diary, preferences or every paginated search.
+  const capturing = useSyncExternalStore(useCallback((notify: () => void) => {
+    const { listeners } = draftStateFor(controller);
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  }, [controller]), () => draftStateFor(controller).capturing, () => null);
   const run = async <T,>(
     context: { operation: 'capture' | 'draft'; meal: string; date: string },
     action: (runId: number) => Promise<T>,
@@ -386,7 +398,7 @@ export function useActiveDraft() {
     draft: controller.getActiveDraft(),
     photoUri: actionState.photoUri,
     busy: actionState.busy,
-    capturing: actionState.capturing,
+    capturing,
     error: actionState.actionError?.message ?? null,
     actionError: actionState.actionError,
     lastCapture: actionState.lastCapture,
@@ -404,25 +416,26 @@ export function useActiveDraft() {
     },
     capture: (input: CaptureInput) => {
       const normalized: NormalizedCaptureInput = { ...input, date: input.date ?? localDate() };
-      return run({ operation: 'capture', meal: normalized.meal, date: normalized.date }, async (runId) => {
+      return run({ operation: input.revision ? 'draft' : 'capture', meal: normalized.meal, date: normalized.date }, async (runId) => {
         const abort = new AbortController();
         actionState.abortController = abort;
-        actionState.lastCapture = normalized;
-        actionState.capturing = { ...normalized, stage: 'extracting' };
+        if (!normalized.revision) actionState.lastCapture = normalized;
+        actionState.capturing = { ...normalized, stage: 'extracting', activity: [], started: Date.now() };
         controller.refresh();
+        const update = (patch: Partial<Pick<ActiveCaptureState, 'activity' | 'stage'>>) => {
+          if (actionState.activeRunId !== runId || actionState.abortController !== abort || !actionState.capturing) return;
+          actionState.capturing = { ...actionState.capturing, ...patch };
+          for (const notify of actionState.listeners) notify();
+        };
         try {
           const proposal = await controller.captureMealWithAI({
             ...normalized,
             signal: abort.signal,
-            onStage: stage => {
-              if (actionState.activeRunId === runId && actionState.abortController === abort && actionState.capturing) {
-                actionState.capturing = { ...actionState.capturing, stage };
-                controller.refresh();
-              }
-            },
+            onActivity: activity => update({ activity }),
+            onStage: stage => update({ stage }),
           });
           if (actionState.activeRunId !== runId || actionState.abortController !== abort || abort.signal.aborted) return undefined;
-          actionState.photoUri = normalized.imageDataUrl ?? null;
+          if (!normalized.revision) actionState.photoUri = normalized.imageDataUrl ?? null;
           return proposal;
         } finally {
           if (actionState.abortController === abort) {
@@ -441,7 +454,11 @@ export function useActiveDraft() {
     },
     removeItem: (itemId: string) => controller.removeDraftItem(itemId),
     updateItemQuantity: (index: number, quantity: Quantity) => controller.updateDraftItemQuantity(index, quantity),
-    saveAsMeal: (name: string): Promise<MealTemplate> => controller.saveActiveDraftAsMeal(name),
+    saveAsMeal: (name: string): Promise<MealTemplate | undefined> => {
+      const draft = controller.getActiveDraft();
+      if (!draft) return Promise.resolve(undefined);
+      return run({ operation: 'draft', meal: draft.meal, date: draft.date }, () => controller.saveActiveDraftAsMeal(name));
+    },
     confirmAll: (idempotencyPrefix?: string) => {
       const active = controller.getActiveDraft();
       const context = active

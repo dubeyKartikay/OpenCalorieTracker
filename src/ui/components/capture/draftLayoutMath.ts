@@ -1,4 +1,10 @@
 import { number } from '../../format';
+import type { SearchCandidate } from '../../../catalog';
+
+export function suggestDraft(text: string, results: readonly Pick<SearchCandidate, 'matchTier' | 'matchClass' | 'matchedVia'>[], unsettled: boolean): boolean {
+  if (unsettled || results.some(row => row.matchTier === 0 || row.matchedVia === 'intent' || row.matchedVia === 'calorie')) return false;
+  return text.length >= 38 || text.includes('\n') || (text.length >= 5 && results.every(row => row.matchClass === 8));
+}
 
 export type DraftPortionCertainty = 'stated' | 'estimated';
 

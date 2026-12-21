@@ -234,6 +234,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
           return <Animated.View key={meal} style={[styles.meal, { zIndex: fanMeal === meal ? 100 : meals.length - index }, index < pushOff.splitIndex ? pushOff.pushUpStyle : pushOff.pushDownStyle]}>
             {showDraft ? (
               <MealActiveDraftBlock
+                onEdit={() => composer.editDraft(meal)}
                 meal={meal}
                 date={date}
                 entries={logged}

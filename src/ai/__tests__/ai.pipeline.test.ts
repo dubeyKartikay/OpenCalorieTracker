@@ -346,6 +346,38 @@ describe('tool-driven meal drafts', () => {
     expect(fetch).toHaveBeenCalledTimes(steps.length);
   });
 
+  it('only advances activity when the provider or catalog actually returns', async () => {
+    const request = Promise.withResolvers<Awaited<ReturnType<NonNullable<AIProvider['completeWithTools']>>>>();
+    const lookup = Promise.withResolvers<{ yours: SearchCandidate[]; database: SearchCandidate[] }>();
+    const stages: string[] = [];
+    const onActivity = vi.fn();
+    const call = (name: string, args: unknown) => [{ type: 'function_call', call_id: name, name, arguments: JSON.stringify(args) }];
+    const tools = vi.fn<NonNullable<AIProvider['completeWithTools']>>()
+      .mockReturnValueOnce(request.promise)
+      .mockResolvedValueOnce(call('set_draft', {
+        items: [{ ...item({ amount: 100, unit: 'g' }), candidate_ref: null, food_form: 'other' }], clarification_needs: [],
+      }))
+      .mockResolvedValueOnce(call('finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }));
+    vi.useFakeTimers();
+    try {
+      const result = captureMealDraft({
+        provider: { ...provider(), completeWithTools: tools }, meal: 'Dinner', text: 'Roti',
+        catalog: { search: () => lookup.promise }, onStage: stage => stages.push(stage), onActivity,
+      });
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(stages).toEqual(['extracting']);
+      expect(onActivity).not.toHaveBeenCalled();
+      request.resolve(call('search_foods', { queries: [{ query: 'roti' }] }));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(stages).toEqual(['extracting', 'matching']);
+      expect(onActivity).toHaveBeenCalledExactlyOnceWith({ kind: 'search', rows: [{ query: 'roti', candidates: null }] });
+      lookup.resolve({ yours: [], database: [] });
+      await result;
+      expect(stages).toEqual(['extracting', 'matching', 'extracting', 'calculating', 'extracting', 'verifying']);
+      expect(onActivity.mock.calls.map(([event]) => event.kind)).toEqual(['search', 'search', 'calculate', 'verify']);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('requires choices for flagged uncertainties and accepts a fully specified meal with no questions', async () => {
     const search = vi.fn(async () => ({ yours: [], database: [] }));
     const ai = { ...provider(), completeWithTools: vi.fn<NonNullable<AIProvider['completeWithTools']>>() };

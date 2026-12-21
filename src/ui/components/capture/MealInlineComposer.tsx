@@ -21,8 +21,10 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { AICaptureLoadingCard, SparklePromptRow } from './DraftCards';
-import { consumePendingMealPhoto } from './pendingMealPhoto';
+import { AICaptureLoadingCard } from './DraftCards';
+import { MealConversation } from './MealConversation';
+import { suggestDraft } from './draftLayoutMath';
+import { consumePendingMealInput } from './pendingMealInput';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
 
@@ -51,8 +53,8 @@ export function useMealInlineComposer({
 
   const [fieldMeal, setFieldMeal] = useState<string | null>(null);
   const fieldMealRef = useRef<string | null>(null);
+  const [conversation, setConversation] = useState(false);
   const [description, setDescription] = useState('');
-  const descriptionRef = useRef('');
   const [expandedFoodKey, setExpandedFoodKey] = useState<string | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
   const composerSessionRef = useRef(0);
@@ -60,6 +62,7 @@ export function useMealInlineComposer({
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   const bumpComposerSession = useCallback(() => {
+    setConversation(false);
     composerSessionRef.current += 1;
     setComposerSession(composerSessionRef.current);
     return composerSessionRef.current;
@@ -67,7 +70,7 @@ export function useMealInlineComposer({
 
   const unit = preferences.value?.energyUnit ?? 'kcal';
   const mealSections = useMemo(() => preferences.value?.mealSections ?? [...MEALS], [preferences.value?.mealSections]);
-  const liveQuery = fieldMeal ? description.trim() : '';
+  const liveQuery = fieldMeal && !conversation ? description.trim() : '';
   const calorieQuery = useMemo(
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
     [description, fieldMeal, photo, unit],
@@ -97,7 +100,6 @@ export function useMealInlineComposer({
   const blocked = action.busy || activeDraft.busy;
 
   const changeDescription = (value: string) => {
-    descriptionRef.current = value;
     setDescription(value);
     setExpandedFoodKey(null);
     onNotice?.('');
@@ -124,7 +126,6 @@ export function useMealInlineComposer({
     bumpComposerSession();
     voiceSession.cancel();
     fieldMealRef.current = null;
-    descriptionRef.current = '';
     setFieldMeal(null);
     setDescription('');
     setExpandedFoodKey(null);
@@ -138,7 +139,6 @@ export function useMealInlineComposer({
     bumpComposerSession();
     voiceSession.cancel();
     fieldMealRef.current = meal;
-    descriptionRef.current = '';
     setFieldMeal(meal);
     setDescription('');
     setExpandedFoodKey(null);
@@ -186,6 +186,7 @@ export function useMealInlineComposer({
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (capturingHere) activeDraft.cancelCapture();
       else if (blocked) return true;
+      else if (conversation) setConversation(false);
       else if (activeExpandedFoodKey) {
         hapticSelection();
         closeExpandedFood();
@@ -195,11 +196,12 @@ export function useMealInlineComposer({
       return true;
     });
     return () => sub.remove();
-  }, [activeDraft, activeExpandedFoodKey, blocked, capturingHere, closeExpandedFood, closeField, fieldMeal]));
+  }, [activeDraft, activeExpandedFoodKey, blocked, capturingHere, conversation, closeExpandedFood, closeField, fieldMeal]));
 
   const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
     const resolvedInput = captureInput ?? {
       text: description,
+      revision: conversation && !photo && activeDraft.draft?.meal === fieldMeal && activeDraft.draft?.date === date,
       ...(photo ? { imageDataUrl: photo.imageDataUrl } : {}),
       meal: fieldMeal ?? defaultMeal,
       date,
@@ -214,7 +216,11 @@ export function useMealInlineComposer({
     Keyboard.dismiss();
     void activeDraft.capture(resolvedInput).then(proposal => {
       if (proposal && composerSessionRef.current === activeSession) {
-        closeField();
+        if (conversation) {
+          changeDescription('');
+          setPhoto(null);
+          hapticMedium();
+        } else closeField();
       }
     });
   };
@@ -231,15 +237,25 @@ export function useMealInlineComposer({
 
   const cancelVoice = voiceSession.cancel;
   useFocusEffect(useCallback(() => {
-    const pending = consumePendingMealPhoto(returnTab);
+    const pending = consumePendingMealInput(returnTab);
     if (pending) {
       if (pending.date && pending.date !== date) {
         onTargetDateChange?.(pending.date);
       }
+      if ('text' in pending) {
+        bumpComposerSession();
+        fieldMealRef.current = pending.meal;
+        setFieldMeal(pending.meal);
+        setDescription(pending.text);
+        setExpandedFoodKey(null);
+        setPhoto(null);
+        setConversation(true);
+        onNotice?.('');
+        return cancelVoice;
+      }
       if (fieldMealRef.current !== pending.meal) {
         bumpComposerSession();
         fieldMealRef.current = pending.meal;
-        descriptionRef.current = '';
         setFieldMeal(pending.meal);
         setDescription('');
       }
@@ -261,7 +277,6 @@ export function useMealInlineComposer({
     if (fieldMeal !== meal) {
       bumpComposerSession();
       fieldMealRef.current = meal;
-      descriptionRef.current = '';
       setFieldMeal(meal);
       setDescription('');
       setExpandedFoodKey(null);
@@ -293,6 +308,9 @@ export function useMealInlineComposer({
     unit,
     mealSections,
     fieldMeal,
+    conversation,
+    setConversation,
+    editDraft: (meal: string) => { openField(meal); setConversation(true); },
     composerSession,
     description,
     expandedFoodKey: activeExpandedFoodKey,
@@ -878,7 +896,6 @@ export function MealComposerField({
     closeExpandedFood,
     submitFoodAdd,
     changeDescription,
-    capture,
     openCamera,
     openBarcode,
     voice,
@@ -912,13 +929,17 @@ export function MealComposerField({
     ? (calorieQuery.isRange
       ? 'No meals found in that calorie range.'
       : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
-    : prompt?.message ?? 'No matches. Try another search or log with AI.';
+    : prompt?.message ?? 'No local matches.';
 
   const capturingForMeal = activeDraft.capturing
     && activeDraft.capturing.meal === meal
     && activeDraft.capturing.date === date
     ? activeDraft.capturing
     : null;
+
+  const resume = !photo && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date;
+  const prominent = !!photo || suggestDraft(liveQuery, [...yoursMatches, ...databaseMatches],
+    searchPending || !!search.error || !!search.failedPackIds.length);
 
   const resultsContent = (
     <>
@@ -932,19 +953,22 @@ export function MealComposerField({
                 : `Meals around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}`}
             </Text>
           </View>
-        ) : description.trim() || photo ? (
-          <SparklePromptRow
-            summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Analyze this photo' : 'Connect ChatGPT to log with AI'}
-            actionLabel={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? 'Log with AI' : 'Connect'}
-            busy={activeDraft.busy}
-            disabled={action.busy || ai.loading || !ai.value}
-            onPress={() => capture()}
-          />
         ) : (
-          <View style={styles.sparkleHint}>
-            <DoopIcon name="sparkle" size={15} color={colors.muted} />
-            <Text numberOfLines={1} style={styles.sparkleHintText}>Type a food, describe a meal, or enter calories</Text>
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={resume ? 'Resume draft' : 'Draft with AI'}
+            disabled={blocked}
+            onPress={() => {
+              voiceSession.stop();
+              closeExpandedFood();
+              hapticSelection();
+              composer.setConversation(true);
+            }}
+            style={[styles.draftPill, prominent && styles.suggestedPill]}
+          >
+            <DoopIcon name="sparkle" size={15} color={prominent ? colors.onAccent : colors.accent} />
+            <Text style={[styles.pillLabel, prominent && { color: colors.onAccent }]}>{resume ? 'Resume draft' : 'Draft with AI'}</Text>
+          </Pressable>
         )}
       </View>
 
@@ -1059,9 +1083,8 @@ export function MealComposerField({
 
   const inner = capturingForMeal ? (
     <AICaptureLoadingCard
-      promptText={capturingForMeal.text}
-      photoUri={capturingForMeal.imageDataUrl}
-      stage={capturingForMeal.stage}
+      unit={unit}
+      capture={capturingForMeal}
       onCancel={activeDraft.cancelCapture}
     />
   ) : (
@@ -1075,7 +1098,7 @@ export function MealComposerField({
         )}
         <TextInput
           ref={inputRef}
-          autoFocus={!voiceSession.active && !photo && !expandedFoodKey}
+          autoFocus={!!composer.fieldMeal && !voiceSession.active && !photo && !expandedFoodKey}
           accessibilityLabel={`Add food to ${meal}`}
           placeholder={fill ? `Search food or calories for ${meal}` : meal}
           placeholderTextColor={colors.muted}
@@ -1092,10 +1115,7 @@ export function MealComposerField({
             if (expandedFoodKey) closeExpandedFood();
           }}
           style={styles.mealInput}
-          onSubmitEditing={() => {
-            if (calorieQuery && !photo) Keyboard.dismiss();
-            else if (description.trim() || photo) capture();
-          }}
+          onSubmitEditing={Keyboard.dismiss}
           returnKeyType="done"
         />
         <View style={styles.fieldActions}>
@@ -1275,18 +1295,23 @@ export function MealComposerStage({
             <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
           </View>
           <Text numberOfLines={1} accessibilityRole="header" style={styles.stageTitle}>
-            {isCapturingStage ? latchedMeal : `Adding to ${latchedMeal}`}
+            {isCapturingStage || composer.conversation ? latchedMeal : `Adding to ${latchedMeal}`}
           </Text>
           {subtitle ? <Text style={styles.stageSubtitle}>{subtitle}</Text> : null}
+          {composer.conversation && !isCapturingStage && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" style={styles.circle}
+              onPress={() => composer.setConversation(false)}>
+              <DoopIcon name="search" size={18} color={colors.accent} />
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.stageBody}>
-          <MealComposerField
-            composer={composer}
-            meal={latchedMeal}
-            entries={entries}
-            fill
-          />
+          {composer.conversation ? (
+            <MealConversation composer={composer} meal={latchedMeal} entries={entries} />
+          ) : (
+            <MealComposerField composer={composer} meal={latchedMeal} entries={entries} fill />
+          )}
         </View>
 
         {!isCapturingStage && composer.voiceSession.active && (
@@ -1327,6 +1352,9 @@ const styles = StyleSheet.create({
   closeCircle: { backgroundColor: 'rgba(192,202,245,0.10)' },
   mealInput: { ...fontFace('semibold'), flex: 1, minWidth: 0, height: 44, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.r12, backgroundColor: colors.dock, paddingHorizontal: 9, paddingVertical: 0, color: colors.ink, fontSize: 16, letterSpacing: -0.16 },
   typing: { gap: 6, marginTop: 6, marginBottom: 8 },
+  draftPill: { flexDirection: 'row', gap: 6, alignItems: 'center', alignSelf: 'flex-end', minHeight: 42, paddingHorizontal: 14, borderRadius: radius.full, backgroundColor: colors.raised },
+  suggestedPill: { backgroundColor: colors.accent },
+  pillLabel: { ...fontFace('bold'), color: colors.accent, fontSize: 13 },
   sparkleSlot: { height: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
   sparkleHint: { height: SPARKLE_SLOT_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.hairline },
   sparkleHintText: { ...fontFace('medium'), flex: 1, color: colors.muted, fontSize: 12 },
