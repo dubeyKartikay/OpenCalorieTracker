@@ -88,12 +88,18 @@ describe('Responses SSE framing', () => {
   });
   it.each([
     ['response.failed', { response: { error: { code: 'insufficient_quota' } } }, 'quota_exhausted'],
+    ['response.failed', { response: { error: { code: 'subscription_sharing_usage_limit_exceeded' } } }, 'quota_exhausted'],
+    ['response.failed', { response: { error: { code: 'subscription_sharing_user_not_eligible', message: 'secret plan detail' } } }, 'plan_ineligible'],
+    ['error', { error: { code: 'subscription_sharing_invalid_user' } }, 'auth_expired'],
+    ['error', { error: { code: 'subscription_sharing_usage_unavailable' } }, 'network'],
     ['error', { code: 'invalid_api_key' }, 'auth_expired'],
     ['error', { error: { code: 'request_timeout' } }, 'timeout'],
     ['error', { code: 'server_error', message: 'secret provider diagnostics' }, 'network'],
     ['response.incomplete', {}, 'malformed_output'],
   ])('maps %s errors without raw provider text', async (type, payload, code) => {
-    await expect(parseResponsesSseStream(event(type, payload))).rejects.toMatchObject({ name: 'AIError', code });
+    const promise = parseResponsesSseStream(event(type, payload));
+    await expect(promise).rejects.toMatchObject({ name: 'AIError', code });
+    await expect(promise).rejects.not.toThrow(/secret/i);
   });
   it.each(['data: nonsense\n\n', 'data: [DONE]\n\n', ': heartbeat\n\n'])('rejects unusable output', async text => {
     await expect(parseResponsesSseStream(text)).rejects.toMatchObject({ code: 'malformed_output' });
@@ -120,10 +126,81 @@ describe('direct OpenAI Responses provider', () => {
     await new OpenAIResponsesProvider({ authMode: 'chatgpt_oauth', getAccessToken: () => 'token', fetch, enableJsonFormat: true }).completeJson({ instructions: 'JSON', userText: 'roti' });
     expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string).text).toEqual({ format: { type: 'json_object' } });
   });
-  it.each([[401, 'auth_expired'], [403, 'auth_expired'], [429, 'quota_exhausted'], [500, 'network']])('maps HTTP %s cleanly', async (status, code) => {
+  it.each([[401, 'auth_expired'], [403, 'auth_expired'], [429, 'quota_exhausted'], [500, 'network'], [503, 'network']])('maps HTTP %s cleanly', async (status, code) => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response('secret raw body', { status: status as number }));
     const ai = new OpenAIResponsesProvider({ authMode: 'api_key', getAccessToken: () => 'token', fetch });
-    await expect(ai.completeJson({ instructions: 'JSON', userText: 'roti' })).rejects.toMatchObject({ name: 'AIError', code });
+    const promise = ai.completeJson({ instructions: 'JSON', userText: 'roti' });
+    await expect(promise).rejects.toMatchObject({ name: 'AIError', code });
+    await expect(promise).rejects.not.toThrow('secret raw body');
+  });
+  it('maps ChatGPT plan eligibility 403 errors to plan_ineligible without suggesting reconnect or refreshing tokens', async () => {
+    const eligibilityPayload = JSON.stringify({
+      error: {
+        code: 'subscription_sharing_user_not_eligible',
+        type: 'invalid_request_error',
+        message: 'secret org eligibility diagnostic',
+      },
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(eligibilityPayload, { status: 403 }))
+      .mockResolvedValueOnce(Response.json(JSON.parse(eligibilityPayload), { status: 403 }));
+    const onAuthExpiredRetry = vi.fn(async () => 'should-not-refresh');
+    const ai = new OpenAIResponsesProvider({
+      authMode: 'chatgpt_oauth',
+      getAccessToken: () => 'oauth-token',
+      onAuthExpiredRetry,
+      fetch,
+    });
+
+    const jsonErr: unknown = await ai.completeJson({ instructions: 'Extract meal JSON', userText: '2 eggs' }).catch(error => error);
+    expect(jsonErr).toBeInstanceOf(AIError);
+    if (!(jsonErr instanceof AIError)) throw new Error('Expected AIError');
+    expect(jsonErr).toMatchObject({ name: 'AIError', code: 'plan_ineligible' });
+    expect(jsonErr.message).toMatch(/ChatGPT plan or workspace/i);
+    expect(jsonErr.message).toMatch(/manual entry/i);
+    expect(jsonErr.message).not.toMatch(/reconnect|renew/i);
+    expect(jsonErr.message).not.toContain('secret org eligibility diagnostic');
+    expect(onAuthExpiredRetry).not.toHaveBeenCalled();
+
+    const toolErr = await ai.completeWithTools({
+      instructions: 'Draft meal',
+      userText: '2 eggs',
+      tools: [],
+      history: [],
+    }).catch(error => error);
+    expect(toolErr).toBeInstanceOf(AIError);
+    expect(toolErr).toMatchObject({ name: 'AIError', code: 'plan_ineligible' });
+    expect(onAuthExpiredRetry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('keeps 401 token recovery separate and maps post-refresh 403 eligibility errors accurately', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_invalid_user' } }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_invalid_user' } }, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_user_not_eligible' } }, { status: 403 }));
+    const onAuthExpiredRetry = vi.fn(async () => 'fresh-oauth-token');
+    const ai = new OpenAIResponsesProvider({
+      authMode: 'chatgpt_oauth',
+      getAccessToken: () => 'stale-oauth-token',
+      onAuthExpiredRetry,
+      fetch,
+    });
+
+    await expect(ai.completeJson({ instructions: 'JSON', userText: 'oats' })).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(onAuthExpiredRetry).toHaveBeenCalledTimes(1);
+
+    await expect(ai.completeJson({ instructions: 'JSON', userText: 'oats' })).rejects.toMatchObject({ code: 'plan_ineligible' });
+    expect(onAuthExpiredRetry).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+  it('maps OpenAI structured SIWC 429 and 503 responses to quota_exhausted and network', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }, { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_usage_unavailable' } }, { status: 503 }));
+    const ai = new OpenAIResponsesProvider({ authMode: 'chatgpt_oauth', getAccessToken: () => 'oauth-token', fetch });
+    await expect(ai.completeJson({ instructions: 'JSON', userText: 'oats' })).rejects.toMatchObject({ code: 'quota_exhausted' });
+    await expect(ai.completeJson({ instructions: 'JSON', userText: 'oats' })).rejects.toMatchObject({ code: 'network' });
   });
   it.each([['disconnected', 'token'], ['api_key', null]] as [AIAuthMode, string | null][])('fails before fetch when not connected', async (authMode, token) => {
     const fetch = vi.fn<typeof globalThis.fetch>();
@@ -634,6 +711,17 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     expect(catalogFetch).toHaveBeenCalledTimes(2);
     expect(catalogFetch.mock.calls[0]![0]).toBe(OPENAI_MODELS_ENDPOINT);
     expect((catalogFetch.mock.calls[1]![1]?.headers as Record<string, string>).Authorization).toBe('Bearer fresh-token');
+
+    // Model catalog 403 plan eligibility rejects as plan_ineligible without attempting OAuth refresh
+    const onEligibilityRetry = vi.fn(async () => 'should-not-be-called');
+    await expect(fetchOpenAIModelCatalog({
+      getAccessToken: () => 'valid-oauth-token',
+      onAuthExpiredRetry: onEligibilityRetry,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+        Response.json({ error: { code: 'subscription_sharing_user_not_eligible' } }, { status: 403 }),
+      ),
+    })).rejects.toMatchObject({ name: 'AIError', code: 'plan_ineligible' });
+    expect(onEligibilityRetry).not.toHaveBeenCalled();
 
     // Aborting while response.json() is resolving must reject as timeout rather than publishing stale data
     const abortCtrl = new AbortController();

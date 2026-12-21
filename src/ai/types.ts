@@ -40,13 +40,14 @@ export function pickPreferredAIModel(models: readonly AIModelOption[], currentMo
   }
   return models.find(option => option.supportsVision)?.id ?? models[0]?.id ?? DEFAULT_AI_MODEL;
 }
-export type AIErrorCode = 'not_connected' | 'timeout' | 'network' | 'quota_exhausted' | 'auth_expired' | 'refusal' | 'malformed_output' | 'unsupported_media';
+export type AIErrorCode = 'not_connected' | 'timeout' | 'network' | 'quota_exhausted' | 'auth_expired' | 'plan_ineligible' | 'refusal' | 'malformed_output' | 'unsupported_media';
 const messages: Record<AIErrorCode, string> = {
   not_connected: 'Connect AI to analyse this meal, or continue with manual entry.',
   timeout: 'AI took longer than expected. Try again or continue with manual entry.',
   network: 'AI could not connect. Try again or continue with manual entry.',
   quota_exhausted: 'The AI allowance is currently unavailable. Try later or continue with manual entry.',
   auth_expired: 'The AI connection needs to be renewed. Reconnect or continue with manual entry.',
+  plan_ineligible: 'The selected ChatGPT plan or workspace cannot be used for AI inference. Use an OpenAI API key or continue with manual entry.',
   refusal: 'AI could not analyse this input. Try another description or continue with manual entry.',
   malformed_output: 'AI could not produce a usable draft. Try again or continue with manual entry.',
   unsupported_media: 'This image format or model is not supported. Choose another image or use text entry.',

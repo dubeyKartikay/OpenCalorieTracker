@@ -830,6 +830,43 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await expect(failingApp.refreshAvailableAIModels()).resolves.toBeInstanceOf(Array);
   });
 
+  it('surfaces ChatGPT plan eligibility 403 errors cleanly without suggesting reconnect or refreshing OAuth tokens', async () => {
+    const requestedUrls: string[] = [];
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async url => {
+      requestedUrls.push(String(url));
+      return Response.json(
+        { error: { code: 'subscription_sharing_user_not_eligible', message: 'secret workspace detail' } },
+        { status: 403 },
+      );
+    });
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({
+      accessToken: 'oauth-ineligible-plan',
+      refreshToken: 'rt_must_not_refresh',
+      clientId: 'oaiapp_ineligible',
+      expiresAtMs: Date.now() + 600_000,
+    });
+
+    await app.refreshAvailableAIModels({ force: true });
+    const status = await app.getAIStatus();
+    expect(status).toMatchObject({ mode: 'chatgpt_oauth', modelsState: 'error', models: [] });
+    expect(status.modelsError).toMatch(/ChatGPT plan or workspace/i);
+    expect(status.modelsError).toMatch(/manual entry/i);
+    expect(status.modelsError).not.toMatch(/reconnect|expired/i);
+    expect(status.modelsError).not.toContain('secret workspace detail');
+
+    const captureErr: unknown = await app.captureMealWithAI({ text: '2 eggs and toast', meal: 'Breakfast', date: DATE }).catch(error => error);
+    expect(captureErr).toBeInstanceOf(AIError);
+    if (!(captureErr instanceof AIError)) throw new Error('Expected AIError');
+    expect(captureErr).toMatchObject({ code: 'plan_ineligible' });
+    expect(captureErr.message).toMatch(/ChatGPT plan or workspace/i);
+    expect(captureErr.message).toMatch(/manual entry/i);
+    expect(captureErr.message).not.toMatch(/reconnect|renew/i);
+    expect(requestedUrls).not.toContain(OPENAI_TOKEN_ENDPOINT);
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+  });
+
   it('never contacts OpenAI for model discovery when AI consent is off (including after Replace restore)', async () => {
     const aiFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
       models: [{ slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list', input_modalities: ['text', 'image'] }],

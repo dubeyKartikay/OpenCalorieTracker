@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readResponsesSseStream } from './sse';
+import { classifyProviderErrorCode, readResponsesSseStream } from './sse';
 import { AIError, AI_MODEL_OPTIONS, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, modelSupportsVision } from './types';
 import type { AIAuthMode, AICompletionRequest, AIModelOption, AIProvider, AIResponseItem, AIToolRequest } from './types';
 
@@ -125,6 +125,43 @@ export interface FetchOpenAIModelCatalogOptions {
   signal?: AbortSignal | undefined;
 }
 
+async function readJsonErrorPayload(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (signal.aborted) return null;
+  const read = typeof response.json === 'function'
+    ? () => response.json()
+    : typeof response.text === 'function'
+      ? async () => JSON.parse(await response.text())
+      : null;
+  if (!read) return null;
+  let onAbort: (() => void) | undefined;
+  try {
+    const readPromise = Promise.resolve().then(read).catch(() => null);
+    const aborted = new Promise<null>(resolve => {
+      onAbort = () => resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return await Promise.race([readPromise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function classifyHttpError(
+  response: Response,
+  assertCanSend: () => void,
+  signal: AbortSignal,
+): Promise<AIError> {
+  if (response.status === 401) return new AIError('auth_expired');
+  if (response.status === 403) {
+    const payload = await readJsonErrorPayload(response, signal);
+    assertCanSend();
+    if (signal.aborted) throw new AIError('timeout');
+    return new AIError(classifyProviderErrorCode(payload) ?? 'auth_expired');
+  }
+  if (response.status === 429) return new AIError('quota_exhausted');
+  return new AIError('network');
+}
+
 export async function fetchOpenAIModelCatalog(options: FetchOpenAIModelCatalogOptions): Promise<AIModelOption[]> {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -161,9 +198,7 @@ export async function fetchOpenAIModelCatalog(options: FetchOpenAIModelCatalogOp
       assertCanSend();
       if (refreshed) response = await send(refreshed);
     }
-    if (response.status === 401 || response.status === 403) throw new AIError('auth_expired');
-    if (response.status === 429) throw new AIError('quota_exhausted');
-    if (!response.ok) throw new AIError('network');
+    if (!response.ok) throw await classifyHttpError(response, assertCanSend, controller.signal);
     assertCanSend();
     if (controller.signal.aborted) throw new AIError('timeout');
     let json: unknown;
@@ -277,9 +312,7 @@ export class OpenAIResponsesProvider implements AIProvider {
           response = await this.sendRequest(refreshed, bodyJson, controller.signal);
         }
       }
-      if (response.status === 401 || response.status === 403) throw new AIError('auth_expired');
-      if (response.status === 429) throw new AIError('quota_exhausted');
-      if (!response.ok) throw new AIError('network');
+      if (!response.ok) throw await classifyHttpError(response, assertCanSend, controller.signal);
 
       // Prefer streaming ReadableStream (expo/fetch, Node, Web); fall back cleanly to text() on runtimes without response.body.
       const sseSource = response.body ?? await response.text();
