@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   Easing,
@@ -7,7 +7,6 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withDelay,
-  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -61,56 +60,26 @@ export function SpringPressable({
   );
 }
 
-/**
- * Mechanical micro-shake / thump driver for tactile confirmation and error feedback.
- * Disabled automatically when Reduce Motion is enabled.
- */
-export function useMicroShake() {
+/** Keep the final layout in place while its contents come into focus, top to bottom. */
+export function DraftReveal({ children, delay = 0, duration = 420, enabled = true }: {
+  children: ReactNode;
+  delay?: number;
+  duration?: number;
+  enabled?: boolean;
+}) {
   const reduced = useReducedMotion();
-  const offsetX = useSharedValue(0);
-  const offsetY = useSharedValue(0);
-  const scale = useSharedValue(1);
-
-  const triggerThump = useCallback((strength = 1) => {
-    if (reduced) return;
-    offsetY.set(
-      withSequence(
-        withTiming(2.5 * strength, { duration: 48, easing: Easing.out(Easing.quad) }),
-        withTiming(-1 * strength, { duration: 70, easing: Easing.out(Easing.quad) }),
-        withSpring(0, { damping: 16, stiffness: 360, mass: 0.6 }),
-      ),
-    );
-    scale.set(
-      withSequence(
-        withTiming(1 - 0.01 * strength, { duration: 48 }),
-        withTiming(1 + 0.012 * strength, { duration: 85, easing: Easing.out(Easing.cubic) }),
-        withSpring(1, { damping: 15, stiffness: 340, mass: 0.65 }),
-      ),
-    );
-  }, [offsetY, reduced, scale]);
-
-  const triggerShake = useCallback(() => {
-    if (reduced) return;
-    offsetX.set(
-      withSequence(
-        withTiming(-5, { duration: 45 }),
-        withTiming(5, { duration: 55 }),
-        withTiming(-3.5, { duration: 50 }),
-        withTiming(2.5, { duration: 45 }),
-        withTiming(0, { duration: 45, easing: Easing.out(Easing.quad) }),
-      ),
-    );
-  }, [offsetX, reduced]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: offsetX.value },
-      { translateY: offsetY.value },
-      { scale: scale.value },
-    ],
+  const progress = useSharedValue(enabled && !reduced ? 0 : 1);
+  useEffect(() => {
+    if (!enabled || reduced) return;
+    progress.set(withDelay(delay, withTiming(1, { duration, easing: Easing.out(Easing.cubic) })));
+  }, [delay, duration, enabled, progress, reduced]);
+  const style = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: 10 * (1 - progress.value) }],
+    pointerEvents: progress.value < 0.25 ? 'none' : 'auto',
   }));
-
-  return { animatedStyle, triggerThump, triggerShake };
+  if (!enabled || reduced) return <>{children}</>;
+  return <Animated.View style={style}>{children}</Animated.View>;
 }
 
 /** Quiet lock shimmer that fires when a slot reel or draft row snaps into place. */
@@ -121,12 +90,12 @@ export function LockFlash({ tint = colors.success }: { tint?: string }) {
     if (!reduced) flash.set(withTiming(1, { duration: 440, easing: Easing.out(Easing.cubic) }));
   }, [flash, reduced]);
   const style = useAnimatedStyle(() => ({
-    backgroundColor: interpolateColor(flash.value, [0, 1], [tint + '33', tint + '00']),
+    backgroundColor: interpolateColor(flash.value, [0, 0.28, 1], [tint + '00', tint + '38', tint + '00']),
   }));
   return reduced ? null : <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, style]} />;
 }
 
-/** Mechanical odometer readout: rolls smoothly with subtle haptic ticks, snaps scale + bright peak on lock. */
+/** Reserve the final width so the title never reflows while the number rolls up. */
 export function DraftTotal({ value, from, estimated, unit }: {
   value: number | null;
   from: number | null;
@@ -137,14 +106,9 @@ export function DraftTotal({ value, from, estimated, unit }: {
   const initialFrom = from ?? 0;
   const last = useRef(initialFrom);
   const [shown, setShown] = useState(initialFrom);
-  const scale = useSharedValue(1);
-  const offsetY = useSharedValue(0);
   const flash = useSharedValue(0);
-  const popStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: offsetY.value }, { scale: scale.value }],
-  }));
   const textFlashStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(flash.value, [0, 1], [colors.ink, '#ffffff']),
+    color: interpolateColor(flash.value, [0, 0.35, 1], [colors.ink, '#ffffff', colors.ink]),
   }));
 
   useEffect(() => {
@@ -156,7 +120,7 @@ export function DraftTotal({ value, from, estimated, unit }: {
       return;
     }
     const start = performance.now();
-    const duration = 420;
+    const duration = 680;
     let frame: number;
     let landed = false;
     let ticksFired = 0;
@@ -181,46 +145,24 @@ export function DraftTotal({ value, from, estimated, unit }: {
       }
     };
     frame = requestAnimationFrame(tick);
-    scale.set(
-      withDelay(
-        duration - 60,
-        withSequence(
-          withTiming(1.12, { duration: 90, easing: Easing.out(Easing.cubic) }),
-          withSpring(1, { damping: 14, stiffness: 340, mass: 0.65 }),
-        ),
-      ),
-    );
-    offsetY.set(
-      withDelay(
-        duration - 60,
-        withSequence(
-          withTiming(-2, { duration: 80 }),
-          withSpring(0, { damping: 15, stiffness: 360, mass: 0.6 }),
-        ),
-      ),
-    );
-    flash.set(
-      withDelay(
-        duration - 60,
-        withSequence(
-          withTiming(1, { duration: 90 }),
-          withTiming(0, { duration: 220, easing: Easing.out(Easing.quad) }),
-        ),
-      ),
-    );
+    flash.set(0);
+    flash.set(withDelay(duration - 90, withTiming(1, { duration: 340 })));
     return () => cancelAnimationFrame(frame);
-  }, [value, reduced, scale, offsetY, flash]);
+  }, [value, reduced, flash]);
 
   return (
     <Animated.View
       accessible
       accessibilityLiveRegion="polite"
       accessibilityLabel={(estimated ? 'About ' : '') + number(value) + ' ' + unit}
-      style={[styles.total, popStyle]}
+      style={styles.total}
     >
-      <AnimatedText style={[styles.value, !reduced && textFlashStyle]}>
-        {estimated ? '~' : ''}{number(reduced || value === null ? value : shown)}
-      </AnimatedText>
+      <View>
+        <Text accessible={false} aria-hidden style={[styles.value, styles.reserve]}>{estimated ? '~' : ''}{number(value)}</Text>
+        <AnimatedText style={[styles.value, styles.counter, !reduced && textFlashStyle]}>
+          {estimated ? '~' : ''}{number(reduced || value === null ? value : shown)}
+        </AnimatedText>
+      </View>
       <Text style={styles.unit}>{unit}</Text>
     </Animated.View>
   );
@@ -258,6 +200,8 @@ export function DraftButtonFill({
 
 const styles = StyleSheet.create({
   total: { flexDirection: 'row', gap: 3, alignItems: 'baseline' },
+  reserve: { opacity: 0 },
+  counter: { position: 'absolute', right: 0, top: 0 },
   value: {
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     fontWeight: 'bold',

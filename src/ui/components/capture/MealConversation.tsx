@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, {
-  Easing,
   Extrapolation,
-  FadeInDown,
   interpolate,
   useAnimatedStyle,
   useReducedMotion,
+  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import type { DiaryEntrySnapshot } from '../../../domain';
@@ -15,7 +14,8 @@ import { colors, fontFace, radius } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
 import { ErrorMessage } from '../primitives';
 import { AICaptureLoadingCard, DraftStatus, Turn } from './DraftActivity';
-import { DraftButtonFill, SpringPressable, useMicroShake } from './DraftMotion';
+import { DraftButtonFill, DraftReveal, SpringPressable } from './DraftMotion';
+import { ingredientDelay } from './draftLayoutMath';
 import { MealActiveDraftBlock, isDraftForMeal } from './MealDraftSection';
 import type { MealInlineComposerController } from './MealInlineComposer';
 
@@ -45,31 +45,38 @@ export function MealConversation({
   const ready = error?.code !== 'plan_ineligible' && !blocked && !ai.loading && !!ai.value && !!draft && !!revisionText.trim();
   const turnCount = draft?.turns.length ?? 0;
   const visibleError = !capture ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? ai.error) : null;
-  const { animatedStyle: draftThumpStyle, triggerThump } = useMicroShake();
-  const { animatedStyle: dockShakeStyle, triggerShake } = useMicroShake();
-  const prevTurnCountRef = useRef(turnCount);
+  // Retain the same tool views until their last reel settles. A cancelled or
+  // failed capture has no new turn, so it bypasses the handoff entirely.
+  const [run, setRun] = useState(() => capture ? { initial: capture, previous: draft?.turns } : null);
+  if (capture && capture.started !== run?.initial.started) {
+    setRun({ initial: capture, previous: draft?.turns });
+  }
+  const completed = !capture && run && !reduced && !error && draft?.turns !== run.previous
+    ? draft?.turns.at(-1) : null;
+  if (run && !capture && !completed) setRun(null);
+  const live = capture ?? (completed && run ? { ...run.initial, activity: completed.activity } : null);
+  const turns = live ? run?.previous : draft?.turns;
+  const started = run?.initial.started;
+  const finishing = !!completed;
+  const statusStyle = useAnimatedStyle(() => ({ opacity: withTiming(finishing ? 0 : 1, { duration: 180 }) }));
+  const release = useCallback(() => {
+    setRun(current => current?.initial.started === started ? null : current);
+  }, [started]);
+  useEffect(() => {
+    // Never strand a ready draft if the OS interrupts the reel animation.
+    if (!completed) return;
+    const timeout = setTimeout(release, 3200);
+    return () => clearTimeout(timeout);
+  }, [completed, release]);
+
   const prevErrorRef = useRef<string | null>(visibleError);
-
   useEffect(() => {
-    if (turnCount > prevTurnCountRef.current && draft && !capture) {
-      triggerThump(1);
-    }
-    prevTurnCountRef.current = turnCount;
-  }, [capture, draft, triggerThump, turnCount]);
-
-  useEffect(() => {
-    if (visibleError && visibleError !== prevErrorRef.current) {
-      hapticWarning();
-      triggerShake();
-    }
+    if (visibleError && visibleError !== prevErrorRef.current) hapticWarning();
     prevErrorRef.current = visibleError;
-  }, [triggerShake, visibleError]);
+  }, [visibleError]);
 
-  useEffect(() => {
-    if (!capture && !turnCount) return;
-    const frame = requestAnimationFrame(() => feed.current?.scrollToEnd({ animated: !reduced }));
-    return () => cancelAnimationFrame(frame);
-  }, [capture, turnCount, reduced]);
+  const follow = useRef(true);
+  useEffect(() => { if (started !== undefined) follow.current = true; }, [started]);
 
   const feedTransitionStyle = useAnimatedStyle(() => {
     if (!modeProgress) return {};
@@ -98,70 +105,88 @@ export function MealConversation({
   return (
     <View style={styles.body} onLayout={e => setAvailable(e.nativeEvent.layout.height)}>
       <Animated.View style={[styles.body, feedTransitionStyle]}>
-        <ScrollView ref={feed} style={capture ? styles.activityFeed : styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          {draft?.turns.map((turn, index) => <Turn key={index} turn={turn} unit={unit} />)}
-          {capture ? <AICaptureLoadingCard capture={capture} unit={unit} /> : draft ? (
-            <Animated.View
-              key={turnCount}
-              {...(reduced ? {} : { entering: FadeInDown.duration(280).easing(Easing.bezier(0.22, 1.3, 0.4, 1)) })}
-            >
-              <Animated.View style={draftThumpStyle}>
+        <ScrollView
+          ref={feed}
+          style={live ? styles.activityFeed : styles.body}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          onScrollBeginDrag={() => { follow.current = false; }}
+          onContentSizeChange={() => {
+            if (live && follow.current) feed.current?.scrollToEnd({ animated: false });
+          }}
+        >
+          {turns?.map((turn, index) => <Turn key={index} turn={turn} unit={unit} />)}
+          {live ? (
+            <AICaptureLoadingCard key={live.started} capture={live} unit={unit} onFinished={finishing ? release : undefined} />
+          ) : draft ? (
+            <View key={turnCount} onLayout={event => {
+              if (!follow.current) return;
+              follow.current = false;
+              // Start at the heading even when the ingredients exceed one screen.
+              feed.current?.scrollTo({ y: event.nativeEvent.layout.y, animated: !reduced });
+            }}>
+              <DraftReveal delay={95} duration={540}>
                 <MealActiveDraftBlock embedded meal={meal} date={date} energyUnit={unit}
                   entries={entries.filter(entry => entry.meal === meal)} blocked={blocked}
                   onClosed={closeField} onSavedAsMeal={name => {
                     setSaved({ name, proposal: draft });
                     requestAnimationFrame(() => feed.current?.scrollToEnd({ animated: !reduced }));
                   }} />
-                {saved?.proposal === draft && <Text style={styles.saved}>Saved · {saved.name}</Text>}
-              </Animated.View>
-            </Animated.View>
+                {saved?.proposal === draft && <DraftReveal><Text style={styles.saved}>Saved · {saved.name}</Text></DraftReveal>}
+              </DraftReveal>
+            </View>
           ) : null}
         </ScrollView>
-        {capture && <DraftStatus capture={capture} onCancel={activeDraft.cancelCapture} />}
+        {live && (
+          <Animated.View style={statusStyle} pointerEvents={completed ? 'none' : 'auto'}
+            accessibilityElementsHidden={!!completed} importantForAccessibility={completed ? 'no-hide-descendants' : 'auto'}>
+            <DraftReveal duration={300}><DraftStatus capture={live} onCancel={activeDraft.cancelCapture} /></DraftReveal>
+          </Animated.View>
+        )}
       </Animated.View>
-      <Animated.View style={dockShakeStyle}>
-        <ErrorMessage message={visibleError} />
-      </Animated.View>
+      {visibleError && <DraftReveal><ErrorMessage message={visibleError} /></DraftReveal>}
       <Animated.View style={dockTransitionStyle}>
-        {!capture && draft ? (
-          <View style={[styles.dock, focused && styles.dockFocused]}>
-            <TextInput
-              ref={node => {
-                if (active) inputRef.current = node;
-              }}
-              key={turnCount}
-              multiline
-              numberOfLines={1}
-              accessibilityLabel="Revise draft"
-              placeholder="What would you change?"
-              placeholderTextColor={colors.muted}
-              value={revisionText}
-              editable={!blocked && active}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onChangeText={text => { changeRevisionText(text); if (error) activeDraft.clearError(); }}
-              onContentSizeChange={e => setHeight(e.nativeEvent.contentSize.height)}
-              submitBehavior="newline"
-              textAlignVertical="top"
-              style={[styles.input, { height: Math.min(maxHeight, Math.max(28, revisionText ? height : 0)) }]}
-            />
-            <View style={styles.row}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Dictate revision" disabled={blocked} style={styles.mic}
-                onPress={() => composer.voice(meal)}>
-                <DoopIcon name="mic" color={colors.muted} size={19} />
-              </Pressable>
-              <SpringPressable
-                accessibilityRole="button" accessibilityLabel="Update draft"
-                disabled={!ready}
-                onPress={() => { hapticMedium(); composer.reviseDraft(); }}
-                style={[styles.submit, !ready && styles.disabled]}
-              >
-                {ready && <DraftButtonFill triggerKey={`${turnCount}:${ready}`} />}
-                <Text style={styles.submitStar}>✳</Text>
-                <Text style={styles.action}>Update</Text>
-              </SpringPressable>
+        {!live && draft ? (
+          <DraftReveal delay={ingredientDelay(draft.proposal.items.length) + 230}>
+            <View style={[styles.dock, focused && styles.dockFocused]}>
+              <TextInput
+                ref={node => {
+                  if (active) inputRef.current = node;
+                }}
+                key={turnCount}
+                multiline
+                numberOfLines={1}
+                accessibilityLabel="Revise draft"
+                placeholder="What would you change?"
+                placeholderTextColor={colors.muted}
+                value={revisionText}
+                editable={!blocked && active}
+                onFocus={() => setFocused(true)}
+                onBlur={() => setFocused(false)}
+                onChangeText={text => { changeRevisionText(text); if (error) activeDraft.clearError(); }}
+                onContentSizeChange={e => setHeight(e.nativeEvent.contentSize.height)}
+                submitBehavior="newline"
+                textAlignVertical="top"
+                style={[styles.input, { height: Math.min(maxHeight, Math.max(28, revisionText ? height : 0)) }]}
+              />
+              <View style={styles.row}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Dictate revision" disabled={blocked} style={styles.mic}
+                  onPress={() => composer.voice(meal)}>
+                  <DoopIcon name="mic" color={colors.muted} size={19} />
+                </Pressable>
+                <SpringPressable
+                  accessibilityRole="button" accessibilityLabel="Update draft"
+                  disabled={!ready}
+                  onPress={() => { hapticMedium(); composer.reviseDraft(); }}
+                  style={[styles.submit, !ready && styles.disabled]}
+                >
+                  {ready && <DraftButtonFill triggerKey={`${turnCount}:${ready}`} />}
+                  <Text style={styles.submitStar}>✳</Text>
+                  <Text style={styles.action}>Update</Text>
+                </SpringPressable>
+              </View>
             </View>
-          </View>
+          </DraftReveal>
         ) : null}
       </Animated.View>
     </View>

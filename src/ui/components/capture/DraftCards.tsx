@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Children, useState, type ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { NutrientProfile } from '../../../domain';
 import { hapticLight, hapticSelection, hapticSuccess, hapticWarning } from '../../haptics';
@@ -6,7 +6,8 @@ import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DoopIcon, mealDaypartGlyph } from '../DoopIcons';
 import { RevealPanel } from '../doop/Motion';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
-import { DraftButtonFill, DraftTotal, SpringPressable } from './DraftMotion';
+import { DraftButtonFill, DraftReveal, DraftTotal, SpringPressable } from './DraftMotion';
+import { ingredientDelay } from './draftLayoutMath';
 import { RecipeHero } from '../recipes/MealParts';
 export { AICaptureLoadingCard, type AICaptureLoadingCardProps } from './DraftActivity';
 
@@ -169,10 +170,14 @@ export function MealDraftPanel({
           {photoUri && <Image source={{ uri: photoUri }} accessibilityLabel="Meal photo" style={styles.photo} />}
         </View>
 
-        <RecipeHero macrosOnly={!!embedded} nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
-        {questions}
+        <DraftReveal enabled={!!embedded} delay={170}>
+          <RecipeHero macrosOnly={!!embedded} nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
+        </DraftReveal>
+        {questions && <DraftReveal enabled={!!embedded} delay={230}>{questions}</DraftReveal>}
 
-        {embedded ? children : <View>
+        {embedded ? Children.map(children, (child, index) => (
+          <DraftReveal delay={ingredientDelay(index)}>{child}</DraftReveal>
+        )) : <View>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: reviewing }}
@@ -197,51 +202,53 @@ export function MealDraftPanel({
         </View>}
 
         <ErrorMessage message={error ?? null} />
-        <View>
-          {embedded ? (
-            <SpringPressable
-              accessibilityRole="button"
-              accessibilityLabel={`Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
-              disabled={busy}
-              onPress={onConfirmAll}
-              style={[styles.log, busy && styles.disabled]}
-            >
-              <DraftButtonFill triggerKey={`${revision}:${energy}`} />
-              <Text style={styles.logText}>{confirming ? 'Adding…' : `Add to ${mealLabel} · ${isEstimated ? '~' : ''}${energy} ${energyUnit}`}</Text>
-            </SpringPressable>
-          ) : (
-            <Button primary label={confirming ? 'Adding…' : `Add to ${mealLabel}`}
-              accessibilityLabel={confirming ? 'Adding meal' : `Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
-              disabled={busy} onPress={onConfirmAll} />
-          )}
-          <View style={[styles.saveAction, { flexDirection: 'row', justifyContent: embedded ? 'space-between' : 'space-evenly' }]}>
-            {embedded && <Button quiet label="Discard" accessibilityLabel="Discard draft" disabled={busy}
-              onPress={() => { hapticWarning(); onDismissAll(); }} />}
-            {onEdit && <Button quiet label="Revise" disabled={busy} onPress={onEdit} />}
-            <Button
-              quiet
-              label={naming ? 'Cancel saving' : 'Save as meal'}
-              disabled={busy}
-              onPress={() => { hapticSelection(); setNaming(value => !value); }}
-            />
-          </View>
-          <RevealPanel visible={naming} direction="down">
-            <View style={styles.saveRow} accessibilityElementsHidden={!naming} importantForAccessibility={naming ? 'auto' : 'no-hide-descendants'}>
-              <TextInput
-                accessibilityLabel="Saved meal name"
-                value={mealName ?? title}
-                onChangeText={setMealName}
-                editable={!busy}
-                placeholder="Meal name"
-                placeholderTextColor={colors.muted}
-                returnKeyType="done"
-                onSubmitEditing={save}
-                style={[ui.input, styles.saveInput]}
+        <DraftReveal enabled={!!embedded} delay={ingredientDelay(itemCount) + 95}>
+          <View>
+            {embedded ? (
+              <SpringPressable
+                accessibilityRole="button"
+                accessibilityLabel={`Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
+                disabled={busy}
+                onPress={onConfirmAll}
+                style={[styles.log, busy && styles.disabled]}
+              >
+                <DraftButtonFill triggerKey={`${revision}:${energy}`} />
+                <Text style={styles.logText}>{confirming ? 'Adding…' : `Add to ${mealLabel} · ${isEstimated ? '~' : ''}${energy} ${energyUnit}`}</Text>
+              </SpringPressable>
+            ) : (
+              <Button primary label={confirming ? 'Adding…' : `Add to ${mealLabel}`}
+                accessibilityLabel={confirming ? 'Adding meal' : `Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
+                disabled={busy} onPress={onConfirmAll} />
+            )}
+            <View style={[styles.saveAction, { flexDirection: 'row', justifyContent: embedded ? 'space-between' : 'space-evenly' }]}>
+              {embedded && <Button quiet label="Discard" accessibilityLabel="Discard draft" disabled={busy}
+                onPress={() => { hapticWarning(); onDismissAll(); }} />}
+              {onEdit && <Button quiet label="Revise" disabled={busy} onPress={onEdit} />}
+              <Button
+                quiet
+                label={naming ? 'Cancel saving' : 'Save as meal'}
+                disabled={busy}
+                onPress={() => { hapticSelection(); setNaming(value => !value); }}
               />
-              <Button label={savingMeal ? 'Saving…' : 'Save'} disabled={!canSaveMeal} onPress={save} />
             </View>
-          </RevealPanel>
-        </View>
+            <RevealPanel visible={naming} direction="down">
+              <View style={styles.saveRow} accessibilityElementsHidden={!naming} importantForAccessibility={naming ? 'auto' : 'no-hide-descendants'}>
+                <TextInput
+                  accessibilityLabel="Saved meal name"
+                  value={mealName ?? title}
+                  onChangeText={setMealName}
+                  editable={!busy}
+                  placeholder="Meal name"
+                  placeholderTextColor={colors.muted}
+                  returnKeyType="done"
+                  onSubmitEditing={save}
+                  style={[ui.input, styles.saveInput]}
+                />
+                <Button label={savingMeal ? 'Saving…' : 'Save'} disabled={!canSaveMeal} onPress={save} />
+              </View>
+            </RevealPanel>
+          </View>
+        </DraftReveal>
       </View>
     </View>
   );

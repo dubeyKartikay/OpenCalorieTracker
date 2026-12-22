@@ -1,3 +1,4 @@
+import type { DraftActivity } from '../../../ai';
 import { number } from '../../format';
 import type { SearchCandidate } from '../../../catalog';
 
@@ -48,4 +49,30 @@ export function formatExpandedCertaintyLine(options: {
   return range
     ? `${source} · ${number(range.min_g, 1)}–${number(range.max_g, 1)} g`
     : `${source} · Estimated portion`;
+}
+
+// Travel is in rows. The last entry of every revolution is the best catalog hit.
+export function reelMotion(index: number, cycleLength: number) {
+  const duration = 1240 + Math.min(index, 5) * 210;
+  const revolutions = Math.max(3, Math.round(duration / (66 * cycleLength)));
+  return { duration, steps: revolutions * cycleLength - 1 };
+}
+
+// Bound the stagger for large meals so the controls stay within reach.
+export function ingredientDelay(index: number) {
+  return 295 + Math.min(index, 6) * 115;
+}
+
+// Keep searches concurrent, but don't reveal the resulting numbers or verification
+// until every reel has landed. Activity updates replace a pending search in place.
+export function liveToolCount(activity: readonly Pick<DraftActivity, 'kind'>[], settled: number) {
+  let searches = 0;
+  let lastSearch = -1;
+  activity.forEach((event, index) => {
+    if (event.kind === 'search') {
+      searches++;
+      lastSearch = index;
+    }
+  });
+  return { count: searches > settled ? lastSearch + 1 : activity.length, pending: searches > settled };
 }

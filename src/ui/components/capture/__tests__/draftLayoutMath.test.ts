@@ -6,6 +6,9 @@ import {
   EXPANDED_PROMPT_MAX_HEIGHT,
   EXPANDED_PROMPT_MIN_HEIGHT,
   formatExpandedCertaintyLine,
+  ingredientDelay,
+  liveToolCount,
+  reelMotion,
   shouldExpandPromptField,
   suggestDraft,
 } from '../draftLayoutMath';
@@ -82,5 +85,31 @@ describe('in-place prompt expansion', () => {
     expect(computePromptFieldHeight(true, 42)).toBe(EXPANDED_PROMPT_MIN_HEIGHT);
     expect(computePromptFieldHeight(true, 100)).toBe(106);
     expect(computePromptFieldHeight(true, 260)).toBe(EXPANDED_PROMPT_MAX_HEIGHT);
+  });
+});
+
+describe('draft motion', () => {
+  it('lands on the top match after multiple rotations, even with a single result', () => {
+    for (let length = 2; length <= 6; length++) {
+      const { steps } = reelMotion(0, length);
+      expect(steps).toBeGreaterThanOrEqual(3 * length - 1);
+      expect(steps % length).toBe(length - 1);
+    }
+  });
+
+  it('staggers landings and ingredients while bounding the delay for long meals', () => {
+    expect(reelMotion(1, 2).duration).toBeGreaterThan(reelMotion(0, 6).duration);
+    expect(reelMotion(30, 6).duration).toBeLessThan(2500);
+    expect(ingredientDelay(1)).toBeGreaterThan(ingredientDelay(0));
+    expect(ingredientDelay(30)).toBeLessThan(1000);
+  });
+
+  it('keeps fast results behind live searches and exposes the full trace on landing', () => {
+    const events = [{ kind: 'search' }, { kind: 'search' }, { kind: 'calculate' }, { kind: 'verify' }] as const;
+    expect(liveToolCount(events, 0)).toEqual({ pending: true, count: 2 });
+    expect(liveToolCount(events, 1)).toEqual({ pending: true, count: 2 });
+    expect(liveToolCount(events, 2)).toEqual({ pending: false, count: 4 });
+    expect(liveToolCount(events.slice(2), 0)).toEqual({ pending: false, count: 2 });
+    expect(liveToolCount(events.slice(0, 1), 0).pending).toBe(true);
   });
 });

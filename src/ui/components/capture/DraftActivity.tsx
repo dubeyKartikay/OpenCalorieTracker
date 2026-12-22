@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
-  FadeInDown,
+  cancelAnimation,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withDelay,
   withRepeat,
-  withSequence,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -16,7 +15,8 @@ import type { DraftActivity, DraftTurn, MealCaptureStage } from '../../../ai';
 import type { ActiveCaptureState } from '../../../app/AppRuntimeContext';
 import { hapticLight, hapticMedium, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
-import { LockFlash, SpringPressable, useMicroShake } from './DraftMotion';
+import { DraftReveal, LockFlash, SpringPressable } from './DraftMotion';
+import { liveToolCount, reelMotion } from './draftLayoutMath';
 import { DoopIcon } from '../DoopIcons';
 import { energyValue, number } from '../primitives';
 
@@ -57,94 +57,49 @@ function MatchReel({
   const reduced = useReducedMotion();
   const names = row.candidates ?? [];
   const ready = row.candidates !== null;
-  const spin = live && !reduced && ready && names.length > 0;
-  const [landed, setLanded] = useState(!live || reduced);
+  const animate = live && !reduced;
+  const [landed, setLanded] = useState(false);
   const reportedRef = useRef(false);
-
   const travel = useSharedValue(0);
-  const pop = useSharedValue(1);
-  const kickY = useSharedValue(0);
-  const pulse = useSharedValue(1);
-
+  const done = ready && (!animate || landed);
   const notifyLocked = useCallback(() => {
     if (reportedRef.current) return;
     reportedRef.current = true;
     setLanded(true);
-    if (live) {
-      hapticMedium();
-      pop.set(
-        withSequence(
-          withTiming(0.97, { duration: 42 }),
-          withTiming(1.028, { duration: 105, easing: Easing.out(Easing.cubic) }),
-          withSpring(1, { damping: 14, stiffness: 360, mass: 0.65 }),
-        ),
-      );
-      kickY.set(
-        withSequence(
-          withTiming(2.5, { duration: 42 }),
-          withTiming(-1, { duration: 85 }),
-          withSpring(0, { damping: 15, stiffness: 360, mass: 0.6 }),
-        ),
-      );
-    }
+    if (animate && names.length) hapticMedium();
     onLocked?.();
-  }, [kickY, live, onLocked, pop]);
+  }, [animate, names.length, onLocked]);
 
-  // Subtle monochrome pulse while SQLite lookup is still in flight (candidates === null).
+  // Move a single short strip through the window. The repeated first row makes
+  // every wrap seamless, even while the only known text is the search query.
+  const cycle = [row.query, ...names.slice(0, 5).reverse()];
+  const length = cycle.length;
+  const { duration, steps } = reelMotion(index, length);
   useEffect(() => {
-    if (!live || reduced || ready) {
-      pulse.set(1);
+    if (!animate || reportedRef.current) return;
+    if (!ready) {
+      travel.set(withRepeat(withTiming(1, { duration: 150, easing: Easing.linear }), -1));
+      return () => cancelAnimation(travel);
+    }
+    if (length === 1) {
+      notifyLocked();
       return;
     }
-    pulse.set(
-      withRepeat(
-        withSequence(
-          withTiming(0.35, { duration: 340, easing: Easing.inOut(Easing.quad) }),
-          withTiming(1, { duration: 340, easing: Easing.inOut(Easing.quad) }),
-        ),
-        -1,
-        false,
-      ),
-    );
-  }, [live, pulse, ready, reduced]);
-
-  // Cycle only the query and actual catalog hits (ending on the top hit).
-  const cycles = [row.query, ...names.slice(0, 5).reverse()];
-  const lines = spin ? [...cycles, ...cycles, ...cycles] : [names[0] ?? row.query];
-  const distance = (lines.length - 1) * rowHeight;
-
-  useEffect(() => {
-    if (!ready) return;
-    if (!spin) {
-      if (!reportedRef.current) {
-        reportedRef.current = true;
-        setLanded(true);
-        onLocked?.();
-      }
-      return;
-    }
-    const duration = 540 + Math.min(index, 5) * 170;
-    // Tactile deceleration ticks while the drum spins toward its lock stop.
-    const t1 = setTimeout(() => hapticSelection(), Math.round(duration * 0.34));
-    const t2 = setTimeout(() => hapticSelection(), Math.round(duration * 0.68));
-    travel.set(
-      withTiming(1, { duration, easing: Easing.bezier(0.16, 0.78, 0.22, 1) }, finished => {
-        if (finished) scheduleOnRN(notifyLocked);
-      }),
-    );
+    // Maintain speed through most of the run, then brake into the top match.
+    travel.set(0);
+    travel.set(withTiming(steps, { duration, easing: Easing.bezier(0.32, 0.4, 0.72, 1) }, finished => {
+      if (finished) scheduleOnRN(notifyLocked);
+    }));
+    const tick = setTimeout(hapticSelection, duration - 170);
     return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
+      clearTimeout(tick);
+      cancelAnimation(travel);
     };
-  }, [ready, spin, travel, index, notifyLocked, onLocked]);
+  }, [animate, duration, length, notifyLocked, ready, steps, travel]);
 
-  const reelStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -distance * travel.value }] }));
-  const rowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: kickY.value }, { scale: pop.value }],
+  const reelStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -(travel.value % length) * rowHeight }],
   }));
-  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
-
-  const done = ready && (!spin || landed);
   const results = !names.length ? 'No matches' : names.length === 1 ? '1 match' : names.length + ' matches';
 
   return (
@@ -155,53 +110,45 @@ function MatchReel({
         styles.row,
         styles.slot,
         done ? (names.length ? styles.hit : styles.empty) : styles.spinning,
-        rowStyle,
       ]}
     >
       {done && names.length > 0 ? (
         <DoopIcon name="check" size={14} color={colors.success} />
       ) : (
-        <Animated.Text style={[styles.glyph, pulseStyle]}>▸</Animated.Text>
+        <Text style={styles.glyph}>▸</Text>
       )}
       <View style={styles.window}>
-        <Animated.View style={reelStyle}>
-          {lines.map((line, i) => (
-            <Text key={i} numberOfLines={1} style={[styles.candidate, done && styles.selected]}>
-              {line}
-            </Text>
-          ))}
-        </Animated.View>
+        {done ? (
+          <Text numberOfLines={1} style={[styles.candidate, styles.selected]}>{names[0] ?? row.query}</Text>
+        ) : (
+          <Animated.View style={reelStyle}>
+            {[...cycle, row.query].map((line, i) => (
+              <Text key={i} numberOfLines={1} style={styles.candidate}>{line}</Text>
+            ))}
+          </Animated.View>
+        )}
       </View>
       <Text style={[styles.meta, { color: done ? (names.length ? colors.success : colors.muted) : colors.accent }]}>
         {done ? results : 'scanning'}
       </Text>
-      {spin && landed && <LockFlash tint={colors.success} />}
+      {animate && landed && names.length > 0 && <LockFlash tint={colors.success} />}
     </Animated.View>
   );
 }
 
-function Tool({ event, unit, live }: { event: DraftActivity; unit: Unit; live: boolean }) {
+function Tool({ event, unit, live, onSearchDone }: { event: DraftActivity; unit: Unit; live: boolean; onSearchDone?: (() => void) | undefined }) {
   const reduced = useReducedMotion();
   const [lockedCount, setLockedCount] = useState(0);
   const totalRows = event.kind === 'search' ? event.rows.length : 0;
   const searching = event.kind === 'search' && event.rows.some(row => row.candidates === null);
   const allReelsLanded = event.kind !== 'search' || !live || reduced || (!searching && lockedCount >= totalRows);
-  const prevLandedRef = useRef(allReelsLanded);
-  const { animatedStyle: thumpStyle, triggerThump } = useMicroShake();
-
+  const reported = useRef(false);
   useEffect(() => {
-    if (!live || reduced) return;
-    if (event.kind !== 'search') {
-      hapticLight();
-      triggerThump(0.75);
-      return;
-    }
-    if (allReelsLanded && !prevLandedRef.current) {
-      prevLandedRef.current = true;
-      hapticMedium();
-      triggerThump(0.9);
-    }
-  }, [allReelsLanded, event.kind, live, reduced, triggerThump]);
+    if (!live || reduced || reported.current || !allReelsLanded) return;
+    reported.current = true;
+    if (event.kind === 'search') onSearchDone?.();
+    else hapticLight();
+  }, [allReelsLanded, event.kind, live, onSearchDone, reduced]);
 
   const handleReelLocked = useCallback(() => {
     setLockedCount(count => count + 1);
@@ -223,10 +170,8 @@ function Tool({ event, unit, live }: { event: DraftActivity; unit: Unit; live: b
   const dotColor = active ? colors.accent : colors.success;
 
   return (
-    <Animated.View
-      {...(live && !reduced ? { entering: FadeInDown.duration(200).easing(Easing.bezier(0.22, 1.3, 0.4, 1)) } : {})}
-    >
-      <Animated.View style={[styles.tool, thumpStyle]}>
+    <ToolReveal live={live}>
+      <View style={styles.tool}>
         <View style={styles.row}>
           <View style={[styles.dot, { backgroundColor: dotColor }]} />
           <Text style={styles.toolName}>{name}</Text>
@@ -252,13 +197,56 @@ function Tool({ event, unit, live }: { event: DraftActivity; unit: Unit; live: b
           </View>
         )}
         {live && !reduced && event.kind !== 'search' && <LockFlash tint={colors.success} />}
-      </Animated.View>
+      </View>
+    </ToolReveal>
+  );
+}
+
+// Grow the feed by the measured card height so the status row glides with it.
+function ToolReveal({ live, children }: { live: boolean; children: ReactNode }) {
+  const reduced = useReducedMotion();
+  const height = useSharedValue(0);
+  const style = useAnimatedStyle(() => ({ height: height.value, overflow: 'hidden' }));
+  if (!live || reduced) return <View style={styles.toolSpace}>{children}</View>;
+  return (
+    <Animated.View style={style}>
+      <View style={styles.toolSpace} onLayout={event => {
+        height.set(withTiming(event.nativeEvent.layout.height, { duration: 340, easing: Easing.inOut(Easing.cubic) }));
+      }}>
+        <DraftReveal duration={380}>{children}</DraftReveal>
+      </View>
     </Animated.View>
   );
 }
 
-function Trace({ activity, unit, live = false }: { activity: DraftActivity[]; unit: Unit; live?: boolean }) {
-  return activity.map((event, i) => <Tool key={i} event={event} unit={unit} live={live} />);
+function Trace({ activity, unit, live = false, onFinished }: {
+  activity: DraftActivity[];
+  unit: Unit;
+  live?: boolean;
+  onFinished?: (() => void) | undefined;
+}) {
+  const reduced = useReducedMotion();
+  const [settled, setSettled] = useState(0);
+  const onSearchDone = useCallback(() => setSettled(count => count + 1), []);
+  const { pending, count } = live && !reduced
+    ? liveToolCount(activity, settled)
+    : { pending: false, count: activity.length };
+  const opacity = useSharedValue(1);
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  useEffect(() => {
+    if (!onFinished || pending) return;
+    opacity.set(withDelay(430, withTiming(0, { duration: 240 }, finished => {
+      if (finished) scheduleOnRN(onFinished);
+    })));
+    return () => cancelAnimation(opacity);
+  }, [onFinished, opacity, pending]);
+  return (
+    <Animated.View style={style}>
+      {activity.slice(0, count).map((event, i) => (
+        <Tool key={i} event={event} unit={unit} live={live} onSearchDone={onSearchDone} />
+      ))}
+    </Animated.View>
+  );
 }
 
 function Prompt({ text }: { text: string }) {
@@ -279,23 +267,25 @@ export function Turn({ turn, unit }: { turn: DraftTurn; unit: Unit }) {
     <View style={styles.group}>
       <Prompt text={turn.text} />
       {!!turn.activity.length && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          onPress={() => {
-            hapticSelection();
-            setOpen(!open);
-          }}
-          style={({ pressed }) => [styles.row, styles.summary, pressed && styles.pressed]}
-        >
-          <Text style={styles.summaryStar}>✳</Text>
-          <Text style={[styles.meta, styles.fill]}>
-            {summary}{hits ? ' · ' + hits + (hits === 1 ? ' match' : ' matches') : ''} · {(turn.elapsedMs / 1000).toFixed(1)}s
-          </Text>
-          <DoopIcon name={open ? 'chevronDown' : 'chevronRight'} size={14} color={colors.muted} />
-        </Pressable>
+        <DraftReveal duration={340}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            onPress={() => {
+              hapticSelection();
+              setOpen(!open);
+            }}
+            style={({ pressed }) => [styles.row, styles.summary, pressed && styles.pressed]}
+          >
+            <Text style={styles.summaryStar}>✳</Text>
+            <Text style={[styles.meta, styles.fill]}>
+              {summary}{hits ? ' · ' + hits + (hits === 1 ? ' match' : ' matches') : ''} · {(turn.elapsedMs / 1000).toFixed(1)}s
+            </Text>
+            <DoopIcon name={open ? 'chevronDown' : 'chevronRight'} size={14} color={colors.muted} />
+          </Pressable>
+        </DraftReveal>
       )}
-      {open && <Trace activity={turn.activity} unit={unit} />}
+      {open && <DraftReveal><Trace activity={turn.activity} unit={unit} /></DraftReveal>}
     </View>
   );
 }
@@ -357,15 +347,16 @@ export interface AICaptureLoadingCardProps {
   capture: ActiveCaptureState;
   unit: Unit;
   onCancel?: () => void;
+  onFinished?: (() => void) | undefined;
 }
-export function AICaptureLoadingCard({ capture, unit, onCancel }: AICaptureLoadingCardProps) {
+export function AICaptureLoadingCard({ capture, unit, onCancel, onFinished }: AICaptureLoadingCardProps) {
   return (
     <View style={styles.group}>
       {capture.imageDataUrl && (
-        <Image source={{ uri: capture.imageDataUrl }} accessibilityLabel="Meal photo" style={styles.photo} />
+        <DraftReveal><Image source={{ uri: capture.imageDataUrl }} accessibilityLabel="Meal photo" style={styles.photo} /></DraftReveal>
       )}
-      <Prompt text={capture.text} />
-      <Trace activity={capture.activity} unit={unit} live />
+      {!!capture.text.trim() && <DraftReveal duration={300}><Prompt text={capture.text} /></DraftReveal>}
+      <Trace activity={capture.activity} unit={unit} live onFinished={onFinished} />
       {onCancel && <DraftStatus capture={capture} onCancel={onCancel} />}
     </View>
   );
@@ -424,6 +415,7 @@ const styles = StyleSheet.create({
   },
   verb: { ...fontFace('bold'), color: colors.ink, fontSize: 13.5, flex: 1 },
   meta: { fontFamily: mono, ...tabularNums, fontSize: 11, color: colors.muted },
+  toolSpace: { paddingTop: 7, flexShrink: 0 },
   tool: {
     gap: 6,
     overflow: 'hidden',
