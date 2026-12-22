@@ -14,7 +14,7 @@ import { hapticMedium, hapticWarning } from '../../haptics';
 import { colors, fontFace, radius } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
 import { ErrorMessage } from '../primitives';
-import { AICaptureLoadingCard, Turn } from './DraftActivity';
+import { AICaptureLoadingCard, DraftStatus, Turn } from './DraftActivity';
 import { DraftButtonFill, SpringPressable, useMicroShake } from './DraftMotion';
 import { MealActiveDraftBlock, isDraftForMeal } from './MealDraftSection';
 import type { MealInlineComposerController } from './MealInlineComposer';
@@ -75,7 +75,7 @@ export function MealConversation({
     if (!modeProgress) return {};
     const p = modeProgress.value;
     return {
-      opacity: interpolate(p, [0.22, 0.92], [0, 1], Extrapolation.CLAMP),
+      opacity: interpolate(p, [0.48, 0.96], [0, 1], Extrapolation.CLAMP),
       transform: [
         { translateY: reduced ? 0 : interpolate(p, [0, 1], [22, 0], Extrapolation.CLAMP) },
       ],
@@ -98,7 +98,7 @@ export function MealConversation({
   return (
     <View style={styles.body} onLayout={e => setAvailable(e.nativeEvent.layout.height)}>
       <Animated.View style={[styles.body, feedTransitionStyle]}>
-        <ScrollView ref={feed} style={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        <ScrollView ref={feed} style={capture ? styles.activityFeed : styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {draft?.turns.map((turn, index) => <Turn key={index} turn={turn} unit={unit} />)}
           {capture ? <AICaptureLoadingCard capture={capture} unit={unit} /> : draft ? (
             <Animated.View
@@ -117,23 +117,13 @@ export function MealConversation({
             </Animated.View>
           ) : null}
         </ScrollView>
+        {capture && <DraftStatus capture={capture} onCancel={activeDraft.cancelCapture} />}
       </Animated.View>
       <Animated.View style={dockShakeStyle}>
         <ErrorMessage message={visibleError} />
       </Animated.View>
       <Animated.View style={dockTransitionStyle}>
-        {capture ? (
-          <View style={styles.stopBar}>
-            <SpringPressable
-              accessibilityRole="button"
-              accessibilityLabel="Cancel AI analysis"
-              style={styles.stopBtn}
-              onPress={activeDraft.cancelCapture}
-            >
-              <Text style={styles.stopLabel}>■ Stop</Text>
-            </SpringPressable>
-          </View>
-        ) : draft ? (
+        {!capture && draft ? (
           <View style={[styles.dock, focused && styles.dockFocused]}>
             <TextInput
               ref={node => {
@@ -195,18 +185,7 @@ const styles = StyleSheet.create({
   input: { ...fontFace(), fontSize: 16, lineHeight: 23, color: colors.ink, paddingHorizontal: 4, paddingVertical: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   mic: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
-  stopBar: { flexDirection: 'row', justifyContent: 'flex-end', paddingVertical: 10 },
-  stopBtn: {
-    minHeight: 40,
-    paddingHorizontal: 16,
-    borderRadius: radius.full,
-    backgroundColor: colors.danger + '1c',
-    borderWidth: 1,
-    borderColor: colors.danger + '77',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stopLabel: { ...fontFace('bold'), color: colors.danger, fontSize: 13 },
+  activityFeed: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   saved: { ...fontFace(), color: colors.success, fontSize: 13, textAlign: 'center', paddingBottom: 8 },
   submit: {
     marginLeft: 'auto',

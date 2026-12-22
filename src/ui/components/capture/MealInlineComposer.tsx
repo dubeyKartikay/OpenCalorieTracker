@@ -21,7 +21,6 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { AICaptureLoadingCard } from './DraftCards';
 import { DraftButtonFill, SpringPressable } from './DraftMotion';
 import { MealConversation } from './MealConversation';
 import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
@@ -1015,7 +1014,7 @@ export function MealComposerField({
     if (!modeProgress) return {};
     const p = modeProgress.value;
     return {
-      opacity: interpolate(p, [0, 0.58], [1, 0], Extrapolation.CLAMP),
+      opacity: interpolate(p, [0, 0.48], [1, 0], Extrapolation.CLAMP),
       transform: [
         { translateY: reducedMotion ? 0 : interpolate(p, [0, 1], [0, -18], Extrapolation.CLAMP) },
         { scale: reducedMotion ? 1 : interpolate(p, [0, 1], [1, 0.985], Extrapolation.CLAMP) },
@@ -1047,23 +1046,13 @@ export function MealComposerField({
       : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
     : prompt?.message ?? 'No local matches.';
 
-  const capturingForMeal = activeDraft.capturing
-    && activeDraft.capturing.meal === meal
-    && activeDraft.capturing.date === date
-    ? activeDraft.capturing
-    : null;
-
   const resume = !photo && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date;
   const prominent = !!photo || suggestDraft(liveQuery, [...yoursMatches, ...databaseMatches],
     searchPending || !!search.error || !!search.failedPackIds.length);
 
   const [inputContentHeight, setInputContentHeight] = useState(COMPACT_PROMPT_HEIGHT);
-  const [wasExpanded, setWasExpanded] = useState(false);
   const effectiveContentHeight = description ? inputContentHeight : COMPACT_PROMPT_HEIGHT;
-  const expandedField = shouldExpandPromptField(description, effectiveContentHeight, prominent, wasExpanded);
-  if (expandedField !== wasExpanded) {
-    setWasExpanded(expandedField);
-  }
+  const expandedField = shouldExpandPromptField(description, effectiveContentHeight);
   const targetFieldHeight = computePromptFieldHeight(expandedField, effectiveContentHeight);
   const animatedFieldHeight = useSharedValue(targetFieldHeight);
   useEffect(() => {
@@ -1243,13 +1232,7 @@ export function MealComposerField({
     </>
   );
 
-  const inner = capturingForMeal ? (
-    <AICaptureLoadingCard
-      unit={unit}
-      capture={capturingForMeal}
-      onCancel={activeDraft.cancelCapture}
-    />
-  ) : (
+  const inner = (
     <>
       <Animated.View style={[styles.fieldRow, fill && styles.fieldRowFill, searchBarTransitionStyle]}>
         <Pressable accessibilityRole="button" accessibilityLabel={`Close ${meal} input`} disabled={blocked} onPress={closeField} style={[styles.circle, styles.closeCircle, styles.fieldTopAction]}><DoopIcon name="close" size={15} color={colors.muted} /></Pressable>
@@ -1266,10 +1249,11 @@ export function MealComposerField({
                 if (active) inputRef.current = node;
               }}
               multiline
+              {...(Platform.OS === 'web' ? { numberOfLines: 1 } : {})}
               submitBehavior="newline"
               textAlignVertical="top"
               accessibilityLabel={`Add food to ${meal}`}
-              placeholder={fill ? `Search food or describe ${meal.toLowerCase()}` : meal}
+              placeholder={fill ? 'Search food…' : meal}
               placeholderTextColor={colors.muted}
               selectionColor={colors.accent}
               value={description}
@@ -1356,17 +1340,19 @@ export function MealComposerStage({
   const [measuredOverlap, setMeasuredOverlap] = useState(0);
   const [mounted, setMounted] = useState(visible);
   const [prevVisible, setPrevVisible] = useState(visible);
-  const [settledConversation, setSettledConversation] = useState(composer.conversation);
   const [backPillWidth, setBackPillWidth] = useState(88);
   const [latchedMeal, setLatchedMeal] = useState<string>(composer.fieldMeal ?? 'Breakfast');
   const progress = useSharedValue(visible ? 1 : 0);
-  const modeProgress = useSharedValue(composer.conversation ? 1 : 0);
   const isCapturingStage = Boolean(
     composer.activeDraft.capturing
     && composer.activeDraft.capturing.meal === latchedMeal
     && composer.activeDraft.capturing.date === composer.date,
   );
-  const backVisible = composer.conversation && !isCapturingStage;
+  // The conversation owns the only live view, including while search is animating out.
+  const inConversation = composer.conversation || isCapturingStage;
+  const [settledConversation, setSettledConversation] = useState(inConversation);
+  const modeProgress = useSharedValue(inConversation ? 1 : 0);
+  const backVisible = inConversation && !isCapturingStage;
   const backProgress = useSharedValue(backVisible ? 1 : 0);
   const wasVisibleRef = useRef(visible);
 
@@ -1415,10 +1401,10 @@ export function MealComposerStage({
   if (visible !== prevVisible) {
     setPrevVisible(visible);
     if (visible) {
-      setSettledConversation(composer.conversation);
+      setSettledConversation(inConversation);
     }
-  } else if (reducedMotion && settledConversation !== composer.conversation) {
-    setSettledConversation(composer.conversation);
+  } else if (reducedMotion && settledConversation !== inConversation) {
+    setSettledConversation(inConversation);
   }
   if (visible && !mounted) {
     setMounted(true);
@@ -1429,7 +1415,7 @@ export function MealComposerStage({
   useEffect(() => {
     const opening = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
-    const target = composer.conversation ? 1 : 0;
+    const target = inConversation ? 1 : 0;
     if (opening || reducedMotion) {
       modeProgress.set(target);
       return;
@@ -1444,7 +1430,7 @@ export function MealComposerStage({
         },
       ),
     );
-  }, [composer.conversation, modeProgress, reducedMotion, visible]);
+  }, [inConversation, modeProgress, reducedMotion, visible]);
 
   useEffect(() => {
     if (visible) {
@@ -1510,8 +1496,8 @@ export function MealComposerStage({
 
   if (!mounted) return null;
 
-  const showSearch = !composer.conversation || !settledConversation;
-  const showChat = composer.conversation || settledConversation;
+  const showSearch = !inConversation || !settledConversation;
+  const showChat = inConversation || settledConversation;
   const keyboardOverlap =
     !composer.voiceSession.active && !isCapturingStage
       ? measuredOverlap
@@ -1570,16 +1556,16 @@ export function MealComposerStage({
               <View style={styles.stageTitleStack}>
                 <Animated.Text
                   numberOfLines={1}
-                  accessibilityRole={composer.conversation ? undefined : 'header'}
-                  accessibilityElementsHidden={composer.conversation}
+                  accessibilityRole={inConversation ? undefined : 'header'}
+                  accessibilityElementsHidden={inConversation}
                   style={[styles.stageTitle, searchTitleStyle]}
                 >
                   {`Adding to ${latchedMeal}`}
                 </Animated.Text>
                 <Animated.Text
                   numberOfLines={1}
-                  accessibilityRole={composer.conversation ? 'header' : undefined}
-                  accessibilityElementsHidden={!composer.conversation}
+                  accessibilityRole={inConversation ? 'header' : undefined}
+                  accessibilityElementsHidden={!inConversation}
                   style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
                 >
                   {latchedMeal}
@@ -1594,9 +1580,9 @@ export function MealComposerStage({
         <View style={styles.stageBody}>
           {showSearch && (
             <View
-              pointerEvents={composer.conversation ? 'none' : 'auto'}
-              accessibilityElementsHidden={composer.conversation}
-              importantForAccessibility={composer.conversation ? 'no-hide-descendants' : 'auto'}
+              pointerEvents={inConversation ? 'none' : 'auto'}
+              accessibilityElementsHidden={inConversation}
+              importantForAccessibility={inConversation ? 'no-hide-descendants' : 'auto'}
               style={styles.modePane}
             >
               <MealComposerField
@@ -1604,23 +1590,23 @@ export function MealComposerStage({
                 meal={latchedMeal}
                 entries={entries}
                 fill
-                active={!composer.conversation}
+                active={!inConversation}
                 modeProgress={modeProgress}
               />
             </View>
           )}
           {showChat && (
             <View
-              pointerEvents={composer.conversation ? 'auto' : 'none'}
-              accessibilityElementsHidden={!composer.conversation}
-              importantForAccessibility={composer.conversation ? 'auto' : 'no-hide-descendants'}
+              pointerEvents={inConversation ? 'auto' : 'none'}
+              accessibilityElementsHidden={!inConversation}
+              importantForAccessibility={inConversation ? 'auto' : 'no-hide-descendants'}
               style={styles.modePane}
             >
               <MealConversation
                 composer={composer}
                 meal={latchedMeal}
                 entries={entries}
-                active={composer.conversation}
+                active={inConversation}
                 modeProgress={modeProgress}
               />
             </View>
@@ -1702,6 +1688,8 @@ const styles = StyleSheet.create({
   },
   mealInput: {
     ...fontFace('semibold'),
+    // Let the browser measure wrapped rows without a second focus ring inside the field.
+    ...(Platform.OS === 'web' ? { fieldSizing: 'content', outline: 'none' } : {}),
     width: '100%',
     minHeight: COMPACT_PROMPT_HEIGHT,
     maxHeight: 160,

@@ -6,44 +6,10 @@ export const EXPANDED_PROMPT_MIN_HEIGHT = 76;
 export const EXPANDED_PROMPT_MAX_HEIGHT = 160;
 const WRAP_HEIGHT_THRESHOLD = 52;
 
-const CONNECTOR_RE = /\b(with|and|plus)\b/i;
-const DELIMITER_RE = /\S\s*[,+&]\s*\S/;
-const QUANTITY_RE = /\b\d+(?:\.\d+)?\s*(?:g|kg|ml|l|oz|lb|cup|cups|bowl|bowls|slice|slices|piece|pieces|roti|rotis|egg|eggs|biscuit|biscuits|tsp|tbsp|serving|servings|katori|plate|plates|glass|glasses)?\b/gi;
-
-/** Detect multi-food or sentence-like prompts that benefit from an expanded multiline editor. */
-export function looksLikeDescriptivePrompt(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  if (text.includes('\n')) return true;
-  if (trimmed.length >= 34) return true;
-  if (DELIMITER_RE.test(trimmed)) return true;
-  const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length >= 3 && CONNECTOR_RE.test(trimmed)) return true;
-  const quantities = trimmed.match(QUANTITY_RE);
-  if (quantities && quantities.length >= 2) return true;
-  return false;
-}
-
-/**
- * Decide when the single top meal field should grow in place into a multiline editor.
- * Never submits or disables local search — it only gives comfortable editing space when
- * the prompt wraps, contains a newline, or looks like a meal description.
- */
-export function shouldExpandPromptField(
-  text: string,
-  contentHeight: number,
-  suggested: boolean,
-  alreadyExpanded: boolean,
-): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  if (text.includes('\n')) return true;
-  if (contentHeight >= WRAP_HEIGHT_THRESHOLD) return true;
-  if (suggested) return true;
-  if (looksLikeDescriptivePrompt(trimmed)) return true;
-  // Hysteresis: stay comfortably expanded while editing until cleared or shortened to a brief single token.
-  if (alreadyExpanded && (trimmed.length >= 12 || /\s/.test(trimmed))) return true;
-  return false;
+// The draft suggestion affects the action only. Give the editor more space only
+// when its contents occupy another line, and shrink again after a deletion.
+export function shouldExpandPromptField(text: string, contentHeight: number): boolean {
+  return text.includes('\n') || (text.trim().length > 0 && Number.isFinite(contentHeight) && contentHeight >= WRAP_HEIGHT_THRESHOLD);
 }
 
 /** Target height for the in-place growing top field, bounded so results stay visible underneath. */

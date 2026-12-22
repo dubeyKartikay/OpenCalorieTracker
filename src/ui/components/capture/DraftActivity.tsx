@@ -16,7 +16,7 @@ import type { DraftActivity, DraftTurn, MealCaptureStage } from '../../../ai';
 import type { ActiveCaptureState } from '../../../app/AppRuntimeContext';
 import { hapticLight, hapticMedium, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
-import { LockFlash, useMicroShake } from './DraftMotion';
+import { LockFlash, SpringPressable, useMicroShake } from './DraftMotion';
 import { DoopIcon } from '../DoopIcons';
 import { energyValue, number } from '../primitives';
 
@@ -300,7 +300,7 @@ export function Turn({ turn, unit }: { turn: DraftTurn; unit: Unit }) {
   );
 }
 
-function LiveStatus({ capture }: { capture: ActiveCaptureState }) {
+export function DraftStatus({ capture, onCancel }: { capture: ActiveCaptureState; onCancel: () => void }) {
   const reduced = useReducedMotion();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -317,27 +317,38 @@ function LiveStatus({ capture }: { capture: ActiveCaptureState }) {
   const sweep = ((frame % 20) / 19) * (label.length + 8) - 4;
 
   return (
-    <View
-      style={[styles.row, styles.status]}
-      accessible
-      accessibilityLiveRegion="polite"
-      accessibilityLabel={capture.stage === 'extracting' ? 'Cooking' : stageLabels[capture.stage]}
-    >
-      <Text style={styles.star}>{reduced ? '✳' : starburstFrames[frame % starburstFrames.length]}</Text>
-      <Text style={styles.verb}>
-        {reduced
-          ? label
-          : Array.from(label, (char, index) => {
-            const distance = Math.abs(sweep - index);
-            const color = distance < 0.9
-              ? '#ffffff'
-              : distance < 2.2
-                ? colors.ink
-                : colors.muted;
-            return <Text key={index} style={{ color }}>{char}</Text>;
-          })}
-      </Text>
-      <Text style={styles.meta}>{(elapsed / 1000).toFixed(reduced ? 0 : 1)}s</Text>
+    <View style={[styles.row, styles.status]}>
+      <View
+        style={[styles.row, styles.fill]}
+        accessible
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={capture.stage === 'extracting' ? 'Cooking' : stageLabels[capture.stage]}
+      >
+        <Text style={styles.star}>{reduced ? '✳' : starburstFrames[frame % starburstFrames.length]}</Text>
+        <Text style={styles.verb}>
+          {reduced
+            ? label
+            : Array.from(label, (char, index) => {
+              const distance = Math.abs(sweep - index);
+              const color = distance < 0.9
+                ? '#ffffff'
+                : distance < 2.2
+                  ? colors.ink
+                  : colors.muted;
+              return <Text key={index} style={{ color }}>{char}</Text>;
+            })}
+        </Text>
+        <Text style={styles.meta}>{(elapsed / 1000).toFixed(reduced ? 0 : 1)}s</Text>
+      </View>
+      <SpringPressable
+        accessibilityRole="button"
+        accessibilityLabel="Stop drafting"
+        onPress={() => { hapticSelection(); onCancel(); }}
+        style={styles.stop}
+      >
+        <View style={styles.stopIcon} />
+        <Text style={styles.stopLabel}>Stop</Text>
+      </SpringPressable>
     </View>
   );
 }
@@ -350,17 +361,12 @@ export interface AICaptureLoadingCardProps {
 export function AICaptureLoadingCard({ capture, unit, onCancel }: AICaptureLoadingCardProps) {
   return (
     <View style={styles.group}>
-      {onCancel && (
-        <Pressable accessibilityRole="button" style={styles.cancel} onPress={onCancel}>
-          <Text style={styles.meta}>Cancel</Text>
-        </Pressable>
-      )}
       {capture.imageDataUrl && (
         <Image source={{ uri: capture.imageDataUrl }} accessibilityLabel="Meal photo" style={styles.photo} />
       )}
       <Prompt text={capture.text} />
       <Trace activity={capture.activity} unit={unit} live />
-      <LiveStatus capture={capture} />
+      {onCancel && <DraftStatus capture={capture} onCancel={onCancel} />}
     </View>
   );
 }
@@ -401,9 +407,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   status: {
-    paddingHorizontal: 11,
-    minHeight: 40,
-    borderRadius: radius.r12,
+    paddingLeft: 12,
+    paddingRight: 5,
+    paddingVertical: 5,
+    borderRadius: radius.r16,
     borderWidth: 1,
     backgroundColor: colors.surface,
     borderColor: colors.hairline,
@@ -468,6 +475,12 @@ const styles = StyleSheet.create({
   window: { height: rowHeight, overflow: 'hidden', flex: 1 },
   candidate: { fontFamily: mono, fontSize: 12, height: rowHeight, lineHeight: rowHeight, color: colors.muted },
   selected: { fontWeight: '700', color: colors.ink },
-  cancel: { alignSelf: 'flex-end', padding: 10 },
+  stop: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
+    minHeight: 44, paddingHorizontal: 14, borderRadius: radius.r12,
+    backgroundColor: colors.raised, borderWidth: 1, borderColor: colors.border,
+  },
+  stopIcon: { width: 11, height: 11, borderRadius: 3, backgroundColor: colors.ink },
+  stopLabel: { ...fontFace('bold'), color: colors.ink, fontSize: 13 },
   pressed: { opacity: 0.72 },
 });

@@ -6,7 +6,6 @@ import {
   EXPANDED_PROMPT_MAX_HEIGHT,
   EXPANDED_PROMPT_MIN_HEIGHT,
   formatExpandedCertaintyLine,
-  looksLikeDescriptivePrompt,
   shouldExpandPromptField,
   suggestDraft,
 } from '../draftLayoutMath';
@@ -58,29 +57,25 @@ describe('AI handoff', () => {
 });
 
 describe('in-place prompt expansion', () => {
-  it('keeps short single-food lookups compact', () => {
-    expect(looksLikeDescriptivePrompt('roti')).toBe(false);
-    expect(looksLikeDescriptivePrompt('chicken breast')).toBe(false);
-    expect(looksLikeDescriptivePrompt('200 kcal')).toBe(false);
-    expect(shouldExpandPromptField('roti', 42, false, false)).toBe(false);
-    expect(computePromptFieldHeight(false, 42)).toBe(COMPACT_PROMPT_HEIGHT);
+  it('keeps a single line compact even when the AI action is highlighted', () => {
+    expect(suggestDraft('corn chips', [], false)).toBe(true);
+    for (const query of ['roti', 'corn chips', 'chicken breast', '200 kcal', 'roti, dal', 'chai with biscuit']) {
+      expect(shouldExpandPromptField(query, 44)).toBe(false);
+    }
+    expect(computePromptFieldHeight(false, 44)).toBe(COMPACT_PROMPT_HEIGHT);
   });
 
-  it('expands in place for meal descriptions, wrapped text, and newlines', () => {
-    expect(looksLikeDescriptivePrompt('chai with biscuit')).toBe(true);
-    expect(looksLikeDescriptivePrompt('2 rotis, 1 bowl dal')).toBe(true);
-    expect(looksLikeDescriptivePrompt('2 eggs 1 toast')).toBe(true);
-    expect(shouldExpandPromptField('chai with biscuit', 42, false, false)).toBe(true);
-    expect(shouldExpandPromptField('roti\ndal', 42, false, false)).toBe(true);
-    expect(shouldExpandPromptField('short', 64, false, false)).toBe(true);
-    expect(shouldExpandPromptField('chai biscuit', 42, true, false)).toBe(true);
+  it('expands for actual wrapping or an explicit line break including a trailing return', () => {
+    expect(shouldExpandPromptField('chai with biscuit', 64)).toBe(true);
+    expect(shouldExpandPromptField('chai\n', 44)).toBe(true);
+    expect(shouldExpandPromptField('chai\nbiscuit', 44)).toBe(true);
   });
 
-  it('holds expansion with hysteresis while editing and collapses when cleared', () => {
-    expect(shouldExpandPromptField('masala chai', 42, false, true)).toBe(true);
-    expect(shouldExpandPromptField('', 42, false, true)).toBe(false);
-    expect(shouldExpandPromptField('   ', 42, false, true)).toBe(false);
-    expect(shouldExpandPromptField('chai', 42, false, true)).toBe(false);
+  it('shrinks when edits bring the text back to one line', () => {
+    expect(shouldExpandPromptField('masala chai', 64)).toBe(true);
+    expect(shouldExpandPromptField('masala chai', 42)).toBe(false);
+    expect(shouldExpandPromptField('', 64)).toBe(false);
+    expect(shouldExpandPromptField('   ', 64)).toBe(false);
   });
 
   it('bounds expanded height cleanly between min and max', () => {
