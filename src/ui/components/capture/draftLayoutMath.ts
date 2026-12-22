@@ -53,7 +53,7 @@ export function formatExpandedCertaintyLine(options: {
 
 // Travel is in rows. The last entry of every revolution is the best catalog hit.
 export function reelMotion(index: number, cycleLength: number) {
-  const duration = 1240 + Math.min(index, 5) * 210;
+  const duration = 1490 + Math.min(index, 5) * 180;
   const revolutions = Math.max(3, Math.round(duration / (66 * cycleLength)));
   return { duration, steps: revolutions * cycleLength - 1 };
 }

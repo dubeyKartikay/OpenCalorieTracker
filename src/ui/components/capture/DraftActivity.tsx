@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
@@ -170,7 +170,7 @@ function Tool({ event, unit, live, onSearchDone }: { event: DraftActivity; unit:
   const dotColor = active ? colors.accent : colors.success;
 
   return (
-    <ToolReveal live={live}>
+    <DraftReveal enabled={live} duration={200}>
       <View style={styles.tool}>
         <View style={styles.row}>
           <View style={[styles.dot, { backgroundColor: dotColor }]} />
@@ -198,24 +198,7 @@ function Tool({ event, unit, live, onSearchDone }: { event: DraftActivity; unit:
         )}
         {live && !reduced && event.kind !== 'search' && <LockFlash tint={colors.success} />}
       </View>
-    </ToolReveal>
-  );
-}
-
-// Grow the feed by the measured card height so the status row glides with it.
-function ToolReveal({ live, children }: { live: boolean; children: ReactNode }) {
-  const reduced = useReducedMotion();
-  const height = useSharedValue(0);
-  const style = useAnimatedStyle(() => ({ height: height.value, overflow: 'hidden' }));
-  if (!live || reduced) return <View style={styles.toolSpace}>{children}</View>;
-  return (
-    <Animated.View style={style}>
-      <View style={styles.toolSpace} onLayout={event => {
-        height.set(withTiming(event.nativeEvent.layout.height, { duration: 340, easing: Easing.inOut(Easing.cubic) }));
-      }}>
-        <DraftReveal duration={380}>{children}</DraftReveal>
-      </View>
-    </Animated.View>
+    </DraftReveal>
   );
 }
 
@@ -415,8 +398,8 @@ const styles = StyleSheet.create({
   },
   verb: { ...fontFace('bold'), color: colors.ink, fontSize: 13.5, flex: 1 },
   meta: { fontFamily: mono, ...tabularNums, fontSize: 11, color: colors.muted },
-  toolSpace: { paddingTop: 7, flexShrink: 0 },
   tool: {
+    marginTop: 7,
     gap: 6,
     overflow: 'hidden',
     borderWidth: 1,

@@ -104,6 +104,15 @@ describe('draft motion', () => {
     expect(ingredientDelay(30)).toBeLessThan(1000);
   });
 
+  it('opens the next search as soon as it arrives and waits for its own reels', () => {
+    const search = { kind: 'search' } as const;
+    const calculate = { kind: 'calculate' } as const;
+    expect(liveToolCount([search], 1)).toEqual({ count: 1, pending: false });
+    expect(liveToolCount([search, search], 1)).toEqual({ count: 2, pending: true });
+    expect(liveToolCount([search, search, calculate], 1)).toEqual({ count: 2, pending: true });
+    expect(liveToolCount([search, search, calculate], 2)).toEqual({ count: 3, pending: false });
+  });
+
   it('keeps fast results behind live searches and exposes the full trace on landing', () => {
     const events = [{ kind: 'search' }, { kind: 'search' }, { kind: 'calculate' }, { kind: 'verify' }] as const;
     expect(liveToolCount(events, 0)).toEqual({ pending: true, count: 2 });

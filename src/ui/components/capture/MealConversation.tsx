@@ -107,12 +107,12 @@ export function MealConversation({
       <Animated.View style={[styles.body, feedTransitionStyle]}>
         <ScrollView
           ref={feed}
-          style={live ? styles.activityFeed : styles.body}
+          style={styles.body}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           onScrollBeginDrag={() => { follow.current = false; }}
           onContentSizeChange={() => {
-            if (live && follow.current) feed.current?.scrollToEnd({ animated: false });
+            if (live && follow.current) feed.current?.scrollToEnd({ animated: !reduced });
           }}
         >
           {turns?.map((turn, index) => <Turn key={index} turn={turn} unit={unit} />)}
@@ -138,7 +138,7 @@ export function MealConversation({
           ) : null}
         </ScrollView>
         {live && (
-          <Animated.View style={statusStyle} pointerEvents={completed ? 'none' : 'auto'}
+          <Animated.View style={[styles.statusDock, statusStyle]} pointerEvents={completed ? 'none' : 'auto'}
             accessibilityElementsHidden={!!completed} importantForAccessibility={completed ? 'no-hide-descendants' : 'auto'}>
             <DraftReveal duration={300}><DraftStatus capture={live} onCancel={activeDraft.cancelCapture} /></DraftReveal>
           </Animated.View>
@@ -210,7 +210,7 @@ const styles = StyleSheet.create({
   input: { ...fontFace(), fontSize: 16, lineHeight: 23, color: colors.ink, paddingHorizontal: 4, paddingVertical: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   mic: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
-  activityFeed: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+  statusDock: { marginVertical: 8 },
   saved: { ...fontFace(), color: colors.success, fontSize: 13, textAlign: 'center', paddingBottom: 8 },
   submit: {
     marginLeft: 'auto',
