@@ -370,7 +370,7 @@ describe('tool-driven meal drafts', () => {
       request.resolve(call('search_foods', { queries: [{ query: 'roti' }] }));
       await vi.advanceTimersByTimeAsync(10000);
       expect(stages).toEqual(['extracting', 'matching']);
-      expect(onActivity).toHaveBeenCalledExactlyOnceWith({ kind: 'search', rows: [{ query: 'roti', candidates: null }] });
+      expect(onActivity).toHaveBeenCalledExactlyOnceWith({ kind: 'search', tool: 'search_foods', rows: [{ query: 'roti', candidates: null }] });
       lookup.resolve({ yours: [], database: [] });
       await result;
       expect(stages).toEqual(['extracting', 'matching', 'extracting', 'calculating', 'extracting', 'verifying']);

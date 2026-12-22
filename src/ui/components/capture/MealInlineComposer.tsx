@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { BackHandler, Dimensions, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -22,6 +22,7 @@ import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
 import { AICaptureLoadingCard } from './DraftCards';
+import { DraftButtonFill, SpringPressable } from './DraftMotion';
 import { MealConversation } from './MealConversation';
 import { suggestDraft } from './draftLayoutMath';
 import { consumePendingMealInput } from './pendingMealInput';
@@ -859,12 +860,16 @@ export function MealComposerField({
   entries = [],
   onEnsureVisible,
   fill = false,
+  active = true,
+  modeProgress,
 }: {
   composer: MealInlineComposerController;
   meal: string;
   entries?: DiaryEntrySnapshot[] | undefined;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
   fill?: boolean | undefined;
+  active?: boolean | undefined;
+  modeProgress?: SharedValue<number> | undefined;
 }) {
   const {
     date,
@@ -902,6 +907,8 @@ export function MealComposerField({
     saveOfflinePhoto,
   } = composer;
   const { controller } = useAppRuntime();
+  const reducedMotion = useReducedMotion();
+  const localInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { sharedContext, error: sharedError } = useLibrarySharedContext(date, {
     entries,
     enabled: Boolean(liveQuery),
@@ -917,6 +924,37 @@ export function MealComposerField({
     resultsScrollRef.current?.scrollTo({ y: 0, animated: false });
     resultsScrollOffsetRef.current = 0;
   }, [liveQuery]);
+
+  useEffect(() => {
+    if (!active || !composer.fieldMeal || voiceSession.active || photo || expandedFoodKey || blocked) return;
+    const timer = setTimeout(() => {
+      localInputRef.current?.focus();
+    }, reducedMotion ? 0 : 120);
+    return () => clearTimeout(timer);
+  }, [active, blocked, composer.fieldMeal, expandedFoodKey, photo, reducedMotion, voiceSession.active]);
+
+  const searchBarTransitionStyle = useAnimatedStyle(() => {
+    if (!modeProgress) return {};
+    const p = modeProgress.value;
+    return {
+      opacity: interpolate(p, [0, 0.58], [1, 0], Extrapolation.CLAMP),
+      transform: [
+        { translateY: reducedMotion ? 0 : interpolate(p, [0, 1], [0, -18], Extrapolation.CLAMP) },
+        { scale: reducedMotion ? 1 : interpolate(p, [0, 1], [1, 0.985], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+
+  const resultsTransitionStyle = useAnimatedStyle(() => {
+    if (!modeProgress) return {};
+    const p = modeProgress.value;
+    return {
+      opacity: interpolate(p, [0, 0.48], [1, 0], Extrapolation.CLAMP),
+      transform: [
+        { translateY: reducedMotion ? 0 : interpolate(p, [0, 1], [0, -34], Extrapolation.CLAMP) },
+      ],
+    };
+  });
 
   const dismissExpanded = useCallback(() => {
     closeExpandedFood();
@@ -954,7 +992,7 @@ export function MealComposerField({
             </Text>
           </View>
         ) : (
-          <Pressable
+          <SpringPressable
             accessibilityRole="button"
             accessibilityLabel={resume ? 'Resume draft' : 'Draft with AI'}
             disabled={blocked}
@@ -966,9 +1004,10 @@ export function MealComposerField({
             }}
             style={[styles.draftPill, prominent && styles.suggestedPill]}
           >
+            {prominent && <DraftButtonFill triggerKey={prominent ? 'on' : 'off'} />}
             <DoopIcon name="sparkle" size={15} color={prominent ? colors.onAccent : colors.accent} />
-            <Text style={[styles.pillLabel, prominent && { color: colors.onAccent }]}>{resume ? 'Resume draft' : 'Draft with AI'}</Text>
-          </Pressable>
+            <Text style={[styles.pillLabel, prominent && styles.pillLabelProminent]}>{resume ? 'Resume draft' : 'Draft with AI'}</Text>
+          </SpringPressable>
         )}
       </View>
 
@@ -1089,7 +1128,7 @@ export function MealComposerField({
     />
   ) : (
     <>
-      <View style={[styles.fieldRow, fill && styles.fieldRowFill]}>
+      <Animated.View style={[styles.fieldRow, fill && styles.fieldRowFill, searchBarTransitionStyle]}>
         <Pressable accessibilityRole="button" accessibilityLabel={`Close ${meal} input`} disabled={blocked} onPress={closeField} style={[styles.circle, styles.closeCircle]}><DoopIcon name="close" size={15} color={colors.muted} /></Pressable>
         {photo && (
           <Pressable accessibilityRole="button" accessibilityLabel="Remove attached photo" disabled={blocked} onPress={() => setPhoto(null)} style={styles.inlineThumbWrap}>
@@ -1097,15 +1136,17 @@ export function MealComposerField({
           </Pressable>
         )}
         <TextInput
-          ref={inputRef}
-          autoFocus={!!composer.fieldMeal && !voiceSession.active && !photo && !expandedFoodKey}
+          ref={node => {
+            localInputRef.current = node;
+            if (active) inputRef.current = node;
+          }}
           accessibilityLabel={`Add food to ${meal}`}
           placeholder={fill ? `Search food or calories for ${meal}` : meal}
           placeholderTextColor={colors.muted}
           selectionColor={colors.accent}
           value={description}
           onChangeText={changeDescription}
-          editable={!blocked}
+          editable={!blocked && active}
           showSoftInputOnFocus={!voiceSession.active}
           onPressIn={() => {
             if (voiceSession.active) voiceSession.stop();
@@ -1122,25 +1163,27 @@ export function MealComposerField({
           <Pressable accessibilityRole="button" accessibilityLabel="Open camera for meal photo or barcode" disabled={blocked} onPress={() => openCamera(meal)} onLongPress={() => openBarcode(meal)} style={styles.circle}><DoopIcon name="camera" size={19} color={colors.muted} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Dictate meal by voice'} accessibilityState={{ selected: voiceSession.active }} disabled={blocked} onPress={() => voice(meal)} style={[styles.circle, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={40} borderRadius={20} /><DoopIcon name="mic" size={18} color={voiceSession.active ? colors.onAccent : colors.muted} /></Pressable>
         </View>
-      </View>
+      </Animated.View>
 
       {fill ? (
-        <ScrollView
-          ref={resultsScrollRef}
-          scrollEventThrottle={16}
-          onScroll={event => { resultsScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}
-          style={styles.stageResultsScroll}
-          contentContainerStyle={styles.stageResultsContent}
-        >
-          {resultsContent}
-        </ScrollView>
+        <Animated.View style={[styles.stageResultsWrap, resultsTransitionStyle]}>
+          <ScrollView
+            ref={resultsScrollRef}
+            scrollEventThrottle={16}
+            onScroll={event => { resultsScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            style={styles.stageResultsScroll}
+            contentContainerStyle={styles.stageResultsContent}
+          >
+            {resultsContent}
+          </ScrollView>
+        </Animated.View>
       ) : (
-        <View style={styles.typing}>
+        <Animated.View style={[styles.typing, resultsTransitionStyle]}>
           {resultsContent}
-        </View>
+        </Animated.View>
       )}
     </>
   );
@@ -1175,8 +1218,20 @@ export function MealComposerStage({
   const keyboardMetricsRef = useRef<{ height: number; screenY: number }>({ height: 0, screenY: 0 });
   const [measuredOverlap, setMeasuredOverlap] = useState(0);
   const [mounted, setMounted] = useState(visible);
+  const [prevVisible, setPrevVisible] = useState(visible);
+  const [settledConversation, setSettledConversation] = useState(composer.conversation);
+  const [backPillWidth, setBackPillWidth] = useState(88);
   const [latchedMeal, setLatchedMeal] = useState<string>(composer.fieldMeal ?? 'Breakfast');
   const progress = useSharedValue(visible ? 1 : 0);
+  const modeProgress = useSharedValue(composer.conversation ? 1 : 0);
+  const isCapturingStage = Boolean(
+    composer.activeDraft.capturing
+    && composer.activeDraft.capturing.meal === latchedMeal
+    && composer.activeDraft.capturing.date === composer.date,
+  );
+  const backVisible = composer.conversation && !isCapturingStage;
+  const backProgress = useSharedValue(backVisible ? 1 : 0);
+  const wasVisibleRef = useRef(visible);
 
   const updateKeyboardOverlap = useCallback(() => {
     const { height, screenY } = keyboardMetricsRef.current;
@@ -1220,11 +1275,39 @@ export function MealComposerStage({
   if (composer.fieldMeal && composer.fieldMeal !== latchedMeal) {
     setLatchedMeal(composer.fieldMeal);
   }
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      setSettledConversation(composer.conversation);
+    }
+  } else if (reducedMotion && settledConversation !== composer.conversation) {
+    setSettledConversation(composer.conversation);
+  }
   if (visible && !mounted) {
     setMounted(true);
   } else if (!visible && mounted && reducedMotion) {
     setMounted(false);
   }
+
+  useEffect(() => {
+    const opening = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    const target = composer.conversation ? 1 : 0;
+    if (opening || reducedMotion) {
+      modeProgress.set(target);
+      return;
+    }
+    if (!visible) return;
+    modeProgress.set(
+      withTiming(
+        target,
+        { duration: 340, easing: Easing.bezier(0.22, 1, 0.36, 1) },
+        finished => {
+          if (finished) scheduleOnRN(setSettledConversation, target === 1);
+        },
+      ),
+    );
+  }, [composer.conversation, modeProgress, reducedMotion, visible]);
 
   useEffect(() => {
     if (visible) {
@@ -1251,6 +1334,15 @@ export function MealComposerStage({
     );
   }, [mounted, progress, reducedMotion, visible]);
 
+  useEffect(() => {
+    const target = backVisible ? 1 : 0;
+    if (reducedMotion || !visible) {
+      backProgress.set(target);
+      return;
+    }
+    backProgress.set(withTiming(target, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
+  }, [backProgress, backVisible, reducedMotion, visible]);
+
   const stageStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0, 0.35, 1], [0, 0.85, 1], Extrapolation.CLAMP),
     transform: [
@@ -1259,13 +1351,30 @@ export function MealComposerStage({
     ],
   }));
 
+  const backPillStyle = useAnimatedStyle(() => {
+    const p = backProgress.value;
+    return {
+      opacity: interpolate(p, [0.15, 0.88], [0, 1], Extrapolation.CLAMP),
+      transform: [
+        { translateX: reducedMotion ? 0 : interpolate(p, [0, 1], [-16, 0], Extrapolation.CLAMP) },
+        { scale: reducedMotion ? 1 : interpolate(p, [0, 1], [0.92, 1], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+  const headerIdentityStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: interpolate(backProgress.value, [0, 1], [0, backPillWidth + 10], Extrapolation.CLAMP) }],
+  }));
+  const searchTitleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(modeProgress.value, [0, 0.45], [1, 0], Extrapolation.CLAMP),
+  }));
+  const chatTitleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(modeProgress.value, [0.45, 0.95], [0, 1], Extrapolation.CLAMP),
+  }));
+
   if (!mounted) return null;
 
-  const isCapturingStage = Boolean(
-    composer.activeDraft.capturing
-    && composer.activeDraft.capturing.meal === latchedMeal
-    && composer.activeDraft.capturing.date === composer.date,
-  );
+  const showSearch = !composer.conversation || !settledConversation;
+  const showChat = composer.conversation || settledConversation;
   const keyboardOverlap =
     !composer.voiceSession.active && !isCapturingStage
       ? measuredOverlap
@@ -1291,26 +1400,93 @@ export function MealComposerStage({
         ]}
       >
         <View style={styles.stageHeader}>
-          <View style={styles.stageMealWell}>
-            <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
+          <Animated.View
+            pointerEvents={backVisible ? 'auto' : 'none'}
+            accessibilityElementsHidden={!backVisible}
+            importantForAccessibility={backVisible ? 'auto' : 'no-hide-descendants'}
+            onLayout={e => {
+              const w = Math.round(e.nativeEvent.layout.width);
+              if (w > 0 && w !== backPillWidth) setBackPillWidth(w);
+            }}
+            style={[styles.backPillWrap, backPillStyle]}
+          >
+            <SpringPressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to search"
+              disabled={!backVisible}
+              onPress={() => {
+                hapticSelection();
+                composer.setConversation(false);
+              }}
+              style={styles.backPill}
+            >
+              <DoopIcon name="chevronLeft" size={16} color={colors.ink} />
+              <Text style={styles.backPillText}>Search</Text>
+            </SpringPressable>
+          </Animated.View>
+
+          <View style={styles.stageIdentityClip}>
+            <Animated.View style={[styles.stageIdentity, headerIdentityStyle]}>
+              <View style={styles.stageMealWell}>
+                <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
+              </View>
+              <View style={styles.stageTitleStack}>
+                <Animated.Text
+                  numberOfLines={1}
+                  accessibilityRole={composer.conversation ? undefined : 'header'}
+                  accessibilityElementsHidden={composer.conversation}
+                  style={[styles.stageTitle, searchTitleStyle]}
+                >
+                  {`Adding to ${latchedMeal}`}
+                </Animated.Text>
+                <Animated.Text
+                  numberOfLines={1}
+                  accessibilityRole={composer.conversation ? 'header' : undefined}
+                  accessibilityElementsHidden={!composer.conversation}
+                  style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
+                >
+                  {latchedMeal}
+                </Animated.Text>
+              </View>
+            </Animated.View>
           </View>
-          <Text numberOfLines={1} accessibilityRole="header" style={styles.stageTitle}>
-            {isCapturingStage || composer.conversation ? latchedMeal : `Adding to ${latchedMeal}`}
-          </Text>
+
           {subtitle ? <Text style={styles.stageSubtitle}>{subtitle}</Text> : null}
-          {composer.conversation && !isCapturingStage && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" style={styles.circle}
-              onPress={() => composer.setConversation(false)}>
-              <DoopIcon name="search" size={18} color={colors.accent} />
-            </Pressable>
-          )}
         </View>
 
         <View style={styles.stageBody}>
-          {composer.conversation ? (
-            <MealConversation composer={composer} meal={latchedMeal} entries={entries} />
-          ) : (
-            <MealComposerField composer={composer} meal={latchedMeal} entries={entries} fill />
+          {showSearch && (
+            <View
+              pointerEvents={composer.conversation ? 'none' : 'auto'}
+              accessibilityElementsHidden={composer.conversation}
+              importantForAccessibility={composer.conversation ? 'no-hide-descendants' : 'auto'}
+              style={styles.modePane}
+            >
+              <MealComposerField
+                composer={composer}
+                meal={latchedMeal}
+                entries={entries}
+                fill
+                active={!composer.conversation}
+                modeProgress={modeProgress}
+              />
+            </View>
+          )}
+          {showChat && (
+            <View
+              pointerEvents={composer.conversation ? 'auto' : 'none'}
+              accessibilityElementsHidden={!composer.conversation}
+              importantForAccessibility={composer.conversation ? 'auto' : 'no-hide-descendants'}
+              style={styles.modePane}
+            >
+              <MealConversation
+                composer={composer}
+                meal={latchedMeal}
+                entries={entries}
+                active={composer.conversation}
+                modeProgress={modeProgress}
+              />
+            </View>
           )}
         </View>
 
@@ -1332,12 +1508,32 @@ export function MealComposerFooter({ composer }: { composer: MealInlineComposerC
 const styles = StyleSheet.create({
   stageBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 },
   stageInner: { flex: 1, width: '100%', alignSelf: 'center', paddingHorizontal: SCREEN_GUTTER },
-  stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 8 },
+  stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 40, marginBottom: 8 },
+  backPillWrap: { position: 'absolute', left: 0, zIndex: 2 },
+  backPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 38,
+    paddingLeft: 8,
+    paddingRight: 12,
+    borderRadius: radius.full,
+    backgroundColor: colors.raised,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  backPillText: { ...fontFace('bold'), color: colors.ink, fontSize: 13 },
+  stageIdentityClip: { flex: 1, minWidth: 0, overflow: 'hidden' },
+  stageIdentity: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  stageTitleStack: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  stageTitleOverlay: { position: 'absolute', left: 0, right: 0 },
   stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(122,162,247,0.16)', alignItems: 'center', justifyContent: 'center' },
-  stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2, flex: 1, minWidth: 0 },
+  stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2 },
   stageSubtitle: { ...fontFace('semibold'), color: colors.muted, fontSize: 12 },
   stageBody: { flex: 1, minHeight: 0 },
+  modePane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   stageFooter: { paddingTop: 4 },
+  stageResultsWrap: { flex: 1, minHeight: 0 },
   stageResultsScroll: { flex: 1, marginTop: 8 },
   stageResultsContent: { flexGrow: 1, paddingBottom: 24 },
   stageTapOffFill: { flex: 1, minHeight: 80 },
@@ -1352,9 +1548,25 @@ const styles = StyleSheet.create({
   closeCircle: { backgroundColor: 'rgba(192,202,245,0.10)' },
   mealInput: { ...fontFace('semibold'), flex: 1, minWidth: 0, height: 44, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.r12, backgroundColor: colors.dock, paddingHorizontal: 9, paddingVertical: 0, color: colors.ink, fontSize: 16, letterSpacing: -0.16 },
   typing: { gap: 6, marginTop: 6, marginBottom: 8 },
-  draftPill: { flexDirection: 'row', gap: 6, alignItems: 'center', alignSelf: 'flex-end', minHeight: 42, paddingHorizontal: 14, borderRadius: radius.full, backgroundColor: colors.raised },
-  suggestedPill: { backgroundColor: colors.accent },
+  draftPill: {
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: radius.full,
+    backgroundColor: colors.raised,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  suggestedPill: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
   pillLabel: { ...fontFace('bold'), color: colors.accent, fontSize: 13 },
+  pillLabelProminent: { ...fontFace('extrabold'), color: colors.onAccent },
   sparkleSlot: { height: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
   sparkleHint: { height: SPARKLE_SLOT_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.hairline },
   sparkleHintText: { ...fontFace('medium'), flex: 1, color: colors.muted, fontSize: 12 },

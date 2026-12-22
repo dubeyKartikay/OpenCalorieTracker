@@ -336,13 +336,27 @@ function TodayEntryItem({
   );
 }
 
+function DraftReceipt({ logged, meal }: { logged: DiaryEntrySnapshot[]; meal: string | undefined }) {
+  const unit = usePreferences().value?.energyUnit ?? 'kcal';
+  const total = logged.reduce((sum, entry) => sum + entry.nutrients.kcal, 0);
+  const estimated = logged.some(entry => entry.portion_certainty === 'estimated' || entry.provenance_kind === 'ai_estimate');
+  return <>
+    <DoopIcon name="check" color={colors.success} size={18} />
+    <View style={{ flex: 1, paddingVertical: 9, gap: 2 }}>
+      <Text style={styles.stamp}>{meal} logged · {estimated ? '~' : ''}{number(energyValue(total, unit))} {unit}</Text>
+      <Text style={styles.receiptItems} numberOfLines={1}>{logged.map(entry => entry.food.name).join(' · ')}</Text>
+    </View>
+  </>;
+}
+
 export function UndoToast() {
   const { controller } = useAppRuntime();
   const action = useAction();
   const undo = controller.undoAction;
+  const logged = undo?.draftEntries;
   return <RevealPanel visible={!!undo} direction="up">
-    {undo ? <View style={styles.undo}><View accessibilityLiveRegion="polite" style={styles.undoLine}>
-      <Text numberOfLines={1} style={[styles.entryName, { flex: 1 }]}>{undo.label}</Text>
+    {undo ? <View style={[styles.undo, logged && styles.receipt]}><View accessibilityLiveRegion="polite" style={styles.undoLine}>
+      {logged ? <DraftReceipt logged={logged} meal={undo.meal} /> : <Text numberOfLines={1} style={[styles.entryName, { flex: 1 }]}>{undo.label}</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${undo.label}`} disabled={action.busy} onPress={() => { hapticLight(); void action.run(() => controller.undo()); }} style={styles.iconButton}><DoopIcon name="undo" color={colors.accent} size={17} /></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Dismiss undo" onPress={controller.dismissUndo} style={styles.iconButton}><DoopIcon name="close" color={colors.muted} size={15} /></Pressable>
     </View><ErrorMessage message={action.error} /></View> : null}
@@ -389,5 +403,8 @@ const styles = StyleSheet.create({
   entryName: { ...fontFace('semibold'), fontSize: 13, color: colors.ink },
   iconButton: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   undo: { borderRadius: radius.r12, backgroundColor: colors.surface, paddingLeft: 12 },
+  receipt: { borderColor: colors.border, borderWidth: 1, backgroundColor: colors.surface },
+  stamp: { ...fontFace('bold'), color: colors.success, ...tabularNums, fontSize: 13 },
+  receiptItems: { ...fontFace(), color: colors.muted, fontSize: 12 },
   undoLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 });

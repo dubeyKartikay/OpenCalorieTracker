@@ -6,6 +6,7 @@ import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DoopIcon, mealDaypartGlyph } from '../DoopIcons';
 import { RevealPanel } from '../doop/Motion';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
+import { DraftButtonFill, DraftTotal, SpringPressable } from './DraftMotion';
 import { RecipeHero } from '../recipes/MealParts';
 export { AICaptureLoadingCard, type AICaptureLoadingCardProps } from './DraftActivity';
 
@@ -77,6 +78,8 @@ export function DraftAskChips({ questionId, label, options, disabled = false, on
 
 export interface MealDraftPanelProps {
   embedded?: boolean | undefined;
+  revision: number;
+  previousKcal: number | null;
   onEdit?: (() => void) | undefined;
   mealLabel: string;
   title: string;
@@ -98,7 +101,7 @@ export interface MealDraftPanelProps {
 }
 
 export function MealDraftPanel({
-  embedded, onEdit,
+  embedded, onEdit, revision, previousKcal,
   mealLabel,
   title,
   nutrients,
@@ -155,21 +158,18 @@ export function MealDraftPanel({
         </Pressable>
       </View>}
 
-      <View style={[ui.card, styles.sheet]}>
+      <View style={[ui.card, styles.sheet, embedded && styles.liveSheet]}>
         <View style={styles.titleRow}>
           <View style={styles.headCopy}>
-            <Text accessibilityRole="header" style={ui.title}>{title}</Text>
+            {embedded && <Text style={styles.kicker}>Draft {revision} · {mealLabel}</Text>}
+            <Text accessibilityRole="header" style={embedded ? styles.draftTitle : ui.title}>{title}</Text>
           </View>
-          {embedded && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Discard draft" style={styles.iconBtn}
-              disabled={busy} onPress={() => { hapticWarning(); onDismissAll(); }}>
-              <DoopIcon name="close" size={17} color={colors.muted} />
-            </Pressable>
-          )}
+          {embedded && <DraftTotal value={energyValue(nutrients?.kcal, energyUnit)} from={energyValue(previousKcal, energyUnit)}
+            estimated={isEstimated} unit={energyUnit} />}
           {photoUri && <Image source={{ uri: photoUri }} accessibilityLabel="Meal photo" style={styles.photo} />}
         </View>
 
-        <RecipeHero rollEnergy={!!embedded} nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
+        <RecipeHero macrosOnly={!!embedded} nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
         {questions}
 
         {embedded ? children : <View>
@@ -198,14 +198,25 @@ export function MealDraftPanel({
 
         <ErrorMessage message={error ?? null} />
         <View>
-          <Button
-            primary
-            label={confirming ? 'Adding…' : `Add to ${mealLabel}`}
-            accessibilityLabel={confirming ? 'Adding meal' : `Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
-            disabled={busy}
-            onPress={() => { hapticSuccess(); onConfirmAll(); }}
-          />
-          <View style={[styles.saveAction, { flexDirection: 'row', justifyContent: 'space-evenly' }]}>
+          {embedded ? (
+            <SpringPressable
+              accessibilityRole="button"
+              accessibilityLabel={`Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
+              disabled={busy}
+              onPress={onConfirmAll}
+              style={[styles.log, busy && styles.disabled]}
+            >
+              <DraftButtonFill triggerKey={`${revision}:${energy}`} />
+              <Text style={styles.logText}>{confirming ? 'Adding…' : `Add to ${mealLabel} · ${isEstimated ? '~' : ''}${energy} ${energyUnit}`}</Text>
+            </SpringPressable>
+          ) : (
+            <Button primary label={confirming ? 'Adding…' : `Add to ${mealLabel}`}
+              accessibilityLabel={confirming ? 'Adding meal' : `Add to ${mealLabel}, ${isEstimated ? 'about ' : ''}${energy} ${energyUnit}`}
+              disabled={busy} onPress={onConfirmAll} />
+          )}
+          <View style={[styles.saveAction, { flexDirection: 'row', justifyContent: embedded ? 'space-between' : 'space-evenly' }]}>
+            {embedded && <Button quiet label="Discard" accessibilityLabel="Discard draft" disabled={busy}
+              onPress={() => { hapticWarning(); onDismissAll(); }} />}
             {onEdit && <Button quiet label="Revise" disabled={busy} onPress={onEdit} />}
             <Button
               quiet
@@ -277,6 +288,17 @@ const styles = StyleSheet.create({
   headLogged: { ...fontFace('medium'), ...tabularNums, fontSize: 12, color: colors.muted },
   iconBtn: { width: 44, height: 44, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
   sheet: { marginTop: 2 },
+  liveSheet: {
+    padding: 14,
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  kicker: { ...fontFace('bold'), fontSize: 10, color: colors.accent, textTransform: 'uppercase', letterSpacing: 1 },
+  draftTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16 },
+  log: { minHeight: 45, borderRadius: radius.r12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
+  logText: { ...fontFace('extrabold'), color: colors.onAccent, fontSize: 14, ...tabularNums },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headCopy: { flex: 1, minWidth: 0, gap: 3 },
   photo: { width: 44, height: 44, borderRadius: 9, borderWidth: 1, borderColor: colors.border },

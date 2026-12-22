@@ -181,7 +181,7 @@ export interface CaptureMealDraftOptions {
 async function searchBatch(options: CaptureMealDraftOptions, queries: { query: string; prep_state?: FoodRecord['prep_state'] | undefined }[]) {
   options.onStage?.('matching');
   const rows = queries.map(({ query }) => ({ query, candidates: null as string[] | null }));
-  const report = () => options.onActivity?.({ kind: 'search', rows: [...rows] });
+  const report = () => options.onActivity?.({ kind: 'search', ...(options.provider.completeWithTools ? { tool: 'search_foods' as const } : {}), rows: [...rows] });
   report();
   return Promise.all(queries.map(async ({ query, prep_state }, index) => {
     const matches = await search(options.catalog, query, prep_state);
@@ -192,8 +192,12 @@ async function searchBatch(options: CaptureMealDraftOptions, queries: { query: s
   }));
 }
 
-function reportCalculation(options: CaptureMealDraftOptions, proposal: MealDraftProposal) {
-  options.onActivity?.({ kind: 'calculate', foods: proposal.items.map(item => item.food.name), kcal: proposal.totals.nutrients?.kcal ?? null });
+function reportCalculation(options: CaptureMealDraftOptions, proposal: MealDraftProposal, tool?: 'set_draft') {
+  options.onActivity?.({
+    kind: 'calculate', ...(tool ? { tool } : {}), nutrients: proposal.totals.nutrients,
+    count: proposal.items.length,
+    estimated: proposal.items.filter(item => item.provenance_kind === 'ai_estimate' || item.portion_certainty === 'estimated').length,
+  });
 }
 
 /** Read-only capture. Only current input and shortlisted local candidates reach the provider. */
@@ -369,7 +373,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
           result = { revision: ++revision, items: items.map(item => ({
             name: item.food.name, source: item.sourceLabel, quantity: item.quantity, nutrients: item.nutrients, assumption: item.assumption_note,
           })), totals: calculated.totals.nutrients, clarification_needs };
-          reportCalculation(options, calculated);
+          reportCalculation(options, calculated, 'set_draft');
         } else if (call.name === 'finalize_draft') {
           const { reviewed_revision, clarifying_questions: choices } = agentFinalizeDraftSchema.parse(args);
           if (!calculated || revision !== reviewed_revision) throw new DraftToolError('Review the results of set_draft and return its latest revision.');

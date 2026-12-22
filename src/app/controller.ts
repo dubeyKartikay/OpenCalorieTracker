@@ -113,6 +113,7 @@ export interface ControllerDependencies {
 }
 export interface UndoAction {
   label: string;
+  draftEntries?: DiaryEntrySnapshot[];
   kind?: 'add' | 'move' | 'update' | 'delete' | 'copy' | 'water';
   date?: string;
   meal?: string;
@@ -180,7 +181,7 @@ export class AppController {
   private readonly photoDrafts: PhotoDraftRepo;
   private readonly healthPort: HealthPlatformPort;
   private readonly healthEngine: HealthSyncEngine;
-  private activeDraft: { turns: DraftTurn[]; proposal: MealDraftProposal; meal: string; date: string; sourcePhotoDraftId?: string } | null = null;
+  private activeDraft: { turns: DraftTurn[]; before: MealDraftProposal | null; proposal: MealDraftProposal; meal: string; date: string; sourcePhotoDraftId?: string } | null = null;
   private draftGeneration = 0;
   private credentialGeneration = 0;
   private manualCredentialGeneration = 0;
@@ -1721,6 +1722,7 @@ export class AppController {
     return { provider, model: preferences.aiModel, knownModels };
   }
   async captureMealWithAI(input: DraftCaptureInput): Promise<MealDraftProposal> {
+    const started = Date.now();
     const generation = ++this.draftGeneration;
     const previous = this.activeDraft;
     try {
@@ -1742,8 +1744,8 @@ export class AppController {
       const proposal = base ? await reviseMealDraft(options, base.proposal) : await captureMealDraft(options);
       if (generation !== this.draftGeneration || input.signal?.aborted || this.activeDraft !== previous || this.confirmingDraft) throw new AIError('timeout');
       this.activeDraft = {
-        ...base, proposal, meal: input.meal, date,
-        turns: [...(base?.turns ?? []), { text: input.text, activity }],
+        ...base, proposal, before: base?.proposal ?? null, meal: input.meal, date,
+        turns: [...(base?.turns ?? []), { text: input.text, activity, elapsedMs: Math.max(0, Date.now() - started) }],
         ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
       };
       this.refresh();
@@ -1887,6 +1889,7 @@ export class AppController {
       if (newlyConfirmed.length) {
         this.setUndoAction({
           label: `Added ${newlyConfirmed.length} ${newlyConfirmed.length === 1 ? 'item' : 'items'} to ${draft.meal}`,
+          draftEntries: newlyConfirmed,
           kind: 'add',
           date: draft.date,
           meal: draft.meal,

@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime } from '../../../app/AppRuntimeContext';
 import { suggestMealName, sumNutrients, type DiaryEntrySnapshot, type OfflinePhotoDraft, type Quantity } from '../../../domain';
 import { foodPackSource } from '../../foodLabels';
+import { hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius } from '../../tokens';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
 import { RecIngredientRow } from '../recipes/MealParts';
@@ -75,6 +76,8 @@ export function MealActiveDraftBlock({
       onEdit={onEdit}
       key={draftKey}
       mealLabel={meal}
+      revision={draft.turns.length}
+      previousKcal={draft.before?.totals.nutrients?.kcal ?? null}
       title={suggestMealName(items)}
       loggedEnergyText={entries.length ? `${number(energyValue(sumNutrients(entries).nutrients?.kcal, energyUnit))} ${energyUnit}` : undefined}
       nutrients={draft.proposal.totals.nutrients}
@@ -117,7 +120,7 @@ export function MealActiveDraftBlock({
       onConfirmAll={() => {
         setConfirming(true);
         void activeDraft.confirmAll().then(confirmed => {
-          if (confirmed) onClosed?.();
+          if (confirmed?.length) { hapticSuccess(); onClosed?.(); }
         }).finally(() => setConfirming(false));
       }}
       onDismissAll={() => { activeDraft.discard(); onClosed?.(); }}
@@ -126,6 +129,17 @@ export function MealActiveDraftBlock({
         const changeQuantity = (quantity: Quantity) => activeDraft.updateItemQuantity(itemIndex, quantity);
         const estimatedPortion = item.portion_certainty === 'estimated';
         const estimatedFood = item.provenance_kind === 'ai_estimate';
+        const previous = draft.before?.items.find(old =>
+          old.food.id === item.food.id && old.food.source_pack_id === item.food.source_pack_id);
+        const tag = draft.proposal.manual_quantities?.[itemIndex]
+          ? 'manual'
+          : !draft.before
+            ? undefined
+            : !previous
+              ? 'new'
+              : previous.quantity.amount !== item.quantity.amount || previous.quantity.unit !== item.quantity.unit
+                ? 'updated'
+                : undefined;
         const range = estimatedPortion ? item.estimate_range : null;
         const presets = range && item.quantity.unit.toLowerCase() === 'g' ? buildRangePresets(range) : [];
         return (
@@ -136,6 +150,8 @@ export function MealActiveDraftBlock({
             disabled={controlsDisabled}
             review={{
               quickEdit: embedded,
+              tag,
+              source: estimatedFood ? 'AI estimate' : foodPackSource(item.food, item.sourceLabel),
               kcal: item.nutrients.kcal,
               estimated: estimatedPortion || estimatedFood,
               estimatedPortion,

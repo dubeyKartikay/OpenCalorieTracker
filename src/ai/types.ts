@@ -7,10 +7,10 @@ export type AIAuthMode = 'disconnected' | 'chatgpt_oauth' | 'api_key';
 export type AIModelsCatalogState = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
 export type MealCaptureStage = 'extracting' | 'matching' | 'calculating' | 'verifying';
 export type DraftActivity =
-  | { kind: 'search'; rows: { query: string; candidates: string[] | null }[] }
-  | { kind: 'calculate'; foods: string[]; kcal: number | null }
+  | { kind: 'search'; tool?: 'search_foods'; rows: { query: string; candidates: string[] | null }[] }
+  | { kind: 'calculate'; tool?: 'set_draft'; nutrients: NutrientAggregate['nutrients']; count: number; estimated: number }
   | { kind: 'verify'; count: number };
-export type DraftTurn = { text: string; activity: DraftActivity[] };
+export type DraftTurn = { text: string; activity: DraftActivity[]; elapsedMs: number };
 export interface AIModelOption { id: string; label: string; supportsVision: boolean }
 /** Fallback defaults when offline or disconnected before the account's live /v1/models catalog loads. */
 export const AI_MODEL_OPTIONS: readonly AIModelOption[] = [
