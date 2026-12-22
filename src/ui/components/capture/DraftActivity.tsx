@@ -225,33 +225,34 @@ function Tool({ event, unit, live }: { event: DraftActivity; unit: Unit; live: b
   return (
     <Animated.View
       {...(live && !reduced ? { entering: FadeInDown.duration(200).easing(Easing.bezier(0.22, 1.3, 0.4, 1)) } : {})}
-      style={[styles.tool, thumpStyle]}
     >
-      <View style={styles.row}>
-        <View style={[styles.dot, { backgroundColor: dotColor }]} />
-        <Text style={styles.toolName}>{name}</Text>
-        <Text style={[styles.meta, styles.badge, { color: dotColor }]}>{badge}</Text>
-      </View>
-      {event.kind === 'search' && event.rows.map((row, index) => (
-        <MatchReel key={index} row={row} index={index} live={live} onLocked={handleReelLocked} />
-      ))}
-      {event.kind === 'calculate' && (
-        <View style={styles.chips}>
-          <Text style={styles.chip}>{event.count} {event.count === 1 ? 'item' : 'items'}</Text>
-          {n && (
-            <Text style={styles.chip}>
-              {number(n.protein_g, 1)}g P · {number(n.carbs_g, 1)}g C · {number(n.fat_g, 1)}g F
-            </Text>
-          )}
-          {!!event.estimated && <Text style={[styles.chip, { color: colors.warning }]}>{event.estimated} estimated</Text>}
+      <Animated.View style={[styles.tool, thumpStyle]}>
+        <View style={styles.row}>
+          <View style={[styles.dot, { backgroundColor: dotColor }]} />
+          <Text style={styles.toolName}>{name}</Text>
+          <Text style={[styles.meta, styles.badge, { color: dotColor }]}>{badge}</Text>
         </View>
-      )}
-      {event.kind === 'verify' && (
-        <View style={styles.chips}>
-          <Text style={[styles.chip, styles.chipOk]}>✓ verified</Text>
-        </View>
-      )}
-      {live && !reduced && event.kind !== 'search' && <LockFlash tint={colors.success} />}
+        {event.kind === 'search' && event.rows.map((row, index) => (
+          <MatchReel key={index} row={row} index={index} live={live} onLocked={handleReelLocked} />
+        ))}
+        {event.kind === 'calculate' && (
+          <View style={styles.chips}>
+            <Text style={styles.chip}>{event.count} {event.count === 1 ? 'item' : 'items'}</Text>
+            {n && (
+              <Text style={styles.chip}>
+                {number(n.protein_g, 1)}g P · {number(n.carbs_g, 1)}g C · {number(n.fat_g, 1)}g F
+              </Text>
+            )}
+            {!!event.estimated && <Text style={[styles.chip, { color: colors.warning }]}>{event.estimated} estimated</Text>}
+          </View>
+        )}
+        {event.kind === 'verify' && (
+          <View style={styles.chips}>
+            <Text style={[styles.chip, styles.chipOk]}>✓ verified</Text>
+          </View>
+        )}
+        {live && !reduced && event.kind !== 'search' && <LockFlash tint={colors.success} />}
+      </Animated.View>
     </Animated.View>
   );
 }

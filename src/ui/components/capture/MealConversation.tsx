@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing,
   Extrapolation,
@@ -32,7 +32,7 @@ export function MealConversation({
   active?: boolean;
   modeProgress?: SharedValue<number> | undefined;
 }) {
-  const { inputRef, date, unit, description, photo, ai, activeDraft, blocked, changeDescription, closeField } = composer;
+  const { inputRef, date, unit, revisionText, photo, ai, activeDraft, blocked, changeRevisionText, closeField } = composer;
   const draft = !photo && isDraftForMeal(activeDraft.draft, meal, date) ? activeDraft.draft : null;
   const capture = activeDraft.capturing?.meal === meal && activeDraft.capturing.date === date ? activeDraft.capturing : null;
   const error = activeDraft.actionError?.meal === meal && activeDraft.actionError.date === date ? activeDraft.actionError : null;
@@ -41,9 +41,8 @@ export function MealConversation({
   const [saved, setSaved] = useState<{ name: string; proposal: typeof draft } | null>(null);
   const reduced = useReducedMotion();
   const feed = useRef<ComponentRef<typeof ScrollView>>(null);
-  const localInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [available, setAvailable] = useState(0);
-  const ready = error?.code !== 'plan_ineligible' && !blocked && !ai.loading && !!ai.value && (!!description.trim() || !!photo);
+  const ready = error?.code !== 'plan_ineligible' && !blocked && !ai.loading && !!ai.value && !!draft && !!revisionText.trim();
   const turnCount = draft?.turns.length ?? 0;
   const visibleError = !capture ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? ai.error) : null;
   const { animatedStyle: draftThumpStyle, triggerThump } = useMicroShake();
@@ -65,14 +64,6 @@ export function MealConversation({
     }
     prevErrorRef.current = visibleError;
   }, [triggerShake, visibleError]);
-
-  useEffect(() => {
-    if (!active || !composer.fieldMeal || draft || blocked || capture) return;
-    const timer = setTimeout(() => {
-      localInputRef.current?.focus();
-    }, reduced ? 0 : 120);
-    return () => clearTimeout(timer);
-  }, [active, blocked, capture, composer.fieldMeal, draft, reduced]);
 
   useEffect(() => {
     if (!capture && !turnCount) return;
@@ -112,16 +103,17 @@ export function MealConversation({
           {capture ? <AICaptureLoadingCard capture={capture} unit={unit} /> : draft ? (
             <Animated.View
               key={turnCount}
-              style={draftThumpStyle}
               {...(reduced ? {} : { entering: FadeInDown.duration(280).easing(Easing.bezier(0.22, 1.3, 0.4, 1)) })}
             >
-              <MealActiveDraftBlock embedded meal={meal} date={date} energyUnit={unit}
-                entries={entries.filter(entry => entry.meal === meal)} blocked={blocked}
-                onClosed={closeField} onSavedAsMeal={name => {
-                  setSaved({ name, proposal: draft });
-                  requestAnimationFrame(() => feed.current?.scrollToEnd({ animated: !reduced }));
-                }} />
-              {saved?.proposal === draft && <Text style={styles.saved}>Saved · {saved.name}</Text>}
+              <Animated.View style={draftThumpStyle}>
+                <MealActiveDraftBlock embedded meal={meal} date={date} energyUnit={unit}
+                  entries={entries.filter(entry => entry.meal === meal)} blocked={blocked}
+                  onClosed={closeField} onSavedAsMeal={name => {
+                    setSaved({ name, proposal: draft });
+                    requestAnimationFrame(() => feed.current?.scrollToEnd({ animated: !reduced }));
+                  }} />
+                {saved?.proposal === draft && <Text style={styles.saved}>Saved · {saved.name}</Text>}
+              </Animated.View>
             </Animated.View>
           ) : null}
         </ScrollView>
@@ -141,52 +133,46 @@ export function MealConversation({
               <Text style={styles.stopLabel}>■ Stop</Text>
             </SpringPressable>
           </View>
-        ) : (
+        ) : draft ? (
           <View style={[styles.dock, focused && styles.dockFocused]}>
             <TextInput
               ref={node => {
-                localInputRef.current = node;
                 if (active) inputRef.current = node;
               }}
               key={turnCount}
               multiline
-              numberOfLines={draft ? 1 : 3}
-              accessibilityLabel={draft ? 'Revise draft' : 'Describe a meal'}
-              placeholder={draft ? 'What would you change?' : 'Describe a meal'}
+              numberOfLines={1}
+              accessibilityLabel="Revise draft"
+              placeholder="What would you change?"
               placeholderTextColor={colors.muted}
-              value={description}
+              value={revisionText}
               editable={!blocked && active}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              onChangeText={text => { changeDescription(text); if (error) activeDraft.clearError(); }}
+              onChangeText={text => { changeRevisionText(text); if (error) activeDraft.clearError(); }}
               onContentSizeChange={e => setHeight(e.nativeEvent.contentSize.height)}
               submitBehavior="newline"
               textAlignVertical="top"
-              style={[styles.input, { height: Math.min(maxHeight, Math.max(draft ? 28 : 72, description ? height : 0)) }]}
+              style={[styles.input, { height: Math.min(maxHeight, Math.max(28, revisionText ? height : 0)) }]}
             />
             <View style={styles.row}>
-              {photo ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="Remove photo" onPress={() => composer.setPhoto(null)}>
-                  <Image source={{ uri: photo.uri }} style={styles.photo} />
-                </Pressable>
-              ) : null}
-              <Pressable accessibilityRole="button" accessibilityLabel="Dictate meal" disabled={blocked} style={styles.mic}
+              <Pressable accessibilityRole="button" accessibilityLabel="Dictate revision" disabled={blocked} style={styles.mic}
                 onPress={() => composer.voice(meal)}>
                 <DoopIcon name="mic" color={colors.muted} size={19} />
               </Pressable>
               <SpringPressable
-                accessibilityRole="button" accessibilityLabel={draft ? 'Update draft' : 'Draft'}
+                accessibilityRole="button" accessibilityLabel="Update draft"
                 disabled={!ready}
-                onPress={() => { hapticMedium(); composer.capture(); }}
+                onPress={() => { hapticMedium(); composer.reviseDraft(); }}
                 style={[styles.submit, !ready && styles.disabled]}
               >
                 {ready && <DraftButtonFill triggerKey={`${turnCount}:${ready}`} />}
                 <Text style={styles.submitStar}>✳</Text>
-                <Text style={styles.action}>{draft ? 'Update' : 'Draft'}</Text>
+                <Text style={styles.action}>Update</Text>
               </SpringPressable>
             </View>
           </View>
-        )}
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -209,7 +195,6 @@ const styles = StyleSheet.create({
   input: { ...fontFace(), fontSize: 16, lineHeight: 23, color: colors.ink, paddingHorizontal: 4, paddingVertical: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   mic: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
-  photo: { width: 40, height: 40, borderRadius: radius.r12 },
   stopBar: { flexDirection: 'row', justifyContent: 'flex-end', paddingVertical: 10 },
   stopBtn: {
     minHeight: 40,
