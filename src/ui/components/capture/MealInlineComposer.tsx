@@ -21,7 +21,7 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { DraftButtonFill, SpringPressable } from './DraftMotion';
+import { SpringPressable } from './DraftMotion';
 import { MealConversation } from './MealConversation';
 import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
 import { consumePendingMealInput } from './pendingMealInput';
@@ -1047,9 +1047,6 @@ export function MealComposerField({
     : prompt?.message ?? 'No local matches.';
 
   const resume = !photo && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date;
-  const prominent = !!photo || suggestDraft(liveQuery, [...yoursMatches, ...databaseMatches],
-    searchPending || !!search.error || !!search.failedPackIds.length);
-
   const [inputContentHeight, setInputContentHeight] = useState(COMPACT_PROMPT_HEIGHT);
   const effectiveContentHeight = description ? inputContentHeight : COMPACT_PROMPT_HEIGHT;
   const expandedField = shouldExpandPromptField(description, effectiveContentHeight);
@@ -1070,6 +1067,13 @@ export function MealComposerField({
   const hasDraftInput = Boolean(description.trim() || photo);
   const canDraftNow = !blocked && !ai.loading && Boolean(ai.value) && hasDraftInput && captureErrorHere?.code !== 'plan_ineligible';
 
+  const highlightDraft = canDraftNow && (!!photo || suggestDraft(liveQuery, [...yoursMatches, ...databaseMatches],
+    searchPending || !!search.error || !!search.failedPackIds.length));
+  const draftRowStyle = useAnimatedStyle(() => {
+    const backgroundColor = highlightDraft ? colors.surface : colors.dock;
+    return { backgroundColor: reducedMotion ? backgroundColor : withTiming(backgroundColor, { duration: 160 }) };
+  });
+
   const resultsContent = (
     <>
       <View style={styles.sparkleSlot}>
@@ -1083,23 +1087,7 @@ export function MealComposerField({
             </Text>
           </View>
         ) : (
-          <View style={styles.draftPillRow}>
-            {resume && (
-              <SpringPressable
-                accessibilityRole="button"
-                accessibilityLabel="Resume draft"
-                disabled={blocked}
-                onPress={() => {
-                  voiceSession.stop();
-                  closeExpandedFood();
-                  hapticSelection();
-                  composer.setConversation(true);
-                }}
-                style={styles.resumePill}
-              >
-                <Text style={styles.resumePillLabel}>Resume draft</Text>
-              </SpringPressable>
-            )}
+          <Animated.View style={[styles.draftRow, draftRowStyle]}>
             <SpringPressable
               accessibilityRole="button"
               accessibilityLabel="Draft with AI"
@@ -1109,17 +1097,35 @@ export function MealComposerField({
                 hapticMedium();
                 composer.startDraft();
               }}
-              style={[
-                styles.draftPill,
-                prominent && canDraftNow && styles.suggestedPill,
-                !canDraftNow && styles.draftPillDisabled,
-              ]}
+              scaleTo={0.985}
+              style={[styles.draftAction, !canDraftNow && styles.draftDisabled]}
             >
-              {prominent && canDraftNow && <DraftButtonFill triggerKey={prominent ? 'on' : 'off'} />}
-              <DoopIcon name="sparkle" size={15} color={prominent && canDraftNow ? colors.onAccent : colors.accent} />
-              <Text style={[styles.pillLabel, prominent && canDraftNow && styles.pillLabelProminent]}>Draft with AI</Text>
+              <DoopIcon name="sparkle" size={20} color={canDraftNow ? colors.accent : colors.muted} />
+              <Text style={[styles.draftLabel, highlightDraft && styles.draftHighlight]}>Draft with AI</Text>
+              {!resume && <DoopIcon name="chevronRight" size={18} color={highlightDraft ? colors.accent : colors.muted} />}
             </SpringPressable>
-          </View>
+            {resume && (
+              <>
+                <View style={styles.draftDivider} />
+                <SpringPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Resume draft"
+                  accessibilityState={{ disabled: blocked }}
+                  disabled={blocked}
+                  onPress={() => {
+                    voiceSession.stop();
+                    closeExpandedFood();
+                    hapticSelection();
+                    composer.setConversation(true);
+                  }}
+                  style={[styles.resumeAction, blocked && styles.draftDisabled]}
+                >
+                  <Text style={styles.resumeLabel}>Resume draft</Text>
+                  <DoopIcon name="chevronRight" size={16} color={colors.muted} />
+                </SpringPressable>
+              </>
+            )}
+          </Animated.View>
         )}
       </View>
 
@@ -1701,40 +1707,34 @@ const styles = StyleSheet.create({
     letterSpacing: -0.16,
   },
   typing: { gap: 6, marginTop: 6, marginBottom: 8 },
-  draftPillRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
-  resumePill: {
+  draftRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: radius.full,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: radius.r12,
   },
-  resumePillLabel: { ...fontFace('semibold'), color: colors.ink, fontSize: 13 },
-  draftPill: {
+  draftAction: {
+    flex: 1,
     flexDirection: 'row',
-    gap: 6,
     alignItems: 'center',
-    minHeight: 40,
-    paddingHorizontal: 14,
-    borderRadius: radius.full,
-    backgroundColor: colors.raised,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
+    gap: 8,
+    paddingHorizontal: 10,
+    minHeight: SPARKLE_SLOT_HEIGHT,
   },
-  draftPillDisabled: {
-    opacity: 0.45,
+  draftLabel: { ...fontFace('semibold'), flex: 1, color: colors.ink, fontSize: 14 },
+  draftDisabled: { opacity: 0.55 },
+  draftHighlight: { color: colors.accent },
+  draftDivider: { width: 1, height: 18, backgroundColor: colors.border },
+  resumeAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    maxWidth: '46%',
+    gap: 4,
+    paddingLeft: 14,
+    paddingRight: 10,
+    minHeight: SPARKLE_SLOT_HEIGHT,
   },
-  suggestedPill: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
-  pillLabel: { ...fontFace('bold'), color: colors.accent, fontSize: 13 },
-  pillLabelProminent: { ...fontFace('extrabold'), color: colors.onAccent },
-  sparkleSlot: { height: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
+  resumeLabel: { ...fontFace('semibold'), flexShrink: 1, color: colors.ink, fontSize: 13 },
+  sparkleSlot: { minHeight: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
   sparkleHint: { height: SPARKLE_SLOT_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.hairline },
   sparkleHintText: { ...fontFace('medium'), flex: 1, color: colors.muted, fontSize: 12 },
   resultsStatus: { marginTop: 12 },
