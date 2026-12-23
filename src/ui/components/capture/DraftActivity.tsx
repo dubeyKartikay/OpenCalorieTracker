@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
@@ -12,11 +12,11 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { DraftActivity, DraftTurn, MealCaptureStage } from '../../../ai';
-import type { ActiveCaptureState } from '../../../app/AppRuntimeContext';
+import type { ActiveCaptureState, CaptureOutcome } from '../../../app/AppRuntimeContext';
 import { hapticLight, hapticMedium, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DraftReveal, LockFlash, SpringPressable } from './DraftMotion';
-import { liveToolCount, reelMotion } from './draftLayoutMath';
+import { emptyReelMotion, liveToolCount, reelMotion } from './draftLayoutMath';
 import { DoopIcon } from '../DoopIcons';
 import { energyValue, number } from '../primitives';
 
@@ -70,27 +70,34 @@ function MatchReel({
     onLocked?.();
   }, [animate, names.length, onLocked]);
 
+  const hasMatches = names.length > 0;
   // Move a single short strip through the window. The repeated first row makes
-  // every wrap seamless, even while the only known text is the search query.
-  const cycle = [row.query, ...names.slice(0, 5).reverse()];
+  // every wrap seamless, including a brief pending-to-empty spin for zero-match calls.
+  const cycle = !ready
+    ? [row.query]
+    : hasMatches
+      ? [row.query, ...names.slice(0, 5).reverse()]
+      : ['· · ·', row.query];
   const length = cycle.length;
-  const { duration, steps } = reelMotion(index, length);
+  const { duration, steps } = ready && !hasMatches
+    ? emptyReelMotion(index)
+    : reelMotion(index, length);
   useEffect(() => {
     if (!animate || reportedRef.current) return;
     if (!ready) {
       travel.set(withRepeat(withTiming(1, { duration: 150, easing: Easing.linear }), -1));
       return () => cancelAnimation(travel);
     }
-    if (length === 1) {
+    if (length <= 1) {
       notifyLocked();
       return;
     }
-    // Maintain speed through most of the run, then brake into the top match.
+    // Maintain speed through most of the run, then brake into the top match or empty label.
     travel.set(0);
     travel.set(withTiming(steps, { duration, easing: Easing.bezier(0.32, 0.4, 0.72, 1) }, finished => {
       if (finished) scheduleOnRN(notifyLocked);
     }));
-    const tick = setTimeout(hapticSelection, duration - 170);
+    const tick = setTimeout(hapticSelection, Math.max(0, duration - 170));
     return () => {
       clearTimeout(tick);
       cancelAnimation(travel);
@@ -122,7 +129,7 @@ function MatchReel({
           <Text numberOfLines={1} style={[styles.candidate, styles.selected]}>{names[0] ?? row.query}</Text>
         ) : (
           <Animated.View style={reelStyle}>
-            {[...cycle, row.query].map((line, i) => (
+            {[...cycle, cycle[0]!].map((line, i) => (
               <Text key={i} numberOfLines={1} style={styles.candidate}>{line}</Text>
             ))}
           </Animated.View>
@@ -218,11 +225,15 @@ function Trace({ activity, unit, live = false, onFinished }: {
   const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
   useEffect(() => {
     if (!onFinished || pending) return;
+    if (reduced) {
+      onFinished();
+      return;
+    }
     opacity.set(withDelay(430, withTiming(0, { duration: 240 }, finished => {
       if (finished) scheduleOnRN(onFinished);
     })));
     return () => cancelAnimation(opacity);
-  }, [onFinished, opacity, pending]);
+  }, [onFinished, opacity, pending, reduced]);
   return (
     <Animated.View style={style}>
       {activity.slice(0, count).map((event, i) => (
@@ -304,7 +315,7 @@ export function DraftStatus({ capture, onCancel }: { capture: ActiveCaptureState
             : Array.from(label, (char, index) => {
               const distance = Math.abs(sweep - index);
               const color = distance < 0.9
-                ? '#ffffff'
+                ? colors.accent
                 : distance < 2.2
                   ? colors.ink
                   : colors.muted;
@@ -326,10 +337,104 @@ export function DraftStatus({ capture, onCancel }: { capture: ActiveCaptureState
   );
 }
 
+/** True when a failed capture has completed search rows that should finish spinning before showing the error. */
+export function hasSettlingSearchReels(outcome: CaptureOutcome | null): boolean {
+  return Boolean(
+    outcome?.status === 'failed'
+    && outcome.activity.some(event => event.kind === 'search' && event.rows.some(row => row.candidates !== null)),
+  );
+}
+
+function finalizeSettlingActivity(activity: DraftActivity[]): DraftActivity[] {
+  return activity.map(event => (
+    event.kind === 'search' && event.rows.some(row => row.candidates === null)
+      ? { ...event, rows: event.rows.map(row => (row.candidates === null ? { ...row, candidates: [] } : row)) }
+      : event
+  ));
+}
+
+export interface RetainedLiveCaptureResult {
+  live: ActiveCaptureState | null;
+  finishing: boolean;
+  matchedOutcome: CaptureOutcome | null;
+  started: number | undefined;
+  release: () => void;
+}
+
+/**
+ * Retains the live tool-activity view after capture succeeds or fails (when search
+ * reels are queued) so every reel finishes spinning smoothly before handoff.
+ * Explicit Stop (`status === 'cancelled'`) and Reduced Motion release immediately.
+ */
+export function useRetainedLiveCapture({
+  capture,
+  outcome,
+  reduced,
+  onReleased,
+}: {
+  capture: ActiveCaptureState | null;
+  outcome: CaptureOutcome | null;
+  reduced: boolean;
+  onReleased?: ((outcome: CaptureOutcome | null) => void) | undefined;
+}): RetainedLiveCaptureResult {
+  const [run, setRun] = useState<{ started: number; latest: ActiveCaptureState } | null>(
+    () => (capture ? { started: capture.started, latest: capture } : null),
+  );
+  if (capture && (run?.started !== capture.started || run.latest !== capture)) {
+    setRun({ started: capture.started, latest: capture });
+  }
+
+  const matchedOutcome = !capture && run && outcome?.started === run.started ? outcome : null;
+  const shouldRetain = Boolean(
+    !capture
+    && run
+    && !reduced
+    && matchedOutcome
+    && (matchedOutcome.status === 'succeeded' || hasSettlingSearchReels(matchedOutcome)),
+  );
+
+  if (run && !capture && !shouldRetain) {
+    setRun(null);
+  }
+
+  const retainedRun = shouldRetain ? run : null;
+  const retainedActivity = shouldRetain && matchedOutcome ? matchedOutcome.activity : null;
+  const live = useMemo(() => {
+    if (capture) return capture;
+    if (!retainedRun || !retainedActivity) return null;
+    return { ...retainedRun.latest, activity: finalizeSettlingActivity(retainedActivity) };
+  }, [capture, retainedActivity, retainedRun]);
+  const finishing = Boolean(!capture && shouldRetain);
+  const started = run?.started;
+  const releasedStartedRef = useRef<number | null>(null);
+  const onReleasedRef = useRef(onReleased);
+  useEffect(() => {
+    onReleasedRef.current = onReleased;
+  }, [onReleased]);
+
+  const release = useCallback(() => {
+    if (started === undefined || releasedStartedRef.current === started) return;
+    releasedStartedRef.current = started;
+    setRun(current => (current?.started === started ? null : current));
+    onReleasedRef.current?.(matchedOutcome);
+  }, [matchedOutcome, started]);
+
+  useEffect(() => {
+    // Never strand a ready draft or error if the OS interrupts the reel animation.
+    if (!finishing || !matchedOutcome) return;
+    const searchCount = matchedOutcome.activity.filter(event => event.kind === 'search').length;
+    const fallbackMs = Math.max(3200, searchCount * 3000 + 1200);
+    const timeout = setTimeout(release, fallbackMs);
+    return () => clearTimeout(timeout);
+  }, [finishing, matchedOutcome, release]);
+
+  return { live, finishing, matchedOutcome, started, release };
+}
+
 export interface AICaptureLoadingCardProps {
   capture: ActiveCaptureState;
   unit: Unit;
-  onCancel?: () => void;
+  onCancel?: (() => void) | undefined;
   onFinished?: (() => void) | undefined;
 }
 export function AICaptureLoadingCard({ capture, unit, onCancel, onFinished }: AICaptureLoadingCardProps) {

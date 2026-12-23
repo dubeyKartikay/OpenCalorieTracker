@@ -1090,6 +1090,77 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(await app.listMealTemplates()).toEqual([saved]);
   });
 
+  it('leaves a referenced saved meal template untouched when confirmed inside an AI draft', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    const saved = await app.saveActiveDraftAsMeal('Weekday Dal Roti Combo');
+    app.discardActiveDraft();
+    const before = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(before.use_count).toBe(0);
+    expect(before.last_used_at).toBeNull();
+
+    ai.completeJson.mockResolvedValueOnce({
+      items: [{
+        query: 'Weekday Dal Roti Combo',
+        display_name: 'Weekday Dal Roti Combo',
+        prep_state: 'prepared',
+        amount: 1,
+        unit: 'serving',
+        portion_certainty: 'stated',
+        estimated_fallback_per_100g: { kcal: 180, protein_g: 7, carbs_g: 28, fat_g: 4, fiber_g: 4 },
+      }],
+      clarifying_questions: [],
+    });
+    const draft = await app.captureMealWithAI({ text: 'Weekday Dal Roti Combo', meal: 'Dinner', date: DATE });
+    expect(draft.items[0]?.food.id).toBe(`meal:${saved.id}`);
+
+    await app.confirmActiveDraft();
+    const afterConfirm = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(afterConfirm.use_count).toBe(before.use_count);
+    expect(afterConfirm.last_used_at).toBe(before.last_used_at);
+
+    await app.undo();
+    const afterUndo = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(afterUndo.use_count).toBe(before.use_count);
+    expect(afterUndo.last_used_at).toBe(before.last_used_at);
+  });
+
+  it('keeps draft photo state on the successful draft snapshot and isolates cancelled photo captures', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    expect(app.getActiveDraft()?.imageDataUrl).toBeUndefined();
+
+    // Cancelled photo capture for the same meal must not leak its photo onto the existing text draft.
+    const abort = new AbortController();
+    ai.completeJson.mockImplementationOnce(async () => {
+      abort.abort();
+      return extraction;
+    });
+    await expect(app.captureMealWithAI({
+      text: '',
+      imageDataUrl: 'data:image/jpeg;base64,Y2FuY2VsbGVk',
+      meal: 'Lunch',
+      date: DATE,
+      signal: abort.signal,
+    })).rejects.toThrow();
+    expect(app.getActiveDraft()?.imageDataUrl).toBeUndefined();
+
+    // Successful photo capture stores its imageDataUrl on the draft and preserves it through revisions.
+    await app.captureMealWithAI({
+      text: '2 rotis and dal',
+      imageDataUrl: 'data:image/jpeg;base64,cmVhbG1lYWw=',
+      meal: 'Lunch',
+      date: DATE,
+    });
+    expect(app.getActiveDraft()?.imageDataUrl).toBe('data:image/jpeg;base64,cmVhbG1lYWw=');
+
+    ai.completeJson.mockResolvedValueOnce({ portions: [{ index: 0, amount: 1, unit: 'roti' }], remove: [], additions: '' });
+    await app.reviseActiveDraft('one roti, not two');
+    expect(app.getActiveDraft()?.imageDataUrl).toBe('data:image/jpeg;base64,cmVhbG1lYWw=');
+  });
+
   it('keeps same-name foods and saved meals with different nutrition or portions separate', async () => {
     const ai = {
       completeJson: vi.fn<AIProvider['completeJson']>().mockImplementation(async request => {

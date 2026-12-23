@@ -263,7 +263,13 @@ export default function Library() {
       {looksLikeMultiFoodCapture(query) && <SparklePromptRow summary={query.trim()} actionLabel="Draft with AI" busy={activeDraft.busy} disabled={ai.loading || !ai.value} onPress={() => {
         voiceSession.cancel();
         Keyboard.dismiss();
-        setPendingMealInput({ text: query, meal, date: targetDate, returnTab: targetDate === todayIso ? 'today' : 'history' });
+        setPendingMealInput({
+          text: query,
+          meal,
+          date: targetDate,
+          returnTab: targetDate === todayIso ? 'today' : 'history',
+          autoSubmit: true,
+        });
         if (targetDate !== todayIso) router.push({ pathname: '/(tabs)/history', params: { date: targetDate } });
         else router.push('/(tabs)');
       }} />}

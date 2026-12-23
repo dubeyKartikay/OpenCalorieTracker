@@ -60,6 +60,17 @@ export function SpringPressable({
   );
 }
 
+/** Cross-platform accessibility and focus hiding: native a11y props plus DOM `inert`/`aria-hidden` on web. */
+export function hiddenSubtreeProps(hidden: boolean): Record<string, unknown> {
+  if (Platform.OS === 'web') {
+    return hidden ? { inert: true, 'aria-hidden': true } : {};
+  }
+  return {
+    accessibilityElementsHidden: hidden,
+    importantForAccessibility: hidden ? 'no-hide-descendants' : 'auto',
+  };
+}
+
 /** Keep the final layout in place while its contents come into focus, top to bottom. */
 export function DraftReveal({ children, delay = 0, duration = 420, enabled = true }: {
   children: ReactNode;
@@ -68,18 +79,31 @@ export function DraftReveal({ children, delay = 0, duration = 420, enabled = tru
   enabled?: boolean;
 }) {
   const reduced = useReducedMotion();
-  const progress = useSharedValue(enabled && !reduced ? 0 : 1);
+  const immediate = !enabled || reduced;
+  const progress = useSharedValue(immediate ? 1 : 0);
+  const [revealed, setRevealed] = useState(immediate || delay <= 0);
   useEffect(() => {
-    if (!enabled || reduced) return;
+    if (immediate) return;
     progress.set(withDelay(delay, withTiming(1, { duration, easing: Easing.out(Easing.cubic) })));
-  }, [delay, duration, enabled, progress, reduced]);
+    if (delay <= 0) return;
+    const timer = setTimeout(() => setRevealed(true), delay + Math.round(duration * 0.25));
+    return () => clearTimeout(timer);
+  }, [delay, duration, immediate, progress]);
+  const isRevealed = immediate || delay <= 0 || revealed;
   const style = useAnimatedStyle(() => ({
     opacity: progress.value,
     transform: [{ translateY: 10 * (1 - progress.value) }],
     pointerEvents: progress.value < 0.25 ? 'none' : 'auto',
   }));
-  if (!enabled || reduced) return <>{children}</>;
-  return <Animated.View style={style}>{children}</Animated.View>;
+  if (immediate) return <>{children}</>;
+  return (
+    <Animated.View
+      {...hiddenSubtreeProps(!isRevealed)}
+      style={style}
+    >
+      {children}
+    </Animated.View>
+  );
 }
 
 /** Quiet lock shimmer that fires when a slot reel or draft row snaps into place. */
@@ -108,7 +132,7 @@ export function DraftTotal({ value, from, estimated, unit }: {
   const [shown, setShown] = useState(initialFrom);
   const flash = useSharedValue(0);
   const textFlashStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(flash.value, [0, 0.35, 1], [colors.ink, '#ffffff', colors.ink]),
+    color: interpolateColor(flash.value, [0, 0.35, 1], [colors.ink, colors.accent, colors.ink]),
   }));
 
   useEffect(() => {
@@ -216,6 +240,7 @@ const styles = StyleSheet.create({
     top: -16,
     bottom: -16,
     transform: [{ skewX: '-22deg' }],
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: colors.ink,
+    opacity: 0.24,
   },
 });

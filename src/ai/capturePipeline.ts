@@ -162,10 +162,14 @@ function totals(items: MealDraftItem[]): MealDraftProposal['totals'] {
   for (const key of nutrientKeys) result.unknownCount[key] = items.reduce((total, item) => total + item.unknownCount[key], 0);
   return result;
 }
-async function preserveCompositeCoverage(items: MealDraftItem[], catalog: MealCaptureCatalog): Promise<MealDraftItem[]> {
+async function preserveCompositeCoverage(
+  items: MealDraftItem[],
+  catalog: MealCaptureCatalog,
+  signal?: AbortSignal,
+): Promise<MealDraftItem[]> {
   return Promise.all(items.map(async item => {
     if (item.provenance_kind !== 'user' || !/^meal:/.test(item.food.id) || !catalog.userLibrary) return item;
-    const aggregate = await catalog.userLibrary.getNutritionForQuantity(item.food.id, item.quantity);
+    const aggregate = await raceAbort(catalog.userLibrary.getNutritionForQuantity(item.food.id, item.quantity), signal);
     if (!aggregate) return item;
     const unknownCount = { ...item.unknownCount };
     for (const key of nutrientKeys) unknownCount[key] = Math.max(unknownCount[key], aggregate.unknownCount[key]);
@@ -178,13 +182,32 @@ export interface CaptureMealDraftOptions {
   onActivity?: ((event: DraftActivity) => void) | undefined;
   onStage?: ((stage: MealCaptureStage) => void) | undefined;
 }
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new AIError('timeout'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new AIError('timeout'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      err => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function searchBatch(options: CaptureMealDraftOptions, queries: { query: string; prep_state?: FoodRecord['prep_state'] | undefined }[]) {
   options.onStage?.('matching');
   const rows = queries.map(({ query }) => ({ query, candidates: null as string[] | null }));
   const report = () => options.onActivity?.({ kind: 'search', ...(options.provider.completeWithTools ? { tool: 'search_foods' as const } : {}), rows: [...rows] });
   report();
   return Promise.all(queries.map(async ({ query, prep_state }, index) => {
-    const matches = await search(options.catalog, query, prep_state);
+    const matches = await raceAbort(search(options.catalog, query, prep_state), options.signal);
     if (options.signal?.aborted) throw new AIError('timeout');
     rows[index] = { query, candidates: matches.map(match => match.food.name) };
     report();
@@ -245,7 +268,7 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
       ...input,
       assumption_note: candidate ? input.assumption_note : note(input.assumption_note, 'AI estimate; no suitable local database match.'),
     }, list, candidate?.sourceLabel ?? 'AI estimate');
-  }), catalog);
+  }), catalog, signal);
   if (signal?.aborted) throw new AIError('timeout');
   const proposal = validCalculation(() => mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: extracted.clarifying_questions, base_items: items, answers: {} }));
   reportCalculation(options, proposal);
@@ -315,6 +338,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
   const deadline = setTimeout(abort, 75_000);
+  const agentOptions: CaptureMealDraftOptions = { ...options, signal: controller.signal };
   const checkActive = () => { if (controller.signal.aborted) throw new AIError('timeout'); };
   const lookup = (ref: string) => {
     const candidate = candidates.get(ref);
@@ -338,7 +362,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
         const args: unknown = JSON.parse(call.arguments);
         if (call.name === 'search_foods') {
           const { queries } = agentSearchFoodsSchema.parse(args);
-          const matches = await searchBatch(options, queries);
+          const matches = await searchBatch(agentOptions, queries);
           searched = true;
           result = { results: matches.map((list, index) => ({
             query: queries[index]!.query,
@@ -367,7 +391,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
             const food = candidate?.food ?? estimate(row);
             validateFoodForm(food, row.food_form);
             return draftItem(food, row, candidate ? [candidate] : [], candidate?.sourceLabel ?? 'AI estimate', row.food_form);
-          }), catalog);
+          }), catalog, controller.signal);
           calculated = mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: [], base_items: items, answers: {} });
           clarificationNeeds = clarification_needs;
           result = { revision: ++revision, items: items.map(item => ({
@@ -395,7 +419,7 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
             const question = clarifying_questions[qIndex]!;
             for (const option of question.options) {
               checkActive();
-              const next = await applyClarifyingAnswer(current, question.id, option.id, catalog);
+              const next = await raceAbort(applyClarifyingAnswer(current, question.id, option.id, catalog), controller.signal);
               await validateQuestionPaths(next, qIndex + 1);
             }
           };

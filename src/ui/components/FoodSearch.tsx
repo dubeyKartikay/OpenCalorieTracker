@@ -774,6 +774,7 @@ export interface UsePaginatedFoodSearchOptions {
   kind?: SearchKind | undefined;
   config?: SearchDisclosureConfig | undefined;
   disableTypoCorrection?: boolean | undefined;
+  paused?: boolean | undefined;
 }
 
 export interface ShowMoreRequest {
@@ -807,6 +808,7 @@ export function usePaginatedFoodSearch(
   const debounceMs = options?.debounceMs ?? 100;
   const kind: SearchKind = options?.kind ?? 'all';
   const disableTypoCorrection = Boolean(options?.disableTypoCorrection);
+  const paused = Boolean(options?.paused);
   const yoursInitial = options?.config?.yoursInitial;
   const yoursStep = options?.config?.yoursStep;
   const databaseInitial = options?.config?.databaseInitial;
@@ -826,10 +828,17 @@ export function usePaginatedFoodSearch(
     () => createPaginatedSearchState(normalized, kind, config, disableTypoCorrection),
   );
   const [lastRevision, setLastRevision] = useState(revision);
+  const [wasPaused, setWasPaused] = useState(paused);
   let syncedPagination = syncPaginatedSearchScope(pagination, normalized, kind, config, disableTypoCorrection);
   if (revision !== lastRevision) {
     setLastRevision(revision);
     syncedPagination = clearPendingShowMore(syncedPagination);
+  }
+  if (paused !== wasPaused) {
+    setWasPaused(paused);
+    if (paused) {
+      syncedPagination = clearPendingShowMore(syncedPagination);
+    }
   }
   if (syncedPagination !== pagination) {
     setPagination(syncedPagination);
@@ -887,6 +896,10 @@ export function usePaginatedFoodSearch(
     loadMoreRunIdRef.current += 1;
     inFlightLoadMoreRef.current = false;
 
+    if (paused) {
+      return () => { active = false; };
+    }
+
     if (!debounced) {
       committedLimitRef.current = { scopeKey: '', limit: config.fetchStep };
       return () => { active = false; };
@@ -922,14 +935,14 @@ export function usePaginatedFoodSearch(
       });
 
     return () => { active = false; };
-  }, [config.fetchStep, controller, debounced, debouncedScopeKey, disableTypoCorrection, kind, revision]);
+  }, [config.fetchStep, controller, debounced, debouncedScopeKey, disableTypoCorrection, kind, paused, revision]);
 
   const resolvedEmpty = !debounced;
-  const isMainRefreshing = !resolvedEmpty
+  const isMainRefreshing = !paused && !resolvedEmpty
     && (searchState.scopeKey !== debouncedScopeKey || searchState.revision !== revision || searchState.loading);
 
   const showMore = useCallback((request: ShowMoreRequest) => {
-    if (debouncing || inFlightLoadMoreRef.current) return;
+    if (paused || debouncing || inFlightLoadMoreRef.current) return;
     const { state: nextState, fetchTargetLimit } = planShowMoreTransition(
       paginationRef.current,
       normalized,
@@ -985,7 +998,7 @@ export function usePaginatedFoodSearch(
         const message = reason instanceof Error ? reason.message : String(reason);
         setPagination(prev => failShowMore(prev, requestScopeKey, message));
       });
-  }, [config, controller, debounced, debouncedScopeKey, debouncing, disableTypoCorrection, isMainRefreshing, kind, normalized, revision]);
+  }, [config, controller, debounced, debouncedScopeKey, debouncing, disableTypoCorrection, isMainRefreshing, kind, normalized, paused, revision]);
 
   const reset = useCallback(() => {
     loadMoreRunIdRef.current += 1;

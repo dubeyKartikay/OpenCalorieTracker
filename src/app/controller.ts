@@ -181,7 +181,7 @@ export class AppController {
   private readonly photoDrafts: PhotoDraftRepo;
   private readonly healthPort: HealthPlatformPort;
   private readonly healthEngine: HealthSyncEngine;
-  private activeDraft: { turns: DraftTurn[]; before: MealDraftProposal | null; proposal: MealDraftProposal; meal: string; date: string; sourcePhotoDraftId?: string } | null = null;
+  private activeDraft: { turns: DraftTurn[]; before: MealDraftProposal | null; proposal: MealDraftProposal; meal: string; date: string; imageDataUrl?: string; sourcePhotoDraftId?: string } | null = null;
   private draftGeneration = 0;
   private credentialGeneration = 0;
   private manualCredentialGeneration = 0;
@@ -1743,9 +1743,11 @@ export class AppController {
       const base = input.revision ? previous : null;
       const proposal = base ? await reviseMealDraft(options, base.proposal) : await captureMealDraft(options);
       if (generation !== this.draftGeneration || input.signal?.aborted || this.activeDraft !== previous || this.confirmingDraft) throw new AIError('timeout');
+      const imageDataUrl = input.revision ? base?.imageDataUrl : input.imageDataUrl;
       this.activeDraft = {
         ...base, proposal, before: base?.proposal ?? null, meal: input.meal, date,
         turns: [...(base?.turns ?? []), { text: input.text, activity, elapsedMs: Math.max(0, Date.now() - started) }],
+        ...(imageDataUrl ? { imageDataUrl } : {}),
         ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
       };
       this.refresh();

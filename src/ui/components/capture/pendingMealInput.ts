@@ -4,7 +4,7 @@ export type PendingMealInput = {
   meal: string;
   date?: string;
   returnTab: 'today' | 'history';
-} & ({ photo: PickedMealImage } | { text: string });
+} & ({ photo: PickedMealImage } | { text: string; autoSubmit?: boolean });
 
 let pendingMealInput: PendingMealInput | null = null;
 

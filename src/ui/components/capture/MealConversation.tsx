@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, {
   Extrapolation,
@@ -13,8 +13,8 @@ import { hapticMedium, hapticWarning } from '../../haptics';
 import { colors, fontFace, radius } from '../../tokens';
 import { DoopIcon } from '../DoopIcons';
 import { ErrorMessage } from '../primitives';
-import { AICaptureLoadingCard, DraftStatus, Turn } from './DraftActivity';
-import { DraftButtonFill, DraftReveal, SpringPressable } from './DraftMotion';
+import { AICaptureLoadingCard, DraftStatus, Turn, useRetainedLiveCapture } from './DraftActivity';
+import { DraftButtonFill, DraftReveal, hiddenSubtreeProps, SpringPressable } from './DraftMotion';
 import { ingredientDelay } from './draftLayoutMath';
 import { MealActiveDraftBlock, isDraftForMeal } from './MealDraftSection';
 import type { MealInlineComposerController } from './MealInlineComposer';
@@ -44,30 +44,25 @@ export function MealConversation({
   const [available, setAvailable] = useState(0);
   const ready = error?.code !== 'plan_ineligible' && !blocked && !ai.loading && !!ai.value && !!draft && !!revisionText.trim();
   const turnCount = draft?.turns.length ?? 0;
-  const visibleError = !capture ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? ai.error) : null;
-  // Retain the same tool views until their last reel settles. A cancelled or
-  // failed capture has no new turn, so it bypasses the handoff entirely.
-  const [run, setRun] = useState(() => capture ? { initial: capture, previous: draft?.turns } : null);
-  if (capture && capture.started !== run?.initial.started) {
-    setRun({ initial: capture, previous: draft?.turns });
-  }
-  const completed = !capture && run && !reduced && !error && draft?.turns !== run.previous
-    ? draft?.turns.at(-1) : null;
-  if (run && !capture && !completed) setRun(null);
-  const live = capture ?? (completed && run ? { ...run.initial, activity: completed.activity } : null);
-  const turns = live ? run?.previous : draft?.turns;
-  const started = run?.initial.started;
-  const finishing = !!completed;
+  // Retain the live tool views across both success and failure until queued search reels
+  // settle. Explicit Stop (`status === 'cancelled'`) and Reduced Motion release immediately.
+  const { live, finishing, matchedOutcome, started, release } = useRetainedLiveCapture({
+    capture,
+    outcome: activeDraft.lastCaptureOutcome,
+    reduced,
+    onReleased: released => {
+      if (released?.status === 'failed' && !released.revision) {
+        composer.setConversation(false);
+      }
+    },
+  });
+  const visibleError = !live ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? ai.error) : null;
+  const turns = live
+    ? (live.revision
+      ? (finishing && matchedOutcome?.status === 'succeeded' ? draft?.turns.slice(0, -1) : draft?.turns)
+      : undefined)
+    : draft?.turns;
   const statusStyle = useAnimatedStyle(() => ({ opacity: withTiming(finishing ? 0 : 1, { duration: 180 }) }));
-  const release = useCallback(() => {
-    setRun(current => current?.initial.started === started ? null : current);
-  }, [started]);
-  useEffect(() => {
-    // Never strand a ready draft if the OS interrupts the reel animation.
-    if (!completed) return;
-    const timeout = setTimeout(release, 3200);
-    return () => clearTimeout(timeout);
-  }, [completed, release]);
 
   const prevErrorRef = useRef<string | null>(visibleError);
   useEffect(() => {
@@ -138,9 +133,9 @@ export function MealConversation({
           ) : null}
         </ScrollView>
         {live && (
-          <Animated.View style={[styles.statusDock, statusStyle]} pointerEvents={completed ? 'none' : 'auto'}
-            accessibilityElementsHidden={!!completed} importantForAccessibility={completed ? 'no-hide-descendants' : 'auto'}>
-            <DraftReveal duration={300}><DraftStatus capture={live} onCancel={activeDraft.cancelCapture} /></DraftReveal>
+          <Animated.View style={[styles.statusDock, statusStyle]} pointerEvents={finishing ? 'none' : 'auto'}
+            {...hiddenSubtreeProps(finishing)}>
+            <DraftReveal duration={300}><DraftStatus capture={live} onCancel={composer.cancelDraftCapture} /></DraftReveal>
           </Animated.View>
         )}
       </Animated.View>
@@ -161,6 +156,10 @@ export function MealConversation({
                 placeholderTextColor={colors.muted}
                 value={revisionText}
                 editable={!blocked && active}
+                showSoftInputOnFocus={!composer.voiceSession.active}
+                onPressIn={() => {
+                  if (composer.voiceSession.active) composer.voiceSession.stop();
+                }}
                 onFocus={() => setFocused(true)}
                 onBlur={() => setFocused(false)}
                 onChangeText={text => { changeRevisionText(text); if (error) activeDraft.clearError(); }}

@@ -21,9 +21,10 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { SpringPressable } from './DraftMotion';
+import { hasSettlingSearchReels } from './DraftActivity';
+import { hiddenSubtreeProps, SpringPressable } from './DraftMotion';
 import { MealConversation } from './MealConversation';
-import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
+import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, EXPANDED_PROMPT_MAX_HEIGHT, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
 import { consumePendingMealInput } from './pendingMealInput';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
@@ -50,6 +51,7 @@ export function useMealInlineComposer({
   const action = useAction();
   const ai = useAIStatus();
   const activeDraft = useActiveDraft();
+  const reducedMotion = useReducedMotion();
 
   const [fieldMeal, setFieldMeal] = useState<string | null>(null);
   const fieldMealRef = useRef<string | null>(null);
@@ -58,14 +60,31 @@ export function useMealInlineComposer({
   const [revisionText, setRevisionText] = useState('');
   const [expandedFoodKey, setExpandedFoodKey] = useState<string | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
+  const pendingAutoDraftRef = useRef<{ text: string; meal: string; date: string; session: number } | null>(null);
   const composerSessionRef = useRef(0);
+  const captureRunIdRef = useRef(0);
+  const activeCaptureInStageRef = useRef<{ runId: number; revision: boolean } | null>(null);
   const capturingLockRef = useRef(false);
+  const voiceTargetRef = useRef<{ session: number; field: 'description' | 'revision' } | null>(null);
   const [composerSession, setComposerSession] = useState(0);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const dateRef = useRef(date);
+  const onNoticeRef = useRef(onNotice);
+  const onTargetDateChangeRef = useRef(onTargetDateChange);
+  useEffect(() => {
+    dateRef.current = date;
+    onNoticeRef.current = onNotice;
+    onTargetDateChangeRef.current = onTargetDateChange;
+  }, [date, onNotice, onTargetDateChange]);
 
   const bumpComposerSession = useCallback(() => {
     setConversation(false);
     setRevisionText('');
+    pendingAutoDraftRef.current = null;
+    captureRunIdRef.current += 1;
+    capturingLockRef.current = false;
+    activeCaptureInStageRef.current = null;
+    voiceTargetRef.current = null;
     composerSessionRef.current += 1;
     setComposerSession(composerSessionRef.current);
     return composerSessionRef.current;
@@ -73,17 +92,25 @@ export function useMealInlineComposer({
 
   const unit = preferences.value?.energyUnit ?? 'kcal';
   const mealSections = useMemo(() => preferences.value?.mealSections ?? [...MEALS], [preferences.value?.mealSections]);
-  const liveQuery = fieldMeal && !conversation ? description.trim() : '';
+  // Keep the query stable through the outgoing search animation and suspend new lookups while in conversation mode.
+  const liveQuery = fieldMeal ? description.trim() : '';
+  const searchPaused = !fieldMeal || conversation;
   const calorieQuery = useMemo(
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
     [description, fieldMeal, photo, unit],
   );
   const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
   const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === liveQuery;
-  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection });
+  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection, paused: searchPaused });
   const resetSearch = search.reset;
-  const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
-  const searchPending = Boolean(liveQuery) && (staleQuery || (search.loading && !search.loadingMore));
+  const rawStaleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
+  const rawSearchPending = Boolean(liveQuery) && (rawStaleQuery || (search.loading && !search.loadingMore));
+  const [frozenSearchFlags, setFrozenSearchFlags] = useState({ staleQuery: false, searchPending: false });
+  if (!searchPaused && (frozenSearchFlags.staleQuery !== rawStaleQuery || frozenSearchFlags.searchPending !== rawSearchPending)) {
+    setFrozenSearchFlags({ staleQuery: rawStaleQuery, searchPending: rawSearchPending });
+  }
+  const staleQuery = searchPaused ? frozenSearchFlags.staleQuery : rawStaleQuery;
+  const searchPending = searchPaused ? frozenSearchFlags.searchPending : rawSearchPending;
   const isCalorieSearch = isCalorieSearchQuery(liveQuery, unit);
   const yoursMatches = useMemo(() => (liveQuery ? search.yours : []), [liveQuery, search.yours]);
   const databaseMatches = useMemo(() => (liveQuery ? search.database : []), [liveQuery, search.database]);
@@ -102,27 +129,46 @@ export function useMealInlineComposer({
   );
   const blocked = action.busy || activeDraft.busy;
 
-  const changeDescription = (value: string) => {
+  const applyDescription = (value: string) => {
     setDescription(value);
     setExpandedFoodKey(null);
     onNotice?.('');
   };
 
-  const changeRevisionText = (value: string) => {
+  const applyRevisionText = (value: string) => {
     setRevisionText(value);
     onNotice?.('');
   };
 
   const voiceSession = useVoiceDictation({
     onText: value => {
-      if (conversation && activeDraft.draft?.meal === fieldMeal && activeDraft.draft?.date === date) {
-        changeRevisionText(value);
+      const target = voiceTargetRef.current;
+      if (!target || target.session !== composerSessionRef.current) return;
+      if (target.field === 'revision') {
+        applyRevisionText(value);
       } else {
-        changeDescription(value);
+        applyDescription(value);
       }
     },
     onError: message => onNotice?.(message),
   });
+
+  const changeDescription = (value: string) => {
+    pendingAutoDraftRef.current = null;
+    if (voiceTargetRef.current || voiceSession.active) {
+      voiceTargetRef.current = null;
+      voiceSession.cancel();
+    }
+    applyDescription(value);
+  };
+
+  const changeRevisionText = (value: string) => {
+    if (voiceTargetRef.current || voiceSession.active) {
+      voiceTargetRef.current = null;
+      voiceSession.cancel();
+    }
+    applyRevisionText(value);
+  };
 
   useEffect(() => {
     if (!voiceSession.active) return;
@@ -197,12 +243,30 @@ export function useMealInlineComposer({
     fieldMeal && activeDraft.capturing && activeDraft.capturing.meal === fieldMeal && activeDraft.capturing.date === date,
   );
 
+  const cancelDraftCapture = useCallback(() => {
+    const current = activeCaptureInStageRef.current;
+    captureRunIdRef.current += 1;
+    capturingLockRef.current = false;
+    activeCaptureInStageRef.current = null;
+    pendingAutoDraftRef.current = null;
+    activeDraft.cancelCapture();
+    if (current && !current.revision) {
+      setConversation(false);
+    }
+  }, [activeDraft]);
+
+  const exitConversation = useCallback(() => {
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
+    setConversation(false);
+  }, [voiceSession]);
+
   useFocusEffect(useCallback(() => {
     if (!fieldMeal || Platform.OS === 'web') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (capturingHere) activeDraft.cancelCapture();
+      if (capturingHere) cancelDraftCapture();
       else if (blocked) return true;
-      else if (conversation) setConversation(false);
+      else if (conversation) exitConversation();
       else if (activeExpandedFoodKey) {
         hapticSelection();
         closeExpandedFood();
@@ -212,9 +276,9 @@ export function useMealInlineComposer({
       return true;
     });
     return () => sub.remove();
-  }, [activeDraft, activeExpandedFoodKey, blocked, capturingHere, conversation, closeExpandedFood, closeField, fieldMeal]));
+  }, [activeExpandedFoodKey, blocked, cancelDraftCapture, capturingHere, conversation, closeExpandedFood, closeField, exitConversation, fieldMeal]));
 
-  const runDraftCapture = (
+  const runDraftCapture = useCallback((
     resolvedInput: Parameters<typeof activeDraft.capture>[0],
     options: { inStage: boolean },
   ) => {
@@ -224,9 +288,12 @@ export function useMealInlineComposer({
       router.push('/chatgpt');
       return;
     }
+    const runId = ++captureRunIdRef.current;
     capturingLockRef.current = true;
+    activeCaptureInStageRef.current = options.inStage ? { runId, revision: Boolean(resolvedInput.revision) } : null;
     const activeSession = composerSessionRef.current;
-    voiceSession.stop();
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
     closeExpandedFood();
     Keyboard.dismiss();
     activeDraft.clearError();
@@ -234,7 +301,7 @@ export function useMealInlineComposer({
       setConversation(true);
     }
     void activeDraft.capture(resolvedInput).then(proposal => {
-      if (composerSessionRef.current !== activeSession) return;
+      if (composerSessionRef.current !== activeSession || captureRunIdRef.current !== runId) return;
       if (proposal) {
         if (resolvedInput.revision) {
           setRevisionText('');
@@ -247,13 +314,45 @@ export function useMealInlineComposer({
           closeField();
         }
       } else if (options.inStage && !resolvedInput.revision) {
-        // Cancelled or failed initial draft: return cleanly to the top multiline editor with text intact.
-        setConversation(false);
+        // If a failed initial draft already queued catalog searches under normal motion,
+        // let MealConversation finish spinning those reels before returning to Search.
+        const outcome = activeDraft.getLastCaptureOutcome();
+        const hasQueuedReels = !reducedMotion
+          && hasSettlingSearchReels(outcome)
+          && outcome?.meal === resolvedInput.meal
+          && outcome?.date === (resolvedInput.date ?? date);
+        if (!hasQueuedReels) {
+          setConversation(false);
+        }
       }
     }).finally(() => {
-      capturingLockRef.current = false;
+      if (captureRunIdRef.current === runId) {
+        capturingLockRef.current = false;
+        activeCaptureInStageRef.current = null;
+      }
     });
-  };
+  }, [activeDraft, ai.loading, ai.value, blocked, closeExpandedFood, closeField, date, reducedMotion, voiceSession]);
+
+  useEffect(() => {
+    const pending = pendingAutoDraftRef.current;
+    if (!pending) return;
+    if (composerSessionRef.current !== pending.session) {
+      pendingAutoDraftRef.current = null;
+      return;
+    }
+    if (fieldMeal !== pending.meal || date !== pending.date || ai.loading || blocked) return;
+    pendingAutoDraftRef.current = null;
+    if (!ai.value || description !== pending.text) return;
+    runDraftCapture(
+      {
+        text: pending.text,
+        revision: false,
+        meal: pending.meal,
+        date: pending.date,
+      },
+      { inStage: true },
+    );
+  }, [ai.loading, ai.value, blocked, composerSession, date, description, fieldMeal, runDraftCapture]);
 
   /** One-tap draft from the top search/multiline field: immediately fires one request for current text/photo. */
   const startDraft = () => {
@@ -311,19 +410,28 @@ export function useMealInlineComposer({
   useFocusEffect(useCallback(() => {
     const pending = consumePendingMealInput(returnTab);
     if (pending) {
-      if (pending.date && pending.date !== date) {
-        onTargetDateChange?.(pending.date);
+      const currentDate = dateRef.current;
+      const targetDate = pending.date ?? currentDate;
+      if (pending.date && pending.date !== currentDate) {
+        onTargetDateChangeRef.current?.(pending.date);
       }
       if ('text' in pending) {
-        bumpComposerSession();
+        const session = bumpComposerSession();
         fieldMealRef.current = pending.meal;
         setFieldMeal(pending.meal);
         setDescription(pending.text);
         setExpandedFoodKey(null);
         setPhoto(null);
         setConversation(false);
-        onNotice?.('');
-        return cancelVoice;
+        onNoticeRef.current?.('');
+        if (pending.autoSubmit && pending.text.trim()) {
+          pendingAutoDraftRef.current = { text: pending.text, meal: pending.meal, date: targetDate, session };
+        }
+        return () => {
+          pendingAutoDraftRef.current = null;
+          voiceTargetRef.current = null;
+          cancelVoice();
+        };
       }
       if (fieldMealRef.current !== pending.meal) {
         bumpComposerSession();
@@ -333,20 +441,28 @@ export function useMealInlineComposer({
       }
       setExpandedFoodKey(null);
       setPhoto(pending.photo);
-      onNotice?.('');
+      onNoticeRef.current?.('');
     }
     return () => {
+      pendingAutoDraftRef.current = null;
+      voiceTargetRef.current = null;
       cancelVoice();
     };
-  }, [bumpComposerSession, cancelVoice, date, onNotice, onTargetDateChange, returnTab]));
+  }, [bumpComposerSession, cancelVoice, returnTab]));
 
   const voice = (meal: string) => {
+    pendingAutoDraftRef.current = null;
     if (voiceSession.active && fieldMeal === meal) {
       voiceSession.stop();
       return;
     }
+    const isRevisionTarget = fieldMeal === meal
+      && conversation
+      && activeDraft.draft?.meal === meal
+      && activeDraft.draft?.date === date;
+    const targetField: 'description' | 'revision' = isRevisionTarget ? 'revision' : 'description';
     const existing = fieldMeal === meal
-      ? (conversation && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date ? revisionText : description)
+      ? (isRevisionTarget ? revisionText : description)
       : '';
     if (fieldMeal !== meal) {
       bumpComposerSession();
@@ -361,7 +477,16 @@ export function useMealInlineComposer({
     onNotice?.('');
     inputRef.current?.blur();
     Keyboard.dismiss();
+    voiceTargetRef.current = { session: composerSessionRef.current, field: targetField };
     void voiceSession.start(existing);
+  };
+
+  const resumeDraft = () => {
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
+    closeExpandedFood();
+    hapticSelection();
+    setConversation(true);
   };
 
   const saveOfflinePhoto = (meal: string) => {
@@ -416,6 +541,9 @@ export function useMealInlineComposer({
     changeRevisionText,
     startDraft,
     reviseDraft,
+    resumeDraft,
+    exitConversation,
+    cancelDraftCapture,
     capture,
     openCamera,
     openBarcode,
@@ -622,7 +750,7 @@ function ComposerEmptyArtwork() {
         <Line x1={32} y1={43} x2={32} y2={73} stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
         <Path d="M29 43v8a3 3 0 0 0 6 0v-8" fill="none" stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
         <Path d="M100 43v30M100 43c2.8 0 4.2 3.2 4.2 9.5 0 3.2-1.4 5.5-4.2 5.5" fill="none" stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
-        <Path d="M97 22l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill={colors.lavender} fillOpacity={0.32} />
+        <Path d="M97 22l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill={colors.accent} fillOpacity={0.32} />
         <Circle cx={33} cy={88} r={1.8} fill={colors.accent} fillOpacity={0.28} />
       </Svg>
     </View>
@@ -1047,10 +1175,22 @@ export function MealComposerField({
     : prompt?.message ?? 'No local matches.';
 
   const resume = !photo && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date;
+  const [measuredLineHeight, setMeasuredLineHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const [emptyInputHeight, setEmptyInputHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const [mirrorTextHeight, setMirrorTextHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const lineBaseline = Math.max(COMPACT_PROMPT_HEIGHT, measuredLineHeight);
+  const singleLineHeight = Math.max(lineBaseline, Math.min(emptyInputHeight, lineBaseline + 10));
   const [inputContentHeight, setInputContentHeight] = useState(COMPACT_PROMPT_HEIGHT);
-  const effectiveContentHeight = description ? inputContentHeight : COMPACT_PROMPT_HEIGHT;
-  const expandedField = shouldExpandPromptField(description, effectiveContentHeight);
-  const targetFieldHeight = computePromptFieldHeight(expandedField, effectiveContentHeight);
+  // Mirror-measured wrapped height does not depend on the animated box height, preventing
+  // iOS Fabric TextInput from stalling at one line when text wraps without a layout resize.
+  const effectiveContentHeight = !description
+    ? singleLineHeight
+    : Platform.OS === 'ios'
+      ? mirrorTextHeight
+      : Math.max(mirrorTextHeight, inputContentHeight);
+  const expandedField = shouldExpandPromptField(description, effectiveContentHeight, singleLineHeight);
+  const targetFieldHeight = computePromptFieldHeight(expandedField, effectiveContentHeight, singleLineHeight);
+  const maxExpandedHeight = computePromptFieldHeight(true, EXPANDED_PROMPT_MAX_HEIGHT * 4, singleLineHeight);
   const animatedFieldHeight = useSharedValue(targetFieldHeight);
   useEffect(() => {
     if (reducedMotion) {
@@ -1112,12 +1252,7 @@ export function MealComposerField({
                   accessibilityLabel="Resume draft"
                   accessibilityState={{ disabled: blocked }}
                   disabled={blocked}
-                  onPress={() => {
-                    voiceSession.stop();
-                    closeExpandedFood();
-                    hapticSelection();
-                    composer.setConversation(true);
-                  }}
+                  onPress={composer.resumeDraft}
                   style={[styles.resumeAction, blocked && styles.draftDisabled]}
                 >
                   <Text style={styles.resumeLabel}>Resume draft</Text>
@@ -1248,6 +1383,37 @@ export function MealComposerField({
           </Pressable>
         )}
         <Animated.View style={[styles.mealInputBox, expandedField && styles.mealInputBoxExpanded, inputBoxStyle]}>
+          <Text
+            accessible={false}
+            aria-hidden
+            importantForAccessibility="no"
+            pointerEvents="none"
+            numberOfLines={1}
+            onLayout={e => {
+              const nextLineHeight = Math.ceil(e.nativeEvent.layout.height);
+              if (nextLineHeight > 0 && nextLineHeight !== measuredLineHeight) {
+                setMeasuredLineHeight(nextLineHeight);
+              }
+            }}
+            style={[styles.mealInput, styles.measureSingleLine]}
+          >
+            Ag
+          </Text>
+          <Text
+            accessible={false}
+            aria-hidden
+            importantForAccessibility="no"
+            pointerEvents="none"
+            onLayout={e => {
+              const nextWrappedHeight = Math.ceil(e.nativeEvent.layout.height);
+              if (nextWrappedHeight > 0 && nextWrappedHeight !== mirrorTextHeight) {
+                setMirrorTextHeight(nextWrappedHeight);
+              }
+            }}
+            style={[styles.mealInput, styles.measureWrappedText]}
+          >
+            {description ? (description.endsWith('\n') ? `${description} ` : description) : ' '}
+          </Text>
           <Pressable style={styles.mealInputHit} onPress={() => localInputRef.current?.focus()}>
             <TextInput
               ref={node => {
@@ -1269,8 +1435,10 @@ export function MealComposerField({
               }}
               onContentSizeChange={e => {
                 const nextHeight = e.nativeEvent.contentSize.height;
-                if (Number.isFinite(nextHeight) && nextHeight > 0) {
-                  setInputContentHeight(nextHeight);
+                if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
+                setInputContentHeight(nextHeight);
+                if (!description && nextHeight <= lineBaseline + 10) {
+                  setEmptyInputHeight(Math.ceil(nextHeight));
                 }
               }}
               editable={!blocked && active}
@@ -1282,7 +1450,7 @@ export function MealComposerField({
               onFocus={() => {
                 if (expandedFoodKey) closeExpandedFood();
               }}
-              style={styles.mealInput}
+              style={[styles.mealInput, { minHeight: singleLineHeight, maxHeight: maxExpandedHeight }]}
             />
           </Pressable>
         </Animated.View>
@@ -1531,8 +1699,7 @@ export function MealComposerStage({
         <View style={styles.stageHeader}>
           <Animated.View
             pointerEvents={backVisible ? 'auto' : 'none'}
-            accessibilityElementsHidden={!backVisible}
-            importantForAccessibility={backVisible ? 'auto' : 'no-hide-descendants'}
+            {...hiddenSubtreeProps(!backVisible)}
             onLayout={e => {
               const w = Math.round(e.nativeEvent.layout.width);
               if (w > 0 && w !== backPillWidth) setBackPillWidth(w);
@@ -1545,7 +1712,7 @@ export function MealComposerStage({
               disabled={!backVisible}
               onPress={() => {
                 hapticSelection();
-                composer.setConversation(false);
+                composer.exitConversation();
               }}
               style={styles.backPill}
             >
@@ -1564,6 +1731,7 @@ export function MealComposerStage({
                   numberOfLines={1}
                   accessibilityRole={inConversation ? undefined : 'header'}
                   accessibilityElementsHidden={inConversation}
+                  aria-hidden={inConversation}
                   style={[styles.stageTitle, searchTitleStyle]}
                 >
                   {`Adding to ${latchedMeal}`}
@@ -1572,6 +1740,7 @@ export function MealComposerStage({
                   numberOfLines={1}
                   accessibilityRole={inConversation ? 'header' : undefined}
                   accessibilityElementsHidden={!inConversation}
+                  aria-hidden={!inConversation}
                   style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
                 >
                   {latchedMeal}
@@ -1587,8 +1756,7 @@ export function MealComposerStage({
           {showSearch && (
             <View
               pointerEvents={inConversation ? 'none' : 'auto'}
-              accessibilityElementsHidden={inConversation}
-              importantForAccessibility={inConversation ? 'no-hide-descendants' : 'auto'}
+              {...hiddenSubtreeProps(inConversation)}
               style={styles.modePane}
             >
               <MealComposerField
@@ -1604,8 +1772,7 @@ export function MealComposerStage({
           {showChat && (
             <View
               pointerEvents={inConversation ? 'auto' : 'none'}
-              accessibilityElementsHidden={!inConversation}
-              importantForAccessibility={inConversation ? 'auto' : 'no-hide-descendants'}
+              {...hiddenSubtreeProps(!inConversation)}
               style={styles.modePane}
             >
               <MealConversation
@@ -1656,7 +1823,7 @@ const styles = StyleSheet.create({
   stageIdentity: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   stageTitleStack: { flex: 1, minWidth: 0, justifyContent: 'center' },
   stageTitleOverlay: { position: 'absolute', left: 0, right: 0 },
-  stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(122,162,247,0.16)', alignItems: 'center', justifyContent: 'center' },
+  stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.well, alignItems: 'center', justifyContent: 'center' },
   stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2 },
   stageSubtitle: { ...fontFace('semibold'), color: colors.muted, fontSize: 12 },
   stageBody: { flex: 1, minHeight: 0 },
@@ -1676,7 +1843,7 @@ const styles = StyleSheet.create({
   inlineThumbWrap: { width: 32, height: 32, borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
   inlineThumb: { width: 32, height: 32 },
   micActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  closeCircle: { backgroundColor: 'rgba(192,202,245,0.10)' },
+  closeCircle: { backgroundColor: colors.raised },
   mealInputBox: {
     flex: 1,
     minWidth: 0,
@@ -1691,6 +1858,25 @@ const styles = StyleSheet.create({
   },
   mealInputHit: {
     flex: 1,
+  },
+  measureSingleLine: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    opacity: 0,
+    minHeight: 0,
+    maxHeight: undefined,
+    width: undefined,
+  },
+  measureWrappedText: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    opacity: 0,
+    minHeight: 0,
+    maxHeight: undefined,
+    width: undefined,
   },
   mealInput: {
     ...fontFace('semibold'),
