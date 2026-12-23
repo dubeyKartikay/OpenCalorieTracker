@@ -5,9 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
 import { localDate, shiftDate } from './controller';
-import type { AppController, AppPreferences } from './controller';
+import type { AppController, AppPreferences, DraftCaptureInput } from './controller';
 import { AIError } from '../ai';
-import type { AIErrorCode, MealCaptureStage } from '../ai';
+import type { AIErrorCode, DraftActivity, MealCaptureStage } from '../ai';
 import type { MealTemplate, OfflinePhotoDraft, Quantity, WaterLog } from '../domain';
 import type { HealthCapability, HealthPermissionsState } from '../health';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
@@ -320,12 +320,14 @@ export function useAction() {
 
 export function useAIStatus() {
   const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.getAIStatus(); }, [controller, revision]));
+  const resource = useAsyncResource(useCallback(() => { void revision; return controller.getAIStatus(); }, [controller, revision]));
+  // Keep the last resolved AI status usable during background refreshes; the controller enforces live consent/credentials on submit.
+  return resource.value ? { ...resource, loading: false } : resource;
 }
 
 // Capture can start in Library and finish in Today or History. Keep its action state and photo with the controller.
-type CaptureInput = { text: string; imageDataUrl?: string; meal: string; date?: string; sourcePhotoDraftId?: string };
-type NormalizedCaptureInput = { text: string; imageDataUrl?: string; meal: string; date: string; sourcePhotoDraftId?: string };
+type CaptureInput = Omit<DraftCaptureInput, 'onActivity' | 'onStage' | 'signal'>;
+type NormalizedCaptureInput = CaptureInput & { date: string };
 export interface DraftActionError {
   message: string;
   code?: AIErrorCode | undefined;
@@ -338,32 +340,95 @@ export interface ActiveCaptureState {
   imageDataUrl?: string | undefined;
   meal: string;
   date: string;
+  revision?: boolean | undefined;
   stage: MealCaptureStage;
+  activity: DraftActivity[];
+  started: number;
 }
-const draftActions = new WeakMap<AppController, {
+export interface CaptureOutcome {
+  started: number;
+  meal: string;
+  date: string;
+  revision: boolean;
+  status: 'succeeded' | 'failed' | 'cancelled';
+  activity: DraftActivity[];
+}
+interface DraftActionState {
+  version: number;
   busy: boolean;
   actionError: DraftActionError | null;
   lastCapture: NormalizedCaptureInput | null;
   capturing: ActiveCaptureState | null;
+  lastCaptureOutcome: CaptureOutcome | null;
+  auxSettling: Map<string, number>;
+  listeners: Set<() => void>;
   abortController: AbortController | null;
   activeRunId: number;
-  photoUri: string | null;
-}>();
-export function useActiveDraft() {
-  const { controller } = useAppRuntime();
+}
+const draftActions = new WeakMap<AppController, DraftActionState>();
+function draftStateFor(controller: AppController): DraftActionState {
   let state = draftActions.get(controller);
   if (!state) {
-    state = { busy: false, actionError: null, lastCapture: null, capturing: null, abortController: null, activeRunId: 0, photoUri: null };
+    state = {
+      version: 0,
+      listeners: new Set(),
+      busy: false,
+      actionError: null,
+      lastCapture: null,
+      capturing: null,
+      lastCaptureOutcome: null,
+      auxSettling: new Map(),
+      abortController: null,
+      activeRunId: 0,
+    };
     draftActions.set(controller, state);
   }
-  const actionState = state;
+  return state;
+}
+function notifyDraftState(state: DraftActionState) {
+  state.version += 1;
+  for (const notify of state.listeners) notify();
+}
+function auxSettlingKey(meal: string, date: string) {
+  return `${date}:${meal}`;
+}
+export function useActiveDraft() {
+  const { controller } = useAppRuntime();
+  const actionState = draftStateFor(controller);
+  // Draft action lifecycle updates stay local to draft consumers so Stop/tool events
+  // never invalidate unrelated diary, preference, or AI-status async hooks.
+  useSyncExternalStore(useCallback((notify: () => void) => {
+    const { listeners } = draftStateFor(controller);
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  }, [controller]), () => draftStateFor(controller).version, () => 0);
+  const beginAuxSettling = useCallback((meal: string, date: string) => {
+    const state = draftStateFor(controller);
+    const key = auxSettlingKey(meal, date);
+    state.auxSettling.set(key, (state.auxSettling.get(key) ?? 0) + 1);
+    notifyDraftState(state);
+  }, [controller]);
+  const endAuxSettling = useCallback((meal: string, date: string) => {
+    const state = draftStateFor(controller);
+    const key = auxSettlingKey(meal, date);
+    const next = (state.auxSettling.get(key) ?? 0) - 1;
+    if (next <= 0) state.auxSettling.delete(key);
+    else state.auxSettling.set(key, next);
+    notifyDraftState(state);
+  }, [controller]);
+  const isAuxSettling = useCallback((meal: string, date: string) => {
+    return (draftStateFor(controller).auxSettling.get(auxSettlingKey(meal, date)) ?? 0) > 0;
+  }, [controller]);
+  const getLastCaptureOutcome = useCallback(() => draftStateFor(controller).lastCaptureOutcome, [controller]);
   const run = async <T,>(
     context: { operation: 'capture' | 'draft'; meal: string; date: string },
     action: (runId: number) => Promise<T>,
   ): Promise<T | undefined> => {
     if (actionState.busy) return;
     const runId = ++actionState.activeRunId;
-    actionState.busy = true; actionState.actionError = null; controller.refresh();
+    actionState.busy = true;
+    actionState.actionError = null;
+    notifyDraftState(actionState);
     try { return await action(runId); }
     catch (reason) {
       if (actionState.activeRunId === runId) {
@@ -378,56 +443,99 @@ export function useActiveDraft() {
     finally {
       if (actionState.activeRunId === runId) {
         actionState.busy = false;
-        controller.refresh();
+        notifyDraftState(actionState);
       }
     }
   };
+  const draft = controller.getActiveDraft();
   return {
-    draft: controller.getActiveDraft(),
-    photoUri: actionState.photoUri,
+    draft,
+    photoUri: draft?.imageDataUrl ?? null,
     busy: actionState.busy,
     capturing: actionState.capturing,
+    lastCaptureOutcome: actionState.lastCaptureOutcome,
+    getLastCaptureOutcome,
+    beginAuxSettling,
+    endAuxSettling,
+    isAuxSettling,
     error: actionState.actionError?.message ?? null,
     actionError: actionState.actionError,
     lastCapture: actionState.lastCapture,
-    clearError: () => { actionState.actionError = null; controller.refresh(); },
+    clearError: () => { actionState.actionError = null; notifyDraftState(actionState); },
     cancelCapture: () => {
       if (!actionState.abortController) return;
       const activeAbort = actionState.abortController;
+      const prior = actionState.capturing;
       actionState.activeRunId += 1;
       actionState.abortController = null;
       actionState.capturing = null;
       actionState.busy = false;
       actionState.actionError = null;
+      if (prior) {
+        actionState.lastCaptureOutcome = {
+          started: prior.started,
+          meal: prior.meal,
+          date: prior.date,
+          revision: Boolean(prior.revision),
+          status: 'cancelled',
+          activity: [],
+        };
+      }
       activeAbort.abort();
-      controller.refresh();
+      notifyDraftState(actionState);
     },
     capture: (input: CaptureInput) => {
       const normalized: NormalizedCaptureInput = { ...input, date: input.date ?? localDate() };
-      return run({ operation: 'capture', meal: normalized.meal, date: normalized.date }, async (runId) => {
+      return run({ operation: input.revision ? 'draft' : 'capture', meal: normalized.meal, date: normalized.date }, async (runId) => {
         const abort = new AbortController();
+        const started = Date.now();
+        let latestActivity: DraftActivity[] = [];
         actionState.abortController = abort;
-        actionState.lastCapture = normalized;
-        actionState.capturing = { ...normalized, stage: 'extracting' };
-        controller.refresh();
+        if (!normalized.revision) actionState.lastCapture = normalized;
+        actionState.lastCaptureOutcome = null;
+        actionState.capturing = { ...normalized, stage: 'extracting', activity: [], started };
+        notifyDraftState(actionState);
+        const update = (patch: Partial<Pick<ActiveCaptureState, 'activity' | 'stage'>>) => {
+          if (actionState.activeRunId !== runId || actionState.abortController !== abort || !actionState.capturing) return;
+          if (patch.activity) latestActivity = patch.activity;
+          actionState.capturing = { ...actionState.capturing, ...patch };
+          notifyDraftState(actionState);
+        };
         try {
           const proposal = await controller.captureMealWithAI({
             ...normalized,
             signal: abort.signal,
-            onStage: stage => {
-              if (actionState.activeRunId === runId && actionState.abortController === abort && actionState.capturing) {
-                actionState.capturing = { ...actionState.capturing, stage };
-                controller.refresh();
-              }
-            },
+            onActivity: activity => update({ activity }),
+            onStage: stage => update({ stage }),
           });
           if (actionState.activeRunId !== runId || actionState.abortController !== abort || abort.signal.aborted) return undefined;
-          actionState.photoUri = normalized.imageDataUrl ?? null;
+          const finalActivity = controller.getActiveDraft()?.turns.at(-1)?.activity ?? latestActivity;
+          actionState.lastCaptureOutcome = {
+            started,
+            meal: normalized.meal,
+            date: normalized.date,
+            revision: Boolean(normalized.revision),
+            status: 'succeeded',
+            activity: finalActivity,
+          };
           return proposal;
+        } catch (reason) {
+          if (actionState.activeRunId === runId && actionState.abortController === abort && !abort.signal.aborted) {
+            actionState.lastCaptureOutcome = {
+              started,
+              meal: normalized.meal,
+              date: normalized.date,
+              revision: Boolean(normalized.revision),
+              status: 'failed',
+              activity: latestActivity,
+            };
+          }
+          throw reason;
         } finally {
           if (actionState.abortController === abort) {
             actionState.abortController = null;
             actionState.capturing = null;
+            notifyDraftState(actionState);
           }
         }
       });
@@ -441,7 +549,11 @@ export function useActiveDraft() {
     },
     removeItem: (itemId: string) => controller.removeDraftItem(itemId),
     updateItemQuantity: (index: number, quantity: Quantity) => controller.updateDraftItemQuantity(index, quantity),
-    saveAsMeal: (name: string): Promise<MealTemplate> => controller.saveActiveDraftAsMeal(name),
+    saveAsMeal: (name: string): Promise<MealTemplate | undefined> => {
+      const active = controller.getActiveDraft();
+      if (!active) return Promise.resolve(undefined);
+      return run({ operation: 'draft', meal: active.meal, date: active.date }, () => controller.saveActiveDraftAsMeal(name));
+    },
     confirmAll: (idempotencyPrefix?: string) => {
       const active = controller.getActiveDraft();
       const context = active
@@ -450,10 +562,16 @@ export function useActiveDraft() {
       return run(context, async () => {
         const entries = await controller.confirmActiveDraft(idempotencyPrefix);
         actionState.lastCapture = null;
-        actionState.photoUri = null;
+        actionState.lastCaptureOutcome = null;
         return entries;
       });
     },
-    discard: () => { actionState.actionError = null; actionState.lastCapture = null; actionState.photoUri = null; controller.discardActiveDraft(); },
+    discard: () => {
+      actionState.actionError = null;
+      actionState.lastCapture = null;
+      actionState.lastCaptureOutcome = null;
+      notifyDraftState(actionState);
+      controller.discardActiveDraft();
+    },
   };
 }

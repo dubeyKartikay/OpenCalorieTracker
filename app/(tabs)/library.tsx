@@ -15,7 +15,7 @@ import { packPrompt } from '../../src/ui/foodLabels';
 import { isCalorieSearchQuery, isStaleQueryResults, parsePinIdList, reconcileExpandedFoodKey } from '../../src/ui/components/foodSearchState';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
-import { SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
+import { setPendingMealInput, SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
 import { ErrorMessage, Muted, NoticePill, useKeyboardHeight, useTimedNotice } from '../../src/ui/components/primitives';
 import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
 import { hapticSelection } from '../../src/ui/haptics';
@@ -260,9 +260,16 @@ export default function Library() {
         </View>
       </View>
       {filter === 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/meals/new', params: { meal, date: targetDate } })} style={styles.newMealLink}><Text style={styles.linkText}>+ New meal</Text></Pressable>}
-      {looksLikeMultiFoodCapture(query) && <SparklePromptRow summary={query.trim()} actionLabel="Log with AI" busy={activeDraft.busy} disabled={ai.loading || !ai.value} onPress={() => {
-        if (ai.value?.mode === 'disconnected' || !ai.value?.consentAccepted) { router.push('/chatgpt'); return; }
-        void activeDraft.capture({ text: query, meal, date: targetDate });
+      {looksLikeMultiFoodCapture(query) && <SparklePromptRow summary={query.trim()} actionLabel="Draft with AI" busy={activeDraft.busy} disabled={ai.loading || !ai.value} onPress={() => {
+        voiceSession.cancel();
+        Keyboard.dismiss();
+        setPendingMealInput({
+          text: query,
+          meal,
+          date: targetDate,
+          returnTab: targetDate === todayIso ? 'today' : 'history',
+          autoSubmit: true,
+        });
         if (targetDate !== todayIso) router.push({ pathname: '/(tabs)/history', params: { date: targetDate } });
         else router.push('/(tabs)');
       }} />}

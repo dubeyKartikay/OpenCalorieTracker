@@ -950,7 +950,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(await app.listPacks()).toEqual([]);
   });
 
-  it('auto-saves finalized AI estimates as custom foods and multi-item AI drafts as saved meals, deduplicating and reverting on Undo', async () => {
+  it('auto-saves finalized AI estimates as custom foods without creating meal templates, deduplicating and reverting on Undo', async () => {
     const burritoAi = {
       completeJson: vi.fn<AIProvider['completeJson']>().mockResolvedValue({
         items: [{
@@ -996,27 +996,169 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await burritoApp.confirmActiveDraft('burrito-3');
     expect(await burritoApp.deps.library.listCustomFoods()).toEqual([pinnedEstimate]);
 
-    // Multi-item AI draft saves as a reusable Saved Meal, deduplicates on repeat confirm, and reverts on Undo
+    expect(await burritoApp.listMealTemplates()).toEqual([]);
+  });
+
+  it('revises only targeted items, then logs the last draft once without touching templates', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    app.updateDraftItemQuantity(1, { amount: 165, unit: 'g' });
+    const manual = app.getActiveDraft()!.proposal.items[1]!;
+    const saved = await app.saveActiveDraftAsMeal('Lunch at home');
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    ai.completeJson.mockResolvedValueOnce({ portions: [{ index: 0, amount: 1, unit: 'roti' }], remove: [], additions: '' });
+    const first = await app.reviseActiveDraft('One roti, not two');
+    expect(first.items[0]?.quantity.amount).toBe(1);
+    expect(first.items[1]).toEqual(manual);
+    ai.completeJson.mockResolvedValueOnce({ portions: [], remove: [], additions: 'a cup of curd' })
+      .mockResolvedValueOnce({ items: [{
+        query: 'curd', display_name: 'Curd', prep_state: 'prepared', amount: 1, unit: 'cup', portion_certainty: 'stated',
+        estimated_fallback_per_100g: { kcal: 60, protein_g: 4, carbs_g: 5, fat_g: 3, fiber_g: null },
+      }], clarifying_questions: [] });
+    const final = await app.reviseActiveDraft('Add a cup of curd');
+    expect(final.items.slice(0, 2)).toEqual(first.items);
+    expect(final.items).toHaveLength(3);
+    expect(final.manual_quantities?.[1]).toEqual(manual.quantity);
+    expect(app.getActiveDraft()).toMatchObject({ meal: 'Lunch', date: DATE });
+    expect(app.getActiveDraft()?.turns.map(t => t.text)).toEqual(['2 roti and 100 g dal', 'One roti, not two', 'Add a cup of curd']);
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    const [a, b] = await Promise.all([app.confirmActiveDraft(), app.confirmActiveDraft()]);
+    expect(a).toEqual(b);
+    expect(a.map(row => row.quantity)).toEqual(final.items.map(row => row.quantity));
+    expect((await app.day(DATE)).totals).toMatchObject({ entryCount: 3, nutrients: final.totals.nutrients });
+    expect(await app.listMealTemplates()).toEqual([saved]);
+    await app.undo();
+    expect(await app.listMealTemplates()).toEqual([saved]);
+  });
+
+  it('remaps manual portions after removal and keeps a chosen extra through another edit', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    app.updateDraftItemQuantity(1, { amount: 165, unit: 'g' });
+    ai.completeJson.mockResolvedValueOnce({ portions: [], remove: [0], additions: '' });
+    const dal = await app.reviseActiveDraft('Skip the roti');
+    expect(dal.manual_quantities).toEqual({ 0: { amount: 165, unit: 'g' } });
+    const withFat = await app.answerDraftQuestion(dal.clarifying_questions[0]!.id, 'ghee');
+    expect(withFat!.items).toHaveLength(2);
+    expect(withFat!.items[0]!.quantity.amount).toBe(165);
+    ai.completeJson.mockResolvedValueOnce({ portions: [{ index: 0, amount: 200, unit: 'g' }], remove: [], additions: '' });
+    const revised = await app.reviseActiveDraft('Make the dal 200 g');
+    expect(revised.items).toHaveLength(2);
+    expect(revised.items[0]!.quantity.amount).toBe(200);
+    expect(revised.items[1]).toEqual(withFat!.items[1]);
+    expect(revised.clarifying_questions).toEqual([]);
+    expect(revised.manual_quantities?.[0]).toBeUndefined();
+  });
+
+  it('keeps a reviewed draft on invalid edits, cancellation or concurrent changes', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    const original = app.getActiveDraft();
+    ai.completeJson.mockResolvedValueOnce({ portions: [], remove: [99], additions: '' });
+    await expect(app.reviseActiveDraft('remove the salad')).rejects.toThrow();
+    expect(app.getActiveDraft()).toBe(original);
+    const abort = new AbortController();
+    ai.completeJson.mockImplementationOnce(async () => {
+      abort.abort();
+      return { portions: [], remove: [0], additions: '' };
+    });
+    await expect(app.reviseActiveDraft('remove roti', abort.signal)).rejects.toThrow();
+    expect(app.getActiveDraft()).toBe(original);
+    ai.completeJson.mockImplementationOnce(async () => {
+      app.updateDraftItemQuantity(1, { amount: 200, unit: 'g' });
+      return { portions: [], remove: [0], additions: '' };
+    });
+    await expect(app.reviseActiveDraft('remove roti')).rejects.toThrow();
+    expect(app.getActiveDraft()?.proposal.items[1]?.quantity.amount).toBe(200);
+    app.discardActiveDraft();
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    expect(await app.listMealTemplates()).toEqual([]);
+  });
+
+  it('leaves an identical saved meal untouched on confirmation and Undo', async () => {
     const { app } = await open();
     await connect(app);
     await capture(app);
-    await app.confirmActiveDraft('combo-1');
-    const savedOnce = await app.listMealTemplates();
-    expect(savedOnce).toHaveLength(1);
-    expect(savedOnce[0]).toMatchObject({ use_count: 1 });
-    expect(savedOnce[0]!.ingredients).toHaveLength(2);
-
-    // Confirming the same AI meal again updates/increments use_count instead of duplicating
-    await capture(app);
-    await app.confirmActiveDraft('combo-2');
-    const savedTwice = await app.listMealTemplates();
-    expect(savedTwice).toHaveLength(1);
-    expect(savedTwice[0]!.use_count).toBe(2);
-
-    // Undo restores the previous Saved Meal state (use_count: 1) rather than deleting it
-    await app.setMealTemplatePinned(savedOnce[0]!.id, true);
+    const saved = await app.saveActiveDraftAsMeal('Whole wheat roti + Arhar dal');
+    expect(await app.listMealTemplates()).toEqual([saved]);
+    await app.confirmActiveDraft();
+    expect(await app.listMealTemplates()).toEqual([saved]);
     await app.undo();
-    expect((await app.listMealTemplates())[0]).toMatchObject({ use_count: 1, pinned: true });
+    expect(await app.listMealTemplates()).toEqual([saved]);
+  });
+
+  it('leaves a referenced saved meal template untouched when confirmed inside an AI draft', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    const saved = await app.saveActiveDraftAsMeal('Weekday Dal Roti Combo');
+    app.discardActiveDraft();
+    const before = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(before.use_count).toBe(0);
+    expect(before.last_used_at).toBeNull();
+
+    ai.completeJson.mockResolvedValueOnce({
+      items: [{
+        query: 'Weekday Dal Roti Combo',
+        display_name: 'Weekday Dal Roti Combo',
+        prep_state: 'prepared',
+        amount: 1,
+        unit: 'serving',
+        portion_certainty: 'stated',
+        estimated_fallback_per_100g: { kcal: 180, protein_g: 7, carbs_g: 28, fat_g: 4, fiber_g: 4 },
+      }],
+      clarifying_questions: [],
+    });
+    const draft = await app.captureMealWithAI({ text: 'Weekday Dal Roti Combo', meal: 'Dinner', date: DATE });
+    expect(draft.items[0]?.food.id).toBe(`meal:${saved.id}`);
+
+    await app.confirmActiveDraft();
+    const afterConfirm = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(afterConfirm.use_count).toBe(before.use_count);
+    expect(afterConfirm.last_used_at).toBe(before.last_used_at);
+
+    await app.undo();
+    const afterUndo = (await app.listMealTemplates()).find(template => template.id === saved.id)!;
+    expect(afterUndo.use_count).toBe(before.use_count);
+    expect(afterUndo.last_used_at).toBe(before.last_used_at);
+  });
+
+  it('keeps draft photo state on the successful draft snapshot and isolates cancelled photo captures', async () => {
+    const { app, ai } = await open();
+    await connect(app);
+    await capture(app);
+    expect(app.getActiveDraft()?.imageDataUrl).toBeUndefined();
+
+    // Cancelled photo capture for the same meal must not leak its photo onto the existing text draft.
+    const abort = new AbortController();
+    ai.completeJson.mockImplementationOnce(async () => {
+      abort.abort();
+      return extraction;
+    });
+    await expect(app.captureMealWithAI({
+      text: '',
+      imageDataUrl: 'data:image/jpeg;base64,Y2FuY2VsbGVk',
+      meal: 'Lunch',
+      date: DATE,
+      signal: abort.signal,
+    })).rejects.toThrow();
+    expect(app.getActiveDraft()?.imageDataUrl).toBeUndefined();
+
+    // Successful photo capture stores its imageDataUrl on the draft and preserves it through revisions.
+    await app.captureMealWithAI({
+      text: '2 rotis and dal',
+      imageDataUrl: 'data:image/jpeg;base64,cmVhbG1lYWw=',
+      meal: 'Lunch',
+      date: DATE,
+    });
+    expect(app.getActiveDraft()?.imageDataUrl).toBe('data:image/jpeg;base64,cmVhbG1lYWw=');
+
+    ai.completeJson.mockResolvedValueOnce({ portions: [{ index: 0, amount: 1, unit: 'roti' }], remove: [], additions: '' });
+    await app.reviseActiveDraft('one roti, not two');
+    expect(app.getActiveDraft()?.imageDataUrl).toBe('data:image/jpeg;base64,cmVhbG1lYWw=');
   });
 
   it('keeps same-name foods and saved meals with different nutrition or portions separate', async () => {
@@ -1056,28 +1198,14 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     });
 
     await app.confirmActiveDraft('same-name');
-    const savedMeals = await app.listMealTemplates();
-    expect(savedMeals).toHaveLength(2);
-    expect(savedMeals[0]).toEqual(manualMeal);
-    const savedEstimate = savedMeals[1]!.ingredients[0]!;
-    expect(savedEstimate).toMatchObject({
-      food: { name: existingFood.name, basis: 'per_100g', provenance_kind: 'ai_estimate' }, quantity: { amount: 100, unit: 'g' },
-    });
-    expect(savedEstimate.food.id).not.toBe(existingFood.id);
-    expect(calculateNutrition(savedEstimate.food, savedEstimate.quantity).kcal).toBe(190);
+    expect(await app.listMealTemplates()).toEqual([manualMeal]);
+    const estimate = (await app.deps.library.listCustomFoods()).find(food => food.id !== existingFood.id)!;
+    expect(estimate).toMatchObject({ name: existingFood.name, basis: 'per_100g', provenance_kind: 'ai_estimate' });
+    expect(calculateNutrition(estimate, { amount: 100, unit: 'g' }).kcal).toBe(190);
     expect((await app.search('rolled oats')).database.length).toBeGreaterThan(0);
 
     await app.undo();
     expect(await app.listMealTemplates()).toEqual([manualMeal]);
     expect(await app.deps.library.listCustomFoods()).toEqual([existingFood]);
-
-    await capture(app);
-    await app.confirmActiveDraft('pinned-autosave');
-    const autoSavedMeal = (await app.listMealTemplates()).find(meal => meal.id !== manualMeal.id)!;
-    await app.setMealTemplatePinned(autoSavedMeal.id, true);
-    await app.undo();
-    expect((await app.listMealTemplates()).find(meal => meal.id === autoSavedMeal.id)).toMatchObject({
-      pinned: true, use_count: 0, last_used_at: null,
-    });
   });
 });

@@ -38,7 +38,7 @@ import {
   parseNonNegativeNumber,
   pickMealImage,
   SegmentedSwitch,
-  setPendingMealPhoto,
+  setPendingMealInput,
   type CustomFoodFormValues,
   type PickedMealImage,
 } from '../src/ui/components/capture';
@@ -141,7 +141,7 @@ export default function Barcode() {
     const todayIso = localDate();
     const isHistorical = Boolean(targetDate && targetDate !== todayIso);
     const returnTab: 'today' | 'history' = params.returnTo === 'history' || (params.returnTo === 'library' && isHistorical) ? 'history' : 'today';
-    setPendingMealPhoto({ meal, photo, ...(targetDate ? { date: targetDate } : {}), returnTab });
+    setPendingMealInput({ meal, photo, ...(targetDate ? { date: targetDate } : {}), returnTab });
     if (params.returnTo === 'library' || !router.canGoBack()) {
       if (returnTab === 'history') {
         router.replace(targetDate ? { pathname: '/(tabs)/history', params: { date: targetDate } } : '/(tabs)/history');

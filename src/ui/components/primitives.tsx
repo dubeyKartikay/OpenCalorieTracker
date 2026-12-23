@@ -98,6 +98,9 @@ export function Page({
   const maxWidth = isExpanded ? 1080 : 540;
   const keyboardHeight = useKeyboardHeight();
   const contentHidden = contentPointerEvents === 'none';
+  const webHiddenProps = Platform.OS === 'web' && contentHidden
+    ? ({ inert: true, 'aria-hidden': true } as Record<string, unknown>)
+    : undefined;
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={ui.screen}>
       <ScrollView
@@ -106,6 +109,7 @@ export function Page({
         pointerEvents={contentPointerEvents}
         importantForAccessibility={contentHidden ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={contentHidden}
+        {...webHiddenProps}
         onScroll={onScroll}
         scrollEventThrottle={16}
         keyboardShouldPersistTaps="handled"

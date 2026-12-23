@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { BackHandler, Dimensions, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -21,8 +21,11 @@ import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
-import { AICaptureLoadingCard, SparklePromptRow } from './DraftCards';
-import { consumePendingMealPhoto } from './pendingMealPhoto';
+import { hasSettlingSearchReels } from './DraftActivity';
+import { hiddenSubtreeProps, SpringPressable } from './DraftMotion';
+import { MealConversation } from './MealConversation';
+import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, EXPANDED_PROMPT_MAX_HEIGHT, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
+import { consumePendingMealInput } from './pendingMealInput';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
 
@@ -48,18 +51,40 @@ export function useMealInlineComposer({
   const action = useAction();
   const ai = useAIStatus();
   const activeDraft = useActiveDraft();
+  const reducedMotion = useReducedMotion();
 
   const [fieldMeal, setFieldMeal] = useState<string | null>(null);
   const fieldMealRef = useRef<string | null>(null);
+  const [conversation, setConversation] = useState(false);
   const [description, setDescription] = useState('');
-  const descriptionRef = useRef('');
+  const [revisionText, setRevisionText] = useState('');
   const [expandedFoodKey, setExpandedFoodKey] = useState<string | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
+  const pendingAutoDraftRef = useRef<{ text: string; meal: string; date: string; session: number } | null>(null);
   const composerSessionRef = useRef(0);
+  const captureRunIdRef = useRef(0);
+  const activeCaptureInStageRef = useRef<{ runId: number; revision: boolean } | null>(null);
+  const capturingLockRef = useRef(false);
+  const voiceTargetRef = useRef<{ session: number; field: 'description' | 'revision' } | null>(null);
   const [composerSession, setComposerSession] = useState(0);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const dateRef = useRef(date);
+  const onNoticeRef = useRef(onNotice);
+  const onTargetDateChangeRef = useRef(onTargetDateChange);
+  useEffect(() => {
+    dateRef.current = date;
+    onNoticeRef.current = onNotice;
+    onTargetDateChangeRef.current = onTargetDateChange;
+  }, [date, onNotice, onTargetDateChange]);
 
   const bumpComposerSession = useCallback(() => {
+    setConversation(false);
+    setRevisionText('');
+    pendingAutoDraftRef.current = null;
+    captureRunIdRef.current += 1;
+    capturingLockRef.current = false;
+    activeCaptureInStageRef.current = null;
+    voiceTargetRef.current = null;
     composerSessionRef.current += 1;
     setComposerSession(composerSessionRef.current);
     return composerSessionRef.current;
@@ -67,17 +92,25 @@ export function useMealInlineComposer({
 
   const unit = preferences.value?.energyUnit ?? 'kcal';
   const mealSections = useMemo(() => preferences.value?.mealSections ?? [...MEALS], [preferences.value?.mealSections]);
+  // Keep the query stable through the outgoing search animation and suspend new lookups while in conversation mode.
   const liveQuery = fieldMeal ? description.trim() : '';
+  const searchPaused = !fieldMeal || conversation;
   const calorieQuery = useMemo(
     () => (fieldMeal && !photo ? parseCalorieQuery(description, unit) : null),
     [description, fieldMeal, photo, unit],
   );
   const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
   const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === liveQuery;
-  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection });
+  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection, paused: searchPaused });
   const resetSearch = search.reset;
-  const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
-  const searchPending = Boolean(liveQuery) && (staleQuery || (search.loading && !search.loadingMore));
+  const rawStaleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
+  const rawSearchPending = Boolean(liveQuery) && (rawStaleQuery || (search.loading && !search.loadingMore));
+  const [frozenSearchFlags, setFrozenSearchFlags] = useState({ staleQuery: false, searchPending: false });
+  if (!searchPaused && (frozenSearchFlags.staleQuery !== rawStaleQuery || frozenSearchFlags.searchPending !== rawSearchPending)) {
+    setFrozenSearchFlags({ staleQuery: rawStaleQuery, searchPending: rawSearchPending });
+  }
+  const staleQuery = searchPaused ? frozenSearchFlags.staleQuery : rawStaleQuery;
+  const searchPending = searchPaused ? frozenSearchFlags.searchPending : rawSearchPending;
   const isCalorieSearch = isCalorieSearchQuery(liveQuery, unit);
   const yoursMatches = useMemo(() => (liveQuery ? search.yours : []), [liveQuery, search.yours]);
   const databaseMatches = useMemo(() => (liveQuery ? search.database : []), [liveQuery, search.database]);
@@ -96,17 +129,46 @@ export function useMealInlineComposer({
   );
   const blocked = action.busy || activeDraft.busy;
 
-  const changeDescription = (value: string) => {
-    descriptionRef.current = value;
+  const applyDescription = (value: string) => {
     setDescription(value);
     setExpandedFoodKey(null);
     onNotice?.('');
   };
 
+  const applyRevisionText = (value: string) => {
+    setRevisionText(value);
+    onNotice?.('');
+  };
+
   const voiceSession = useVoiceDictation({
-    onText: changeDescription,
+    onText: value => {
+      const target = voiceTargetRef.current;
+      if (!target || target.session !== composerSessionRef.current) return;
+      if (target.field === 'revision') {
+        applyRevisionText(value);
+      } else {
+        applyDescription(value);
+      }
+    },
     onError: message => onNotice?.(message),
   });
+
+  const changeDescription = (value: string) => {
+    pendingAutoDraftRef.current = null;
+    if (voiceTargetRef.current || voiceSession.active) {
+      voiceTargetRef.current = null;
+      voiceSession.cancel();
+    }
+    applyDescription(value);
+  };
+
+  const changeRevisionText = (value: string) => {
+    if (voiceTargetRef.current || voiceSession.active) {
+      voiceTargetRef.current = null;
+      voiceSession.cancel();
+    }
+    applyRevisionText(value);
+  };
 
   useEffect(() => {
     if (!voiceSession.active) return;
@@ -124,9 +186,9 @@ export function useMealInlineComposer({
     bumpComposerSession();
     voiceSession.cancel();
     fieldMealRef.current = null;
-    descriptionRef.current = '';
     setFieldMeal(null);
     setDescription('');
+    setRevisionText('');
     setExpandedFoodKey(null);
     setPhoto(null);
     resetSearch();
@@ -138,9 +200,9 @@ export function useMealInlineComposer({
     bumpComposerSession();
     voiceSession.cancel();
     fieldMealRef.current = meal;
-    descriptionRef.current = '';
     setFieldMeal(meal);
     setDescription('');
+    setRevisionText('');
     setExpandedFoodKey(null);
     setPhoto(null);
     resetSearch();
@@ -181,11 +243,30 @@ export function useMealInlineComposer({
     fieldMeal && activeDraft.capturing && activeDraft.capturing.meal === fieldMeal && activeDraft.capturing.date === date,
   );
 
+  const cancelDraftCapture = useCallback(() => {
+    const current = activeCaptureInStageRef.current;
+    captureRunIdRef.current += 1;
+    capturingLockRef.current = false;
+    activeCaptureInStageRef.current = null;
+    pendingAutoDraftRef.current = null;
+    activeDraft.cancelCapture();
+    if (current && !current.revision) {
+      setConversation(false);
+    }
+  }, [activeDraft]);
+
+  const exitConversation = useCallback(() => {
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
+    setConversation(false);
+  }, [voiceSession]);
+
   useFocusEffect(useCallback(() => {
     if (!fieldMeal || Platform.OS === 'web') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (capturingHere) activeDraft.cancelCapture();
+      if (capturingHere) cancelDraftCapture();
       else if (blocked) return true;
+      else if (conversation) exitConversation();
       else if (activeExpandedFoodKey) {
         hapticSelection();
         closeExpandedFood();
@@ -195,28 +276,124 @@ export function useMealInlineComposer({
       return true;
     });
     return () => sub.remove();
-  }, [activeDraft, activeExpandedFoodKey, blocked, capturingHere, closeExpandedFood, closeField, fieldMeal]));
+  }, [activeExpandedFoodKey, blocked, cancelDraftCapture, capturingHere, conversation, closeExpandedFood, closeField, exitConversation, fieldMeal]));
 
-  const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
-    const resolvedInput = captureInput ?? {
-      text: description,
-      ...(photo ? { imageDataUrl: photo.imageDataUrl } : {}),
-      meal: fieldMeal ?? defaultMeal,
-      date,
-    };
-    if (!ai.value || ai.loading || blocked) return;
+  const runDraftCapture = useCallback((
+    resolvedInput: Parameters<typeof activeDraft.capture>[0],
+    options: { inStage: boolean },
+  ) => {
+    const hasPayload = Boolean(resolvedInput.text.trim() || resolvedInput.imageDataUrl);
+    if (!hasPayload || !ai.value || ai.loading || blocked || capturingLockRef.current) return;
     if (ai.value.mode === 'disconnected' || !ai.value.consentAccepted) {
       router.push('/chatgpt');
       return;
     }
+    const runId = ++captureRunIdRef.current;
+    capturingLockRef.current = true;
+    activeCaptureInStageRef.current = options.inStage ? { runId, revision: Boolean(resolvedInput.revision) } : null;
     const activeSession = composerSessionRef.current;
-    voiceSession.stop();
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
+    closeExpandedFood();
     Keyboard.dismiss();
+    activeDraft.clearError();
+    if (options.inStage) {
+      setConversation(true);
+    }
     void activeDraft.capture(resolvedInput).then(proposal => {
-      if (proposal && composerSessionRef.current === activeSession) {
-        closeField();
+      if (composerSessionRef.current !== activeSession || captureRunIdRef.current !== runId) return;
+      if (proposal) {
+        if (resolvedInput.revision) {
+          setRevisionText('');
+          hapticMedium();
+        } else if (options.inStage) {
+          // Keep `description` intact so returning to Search never requires retyping.
+          setPhoto(null);
+          hapticMedium();
+        } else {
+          closeField();
+        }
+      } else if (options.inStage && !resolvedInput.revision) {
+        // If a failed initial draft already queued catalog searches under normal motion,
+        // let MealConversation finish spinning those reels before returning to Search.
+        const outcome = activeDraft.getLastCaptureOutcome();
+        const hasQueuedReels = !reducedMotion
+          && hasSettlingSearchReels(outcome)
+          && outcome?.meal === resolvedInput.meal
+          && outcome?.date === (resolvedInput.date ?? date);
+        if (!hasQueuedReels) {
+          setConversation(false);
+        }
+      }
+    }).finally(() => {
+      if (captureRunIdRef.current === runId) {
+        capturingLockRef.current = false;
+        activeCaptureInStageRef.current = null;
       }
     });
+  }, [activeDraft, ai.loading, ai.value, blocked, closeExpandedFood, closeField, date, reducedMotion, voiceSession]);
+
+  useEffect(() => {
+    const pending = pendingAutoDraftRef.current;
+    if (!pending) return;
+    if (composerSessionRef.current !== pending.session) {
+      pendingAutoDraftRef.current = null;
+      return;
+    }
+    if (fieldMeal !== pending.meal || date !== pending.date || ai.loading || blocked) return;
+    pendingAutoDraftRef.current = null;
+    if (!ai.value || description !== pending.text) return;
+    runDraftCapture(
+      {
+        text: pending.text,
+        revision: false,
+        meal: pending.meal,
+        date: pending.date,
+      },
+      { inStage: true },
+    );
+  }, [ai.loading, ai.value, blocked, composerSession, date, description, fieldMeal, runDraftCapture]);
+
+  /** One-tap draft from the top search/multiline field: immediately fires one request for current text/photo. */
+  const startDraft = () => {
+    runDraftCapture(
+      {
+        text: description,
+        revision: false,
+        ...(photo ? { imageDataUrl: photo.imageDataUrl } : {}),
+        meal: fieldMeal ?? defaultMeal,
+        date,
+      },
+      { inStage: true },
+    );
+  };
+
+  /** Follow-up revision from an active draft card: preserves untouched items and manual edits. */
+  const reviseDraft = () => {
+    const hasActiveDraft = !photo && activeDraft.draft?.meal === fieldMeal && activeDraft.draft?.date === date;
+    if (!hasActiveDraft) return;
+    runDraftCapture(
+      {
+        text: revisionText,
+        revision: true,
+        meal: fieldMeal ?? defaultMeal,
+        date,
+      },
+      { inStage: true },
+    );
+  };
+
+  const capture = (captureInput?: Parameters<typeof activeDraft.capture>[0]) => {
+    if (captureInput) {
+      runDraftCapture(captureInput, { inStage: false });
+      return;
+    }
+    const isRevision = conversation && !photo && activeDraft.draft?.meal === fieldMeal && activeDraft.draft?.date === date;
+    if (isRevision) {
+      reviseDraft();
+    } else {
+      startDraft();
+    }
   };
 
   const openCamera = (meal: string) => {
@@ -231,37 +408,65 @@ export function useMealInlineComposer({
 
   const cancelVoice = voiceSession.cancel;
   useFocusEffect(useCallback(() => {
-    const pending = consumePendingMealPhoto(returnTab);
+    const pending = consumePendingMealInput(returnTab);
     if (pending) {
-      if (pending.date && pending.date !== date) {
-        onTargetDateChange?.(pending.date);
+      const currentDate = dateRef.current;
+      const targetDate = pending.date ?? currentDate;
+      if (pending.date && pending.date !== currentDate) {
+        onTargetDateChangeRef.current?.(pending.date);
+      }
+      if ('text' in pending) {
+        const session = bumpComposerSession();
+        fieldMealRef.current = pending.meal;
+        setFieldMeal(pending.meal);
+        setDescription(pending.text);
+        setExpandedFoodKey(null);
+        setPhoto(null);
+        setConversation(false);
+        onNoticeRef.current?.('');
+        if (pending.autoSubmit && pending.text.trim()) {
+          pendingAutoDraftRef.current = { text: pending.text, meal: pending.meal, date: targetDate, session };
+        }
+        return () => {
+          pendingAutoDraftRef.current = null;
+          voiceTargetRef.current = null;
+          cancelVoice();
+        };
       }
       if (fieldMealRef.current !== pending.meal) {
         bumpComposerSession();
         fieldMealRef.current = pending.meal;
-        descriptionRef.current = '';
         setFieldMeal(pending.meal);
         setDescription('');
       }
       setExpandedFoodKey(null);
       setPhoto(pending.photo);
-      onNotice?.('');
+      onNoticeRef.current?.('');
     }
     return () => {
+      pendingAutoDraftRef.current = null;
+      voiceTargetRef.current = null;
       cancelVoice();
     };
-  }, [bumpComposerSession, cancelVoice, date, onNotice, onTargetDateChange, returnTab]));
+  }, [bumpComposerSession, cancelVoice, returnTab]));
 
   const voice = (meal: string) => {
+    pendingAutoDraftRef.current = null;
     if (voiceSession.active && fieldMeal === meal) {
       voiceSession.stop();
       return;
     }
-    const existing = fieldMeal === meal ? description : '';
+    const isRevisionTarget = fieldMeal === meal
+      && conversation
+      && activeDraft.draft?.meal === meal
+      && activeDraft.draft?.date === date;
+    const targetField: 'description' | 'revision' = isRevisionTarget ? 'revision' : 'description';
+    const existing = fieldMeal === meal
+      ? (isRevisionTarget ? revisionText : description)
+      : '';
     if (fieldMeal !== meal) {
       bumpComposerSession();
       fieldMealRef.current = meal;
-      descriptionRef.current = '';
       setFieldMeal(meal);
       setDescription('');
       setExpandedFoodKey(null);
@@ -272,7 +477,16 @@ export function useMealInlineComposer({
     onNotice?.('');
     inputRef.current?.blur();
     Keyboard.dismiss();
+    voiceTargetRef.current = { session: composerSessionRef.current, field: targetField };
     void voiceSession.start(existing);
+  };
+
+  const resumeDraft = () => {
+    voiceTargetRef.current = null;
+    voiceSession.cancel();
+    closeExpandedFood();
+    hapticSelection();
+    setConversation(true);
   };
 
   const saveOfflinePhoto = (meal: string) => {
@@ -293,8 +507,12 @@ export function useMealInlineComposer({
     unit,
     mealSections,
     fieldMeal,
+    conversation,
+    setConversation,
+    editDraft: (meal: string) => { openField(meal); setConversation(true); },
     composerSession,
     description,
+    revisionText,
     expandedFoodKey: activeExpandedFoodKey,
     photo,
     setPhoto,
@@ -320,6 +538,12 @@ export function useMealInlineComposer({
     closeExpandedFood,
     submitFoodAdd,
     changeDescription,
+    changeRevisionText,
+    startDraft,
+    reviseDraft,
+    resumeDraft,
+    exitConversation,
+    cancelDraftCapture,
     capture,
     openCamera,
     openBarcode,
@@ -526,7 +750,7 @@ function ComposerEmptyArtwork() {
         <Line x1={32} y1={43} x2={32} y2={73} stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
         <Path d="M29 43v8a3 3 0 0 0 6 0v-8" fill="none" stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
         <Path d="M100 43v30M100 43c2.8 0 4.2 3.2 4.2 9.5 0 3.2-1.4 5.5-4.2 5.5" fill="none" stroke={colors.muted} strokeWidth={1.1} strokeLinecap="round" strokeOpacity={0.24} />
-        <Path d="M97 22l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill={colors.lavender} fillOpacity={0.32} />
+        <Path d="M97 22l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill={colors.accent} fillOpacity={0.32} />
         <Circle cx={33} cy={88} r={1.8} fill={colors.accent} fillOpacity={0.28} />
       </Svg>
     </View>
@@ -841,12 +1065,16 @@ export function MealComposerField({
   entries = [],
   onEnsureVisible,
   fill = false,
+  active = true,
+  modeProgress,
 }: {
   composer: MealInlineComposerController;
   meal: string;
   entries?: DiaryEntrySnapshot[] | undefined;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
   fill?: boolean | undefined;
+  active?: boolean | undefined;
+  modeProgress?: SharedValue<number> | undefined;
 }) {
   const {
     date,
@@ -878,13 +1106,14 @@ export function MealComposerField({
     closeExpandedFood,
     submitFoodAdd,
     changeDescription,
-    capture,
     openCamera,
     openBarcode,
     voice,
     saveOfflinePhoto,
   } = composer;
   const { controller } = useAppRuntime();
+  const reducedMotion = useReducedMotion();
+  const localInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { sharedContext, error: sharedError } = useLibrarySharedContext(date, {
     entries,
     enabled: Boolean(liveQuery),
@@ -901,6 +1130,37 @@ export function MealComposerField({
     resultsScrollOffsetRef.current = 0;
   }, [liveQuery]);
 
+  useEffect(() => {
+    if (!active || !composer.fieldMeal || voiceSession.active || photo || expandedFoodKey || blocked) return;
+    const timer = setTimeout(() => {
+      localInputRef.current?.focus();
+    }, reducedMotion ? 0 : 120);
+    return () => clearTimeout(timer);
+  }, [active, blocked, composer.fieldMeal, expandedFoodKey, photo, reducedMotion, voiceSession.active]);
+
+  const searchBarTransitionStyle = useAnimatedStyle(() => {
+    if (!modeProgress) return {};
+    const p = modeProgress.value;
+    return {
+      opacity: interpolate(p, [0, 0.48], [1, 0], Extrapolation.CLAMP),
+      transform: [
+        { translateY: reducedMotion ? 0 : interpolate(p, [0, 1], [0, -18], Extrapolation.CLAMP) },
+        { scale: reducedMotion ? 1 : interpolate(p, [0, 1], [1, 0.985], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+
+  const resultsTransitionStyle = useAnimatedStyle(() => {
+    if (!modeProgress) return {};
+    const p = modeProgress.value;
+    return {
+      opacity: interpolate(p, [0, 0.48], [1, 0], Extrapolation.CLAMP),
+      transform: [
+        { translateY: reducedMotion ? 0 : interpolate(p, [0, 1], [0, -34], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+
   const dismissExpanded = useCallback(() => {
     closeExpandedFood();
     Keyboard.dismiss();
@@ -912,13 +1172,47 @@ export function MealComposerField({
     ? (calorieQuery.isRange
       ? 'No meals found in that calorie range.'
       : `No meals found around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}.`)
-    : prompt?.message ?? 'No matches. Try another search or log with AI.';
+    : prompt?.message ?? 'No local matches.';
 
-  const capturingForMeal = activeDraft.capturing
-    && activeDraft.capturing.meal === meal
-    && activeDraft.capturing.date === date
-    ? activeDraft.capturing
+  const resume = !photo && activeDraft.draft?.meal === meal && activeDraft.draft?.date === date;
+  const [measuredLineHeight, setMeasuredLineHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const [emptyInputHeight, setEmptyInputHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const [mirrorTextHeight, setMirrorTextHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  const lineBaseline = Math.max(COMPACT_PROMPT_HEIGHT, measuredLineHeight);
+  const singleLineHeight = Math.max(lineBaseline, Math.min(emptyInputHeight, lineBaseline + 10));
+  const [inputContentHeight, setInputContentHeight] = useState(COMPACT_PROMPT_HEIGHT);
+  // Mirror-measured wrapped height does not depend on the animated box height, preventing
+  // iOS Fabric TextInput from stalling at one line when text wraps without a layout resize.
+  const effectiveContentHeight = !description
+    ? singleLineHeight
+    : Platform.OS === 'ios'
+      ? mirrorTextHeight
+      : Math.max(mirrorTextHeight, inputContentHeight);
+  const expandedField = shouldExpandPromptField(description, effectiveContentHeight, singleLineHeight);
+  const targetFieldHeight = computePromptFieldHeight(expandedField, effectiveContentHeight, singleLineHeight);
+  const maxExpandedHeight = computePromptFieldHeight(true, EXPANDED_PROMPT_MAX_HEIGHT * 4, singleLineHeight);
+  const animatedFieldHeight = useSharedValue(targetFieldHeight);
+  useEffect(() => {
+    if (reducedMotion) {
+      animatedFieldHeight.set(targetFieldHeight);
+    } else {
+      animatedFieldHeight.set(withTiming(targetFieldHeight, { duration: 180, easing: Easing.out(Easing.cubic) }));
+    }
+  }, [animatedFieldHeight, reducedMotion, targetFieldHeight]);
+  const inputBoxStyle = useAnimatedStyle(() => ({ height: animatedFieldHeight.value }));
+
+  const captureErrorHere = activeDraft.actionError?.meal === meal && activeDraft.actionError.date === date
+    ? activeDraft.actionError
     : null;
+  const hasDraftInput = Boolean(description.trim() || photo);
+  const canDraftNow = !blocked && !ai.loading && Boolean(ai.value) && hasDraftInput && captureErrorHere?.code !== 'plan_ineligible';
+
+  const highlightDraft = canDraftNow && (!!photo || suggestDraft(liveQuery, [...yoursMatches, ...databaseMatches],
+    searchPending || !!search.error || !!search.failedPackIds.length));
+  const draftRowStyle = useAnimatedStyle(() => {
+    const backgroundColor = highlightDraft ? colors.surface : colors.dock;
+    return { backgroundColor: reducedMotion ? backgroundColor : withTiming(backgroundColor, { duration: 160 }) };
+  });
 
   const resultsContent = (
     <>
@@ -932,19 +1226,41 @@ export function MealComposerField({
                 : `Meals around ${number(energyValue(calorieQuery.targetKcal, calorieQuery.unit))} ${calorieQuery.unit}`}
             </Text>
           </View>
-        ) : description.trim() || photo ? (
-          <SparklePromptRow
-            summary={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? description.trim() || 'Analyze this photo' : 'Connect ChatGPT to log with AI'}
-            actionLabel={ai.value?.mode !== 'disconnected' && ai.value?.consentAccepted ? 'Log with AI' : 'Connect'}
-            busy={activeDraft.busy}
-            disabled={action.busy || ai.loading || !ai.value}
-            onPress={() => capture()}
-          />
         ) : (
-          <View style={styles.sparkleHint}>
-            <DoopIcon name="sparkle" size={15} color={colors.muted} />
-            <Text numberOfLines={1} style={styles.sparkleHintText}>Type a food, describe a meal, or enter calories</Text>
-          </View>
+          <Animated.View style={[styles.draftRow, draftRowStyle]}>
+            <SpringPressable
+              accessibilityRole="button"
+              accessibilityLabel="Draft with AI"
+              accessibilityState={{ disabled: !canDraftNow }}
+              disabled={!canDraftNow}
+              onPress={() => {
+                hapticMedium();
+                composer.startDraft();
+              }}
+              scaleTo={0.985}
+              style={[styles.draftAction, !canDraftNow && styles.draftDisabled]}
+            >
+              <DoopIcon name="sparkle" size={20} color={canDraftNow ? colors.accent : colors.muted} />
+              <Text style={[styles.draftLabel, highlightDraft && styles.draftHighlight]}>Draft with AI</Text>
+              {!resume && <DoopIcon name="chevronRight" size={18} color={highlightDraft ? colors.accent : colors.muted} />}
+            </SpringPressable>
+            {resume && (
+              <>
+                <View style={styles.draftDivider} />
+                <SpringPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Resume draft"
+                  accessibilityState={{ disabled: blocked }}
+                  disabled={blocked}
+                  onPress={composer.resumeDraft}
+                  style={[styles.resumeAction, blocked && styles.draftDisabled]}
+                >
+                  <Text style={styles.resumeLabel}>Resume draft</Text>
+                  <DoopIcon name="chevronRight" size={16} color={colors.muted} />
+                </SpringPressable>
+              </>
+            )}
+          </Animated.View>
         )}
       </View>
 
@@ -1057,70 +1373,112 @@ export function MealComposerField({
     </>
   );
 
-  const inner = capturingForMeal ? (
-    <AICaptureLoadingCard
-      promptText={capturingForMeal.text}
-      photoUri={capturingForMeal.imageDataUrl}
-      stage={capturingForMeal.stage}
-      onCancel={activeDraft.cancelCapture}
-    />
-  ) : (
+  const inner = (
     <>
-      <View style={[styles.fieldRow, fill && styles.fieldRowFill]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Close ${meal} input`} disabled={blocked} onPress={closeField} style={[styles.circle, styles.closeCircle]}><DoopIcon name="close" size={15} color={colors.muted} /></Pressable>
+      <Animated.View style={[styles.fieldRow, fill && styles.fieldRowFill, searchBarTransitionStyle]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Close ${meal} input`} disabled={blocked} onPress={closeField} style={[styles.circle, styles.closeCircle, styles.fieldTopAction]}><DoopIcon name="close" size={15} color={colors.muted} /></Pressable>
         {photo && (
-          <Pressable accessibilityRole="button" accessibilityLabel="Remove attached photo" disabled={blocked} onPress={() => setPhoto(null)} style={styles.inlineThumbWrap}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Remove attached photo" disabled={blocked} onPress={() => setPhoto(null)} style={[styles.inlineThumbWrap, styles.fieldTopThumb]}>
             <Image source={{ uri: photo.uri }} accessibilityLabel="Attached meal photo" style={styles.inlineThumb} />
           </Pressable>
         )}
-        <TextInput
-          ref={inputRef}
-          autoFocus={!voiceSession.active && !photo && !expandedFoodKey}
-          accessibilityLabel={`Add food to ${meal}`}
-          placeholder={fill ? `Search food or calories for ${meal}` : meal}
-          placeholderTextColor={colors.muted}
-          selectionColor={colors.accent}
-          value={description}
-          onChangeText={changeDescription}
-          editable={!blocked}
-          showSoftInputOnFocus={!voiceSession.active}
-          onPressIn={() => {
-            if (voiceSession.active) voiceSession.stop();
-            if (expandedFoodKey) closeExpandedFood();
-          }}
-          onFocus={() => {
-            if (expandedFoodKey) closeExpandedFood();
-          }}
-          style={styles.mealInput}
-          onSubmitEditing={() => {
-            if (calorieQuery && !photo) Keyboard.dismiss();
-            else if (description.trim() || photo) capture();
-          }}
-          returnKeyType="done"
-        />
-        <View style={styles.fieldActions}>
+        <Animated.View style={[styles.mealInputBox, expandedField && styles.mealInputBoxExpanded, inputBoxStyle]}>
+          <Text
+            accessible={false}
+            aria-hidden
+            importantForAccessibility="no"
+            pointerEvents="none"
+            numberOfLines={1}
+            onLayout={e => {
+              const nextLineHeight = Math.ceil(e.nativeEvent.layout.height);
+              if (nextLineHeight > 0 && nextLineHeight !== measuredLineHeight) {
+                setMeasuredLineHeight(nextLineHeight);
+              }
+            }}
+            style={[styles.mealInput, styles.measureSingleLine]}
+          >
+            Ag
+          </Text>
+          <Text
+            accessible={false}
+            aria-hidden
+            importantForAccessibility="no"
+            pointerEvents="none"
+            onLayout={e => {
+              const nextWrappedHeight = Math.ceil(e.nativeEvent.layout.height);
+              if (nextWrappedHeight > 0 && nextWrappedHeight !== mirrorTextHeight) {
+                setMirrorTextHeight(nextWrappedHeight);
+              }
+            }}
+            style={[styles.mealInput, styles.measureWrappedText]}
+          >
+            {description ? (description.endsWith('\n') ? `${description} ` : description) : ' '}
+          </Text>
+          <Pressable style={styles.mealInputHit} onPress={() => localInputRef.current?.focus()}>
+            <TextInput
+              ref={node => {
+                localInputRef.current = node;
+                if (active) inputRef.current = node;
+              }}
+              multiline
+              {...(Platform.OS === 'web' ? { numberOfLines: 1 } : {})}
+              submitBehavior="newline"
+              textAlignVertical="top"
+              accessibilityLabel={`Add food to ${meal}`}
+              placeholder={fill ? 'Search food…' : meal}
+              placeholderTextColor={colors.muted}
+              selectionColor={colors.accent}
+              value={description}
+              onChangeText={text => {
+                changeDescription(text);
+                if (activeDraft.actionError) activeDraft.clearError();
+              }}
+              onContentSizeChange={e => {
+                const nextHeight = e.nativeEvent.contentSize.height;
+                if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
+                setInputContentHeight(nextHeight);
+                if (!description && nextHeight <= lineBaseline + 10) {
+                  setEmptyInputHeight(Math.ceil(nextHeight));
+                }
+              }}
+              editable={!blocked && active}
+              showSoftInputOnFocus={!voiceSession.active}
+              onPressIn={() => {
+                if (voiceSession.active) voiceSession.stop();
+                if (expandedFoodKey) closeExpandedFood();
+              }}
+              onFocus={() => {
+                if (expandedFoodKey) closeExpandedFood();
+              }}
+              style={[styles.mealInput, { minHeight: singleLineHeight, maxHeight: maxExpandedHeight }]}
+            />
+          </Pressable>
+        </Animated.View>
+        <View style={[styles.fieldActions, styles.fieldTopAction]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Open camera for meal photo or barcode" disabled={blocked} onPress={() => openCamera(meal)} onLongPress={() => openBarcode(meal)} style={styles.circle}><DoopIcon name="camera" size={19} color={colors.muted} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Dictate meal by voice'} accessibilityState={{ selected: voiceSession.active }} disabled={blocked} onPress={() => voice(meal)} style={[styles.circle, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={40} borderRadius={20} /><DoopIcon name="mic" size={18} color={voiceSession.active ? colors.onAccent : colors.muted} /></Pressable>
         </View>
-      </View>
+      </Animated.View>
 
       {fill ? (
-        <ScrollView
-          ref={resultsScrollRef}
-          scrollEventThrottle={16}
-          onScroll={event => { resultsScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}
-          style={styles.stageResultsScroll}
-          contentContainerStyle={styles.stageResultsContent}
-        >
-          {resultsContent}
-        </ScrollView>
+        <Animated.View style={[styles.stageResultsWrap, resultsTransitionStyle]}>
+          <ScrollView
+            ref={resultsScrollRef}
+            scrollEventThrottle={16}
+            onScroll={event => { resultsScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            style={styles.stageResultsScroll}
+            contentContainerStyle={styles.stageResultsContent}
+          >
+            {resultsContent}
+          </ScrollView>
+        </Animated.View>
       ) : (
-        <View style={styles.typing}>
+        <Animated.View style={[styles.typing, resultsTransitionStyle]}>
           {resultsContent}
-        </View>
+        </Animated.View>
       )}
     </>
   );
@@ -1155,8 +1513,22 @@ export function MealComposerStage({
   const keyboardMetricsRef = useRef<{ height: number; screenY: number }>({ height: 0, screenY: 0 });
   const [measuredOverlap, setMeasuredOverlap] = useState(0);
   const [mounted, setMounted] = useState(visible);
+  const [prevVisible, setPrevVisible] = useState(visible);
+  const [backPillWidth, setBackPillWidth] = useState(88);
   const [latchedMeal, setLatchedMeal] = useState<string>(composer.fieldMeal ?? 'Breakfast');
   const progress = useSharedValue(visible ? 1 : 0);
+  const isCapturingStage = Boolean(
+    composer.activeDraft.capturing
+    && composer.activeDraft.capturing.meal === latchedMeal
+    && composer.activeDraft.capturing.date === composer.date,
+  );
+  // The conversation owns the only live view, including while search is animating out.
+  const inConversation = composer.conversation || isCapturingStage;
+  const [settledConversation, setSettledConversation] = useState(inConversation);
+  const modeProgress = useSharedValue(inConversation ? 1 : 0);
+  const backVisible = inConversation && !isCapturingStage;
+  const backProgress = useSharedValue(backVisible ? 1 : 0);
+  const wasVisibleRef = useRef(visible);
 
   const updateKeyboardOverlap = useCallback(() => {
     const { height, screenY } = keyboardMetricsRef.current;
@@ -1200,11 +1572,39 @@ export function MealComposerStage({
   if (composer.fieldMeal && composer.fieldMeal !== latchedMeal) {
     setLatchedMeal(composer.fieldMeal);
   }
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      setSettledConversation(inConversation);
+    }
+  } else if (reducedMotion && settledConversation !== inConversation) {
+    setSettledConversation(inConversation);
+  }
   if (visible && !mounted) {
     setMounted(true);
   } else if (!visible && mounted && reducedMotion) {
     setMounted(false);
   }
+
+  useEffect(() => {
+    const opening = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    const target = inConversation ? 1 : 0;
+    if (opening || reducedMotion) {
+      modeProgress.set(target);
+      return;
+    }
+    if (!visible) return;
+    modeProgress.set(
+      withTiming(
+        target,
+        { duration: 340, easing: Easing.bezier(0.22, 1, 0.36, 1) },
+        finished => {
+          if (finished) scheduleOnRN(setSettledConversation, target === 1);
+        },
+      ),
+    );
+  }, [inConversation, modeProgress, reducedMotion, visible]);
 
   useEffect(() => {
     if (visible) {
@@ -1231,6 +1631,15 @@ export function MealComposerStage({
     );
   }, [mounted, progress, reducedMotion, visible]);
 
+  useEffect(() => {
+    const target = backVisible ? 1 : 0;
+    if (reducedMotion || !visible) {
+      backProgress.set(target);
+      return;
+    }
+    backProgress.set(withTiming(target, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
+  }, [backProgress, backVisible, reducedMotion, visible]);
+
   const stageStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0, 0.35, 1], [0, 0.85, 1], Extrapolation.CLAMP),
     transform: [
@@ -1239,13 +1648,30 @@ export function MealComposerStage({
     ],
   }));
 
+  const backPillStyle = useAnimatedStyle(() => {
+    const p = backProgress.value;
+    return {
+      opacity: interpolate(p, [0.15, 0.88], [0, 1], Extrapolation.CLAMP),
+      transform: [
+        { translateX: reducedMotion ? 0 : interpolate(p, [0, 1], [-16, 0], Extrapolation.CLAMP) },
+        { scale: reducedMotion ? 1 : interpolate(p, [0, 1], [0.92, 1], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+  const headerIdentityStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: interpolate(backProgress.value, [0, 1], [0, backPillWidth + 10], Extrapolation.CLAMP) }],
+  }));
+  const searchTitleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(modeProgress.value, [0, 0.45], [1, 0], Extrapolation.CLAMP),
+  }));
+  const chatTitleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(modeProgress.value, [0.45, 0.95], [0, 1], Extrapolation.CLAMP),
+  }));
+
   if (!mounted) return null;
 
-  const isCapturingStage = Boolean(
-    composer.activeDraft.capturing
-    && composer.activeDraft.capturing.meal === latchedMeal
-    && composer.activeDraft.capturing.date === composer.date,
-  );
+  const showSearch = !inConversation || !settledConversation;
+  const showChat = inConversation || settledConversation;
   const keyboardOverlap =
     !composer.voiceSession.active && !isCapturingStage
       ? measuredOverlap
@@ -1271,22 +1697,93 @@ export function MealComposerStage({
         ]}
       >
         <View style={styles.stageHeader}>
-          <View style={styles.stageMealWell}>
-            <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
+          <Animated.View
+            pointerEvents={backVisible ? 'auto' : 'none'}
+            {...hiddenSubtreeProps(!backVisible)}
+            onLayout={e => {
+              const w = Math.round(e.nativeEvent.layout.width);
+              if (w > 0 && w !== backPillWidth) setBackPillWidth(w);
+            }}
+            style={[styles.backPillWrap, backPillStyle]}
+          >
+            <SpringPressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to search"
+              disabled={!backVisible}
+              onPress={() => {
+                hapticSelection();
+                composer.exitConversation();
+              }}
+              style={styles.backPill}
+            >
+              <DoopIcon name="chevronLeft" size={16} color={colors.ink} />
+              <Text style={styles.backPillText}>Search</Text>
+            </SpringPressable>
+          </Animated.View>
+
+          <View style={styles.stageIdentityClip}>
+            <Animated.View style={[styles.stageIdentity, headerIdentityStyle]}>
+              <View style={styles.stageMealWell}>
+                <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
+              </View>
+              <View style={styles.stageTitleStack}>
+                <Animated.Text
+                  numberOfLines={1}
+                  accessibilityRole={inConversation ? undefined : 'header'}
+                  accessibilityElementsHidden={inConversation}
+                  aria-hidden={inConversation}
+                  style={[styles.stageTitle, searchTitleStyle]}
+                >
+                  {`Adding to ${latchedMeal}`}
+                </Animated.Text>
+                <Animated.Text
+                  numberOfLines={1}
+                  accessibilityRole={inConversation ? 'header' : undefined}
+                  accessibilityElementsHidden={!inConversation}
+                  aria-hidden={!inConversation}
+                  style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
+                >
+                  {latchedMeal}
+                </Animated.Text>
+              </View>
+            </Animated.View>
           </View>
-          <Text numberOfLines={1} accessibilityRole="header" style={styles.stageTitle}>
-            {isCapturingStage ? latchedMeal : `Adding to ${latchedMeal}`}
-          </Text>
+
           {subtitle ? <Text style={styles.stageSubtitle}>{subtitle}</Text> : null}
         </View>
 
         <View style={styles.stageBody}>
-          <MealComposerField
-            composer={composer}
-            meal={latchedMeal}
-            entries={entries}
-            fill
-          />
+          {showSearch && (
+            <View
+              pointerEvents={inConversation ? 'none' : 'auto'}
+              {...hiddenSubtreeProps(inConversation)}
+              style={styles.modePane}
+            >
+              <MealComposerField
+                composer={composer}
+                meal={latchedMeal}
+                entries={entries}
+                fill
+                active={!inConversation}
+                modeProgress={modeProgress}
+              />
+            </View>
+          )}
+          {showChat && (
+            <View
+              pointerEvents={inConversation ? 'auto' : 'none'}
+              {...hiddenSubtreeProps(!inConversation)}
+              style={styles.modePane}
+            >
+              <MealConversation
+                composer={composer}
+                meal={latchedMeal}
+                entries={entries}
+                active={inConversation}
+                modeProgress={modeProgress}
+              />
+            </View>
+          )}
         </View>
 
         {!isCapturingStage && composer.voiceSession.active && (
@@ -1307,27 +1804,123 @@ export function MealComposerFooter({ composer }: { composer: MealInlineComposerC
 const styles = StyleSheet.create({
   stageBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 },
   stageInner: { flex: 1, width: '100%', alignSelf: 'center', paddingHorizontal: SCREEN_GUTTER },
-  stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 8 },
-  stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(122,162,247,0.16)', alignItems: 'center', justifyContent: 'center' },
-  stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2, flex: 1, minWidth: 0 },
+  stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 40, marginBottom: 8 },
+  backPillWrap: { position: 'absolute', left: 0, zIndex: 2 },
+  backPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 38,
+    paddingLeft: 8,
+    paddingRight: 12,
+    borderRadius: radius.full,
+    backgroundColor: colors.raised,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  backPillText: { ...fontFace('bold'), color: colors.ink, fontSize: 13 },
+  stageIdentityClip: { flex: 1, minWidth: 0, overflow: 'hidden' },
+  stageIdentity: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  stageTitleStack: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  stageTitleOverlay: { position: 'absolute', left: 0, right: 0 },
+  stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.well, alignItems: 'center', justifyContent: 'center' },
+  stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2 },
   stageSubtitle: { ...fontFace('semibold'), color: colors.muted, fontSize: 12 },
   stageBody: { flex: 1, minHeight: 0 },
+  modePane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   stageFooter: { paddingTop: 4 },
+  stageResultsWrap: { flex: 1, minHeight: 0 },
   stageResultsScroll: { flex: 1, marginTop: 8 },
   stageResultsContent: { flexGrow: 1, paddingBottom: 24 },
   stageTapOffFill: { flex: 1, minHeight: 80 },
   fieldFill: { flex: 1, minHeight: 0 },
-  fieldRow: { height: 56, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  fieldRowFill: { paddingHorizontal: 0, height: 52 },
+  fieldRow: { minHeight: 48, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  fieldRowFill: { paddingHorizontal: 0, minHeight: 44 },
+  fieldTopAction: { marginTop: 2 },
+  fieldTopThumb: { marginTop: 6 },
   fieldActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   circle: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   inlineThumbWrap: { width: 32, height: 32, borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
   inlineThumb: { width: 32, height: 32 },
   micActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  closeCircle: { backgroundColor: 'rgba(192,202,245,0.10)' },
-  mealInput: { ...fontFace('semibold'), flex: 1, minWidth: 0, height: 44, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.r12, backgroundColor: colors.dock, paddingHorizontal: 9, paddingVertical: 0, color: colors.ink, fontSize: 16, letterSpacing: -0.16 },
+  closeCircle: { backgroundColor: colors.raised },
+  mealInputBox: {
+    flex: 1,
+    minWidth: 0,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: radius.r12,
+    backgroundColor: colors.dock,
+    overflow: 'hidden',
+  },
+  mealInputBoxExpanded: {
+    borderRadius: radius.r16,
+  },
+  mealInputHit: {
+    flex: 1,
+  },
+  measureSingleLine: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    opacity: 0,
+    minHeight: 0,
+    maxHeight: undefined,
+    width: undefined,
+  },
+  measureWrappedText: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    opacity: 0,
+    minHeight: 0,
+    maxHeight: undefined,
+    width: undefined,
+  },
+  mealInput: {
+    ...fontFace('semibold'),
+    // Let the browser measure wrapped rows without a second focus ring inside the field.
+    ...(Platform.OS === 'web' ? { fieldSizing: 'content', outline: 'none' } : {}),
+    width: '100%',
+    minHeight: COMPACT_PROMPT_HEIGHT,
+    maxHeight: 160,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    color: colors.ink,
+    fontSize: 16,
+    lineHeight: 22,
+    letterSpacing: -0.16,
+  },
   typing: { gap: 6, marginTop: 6, marginBottom: 8 },
-  sparkleSlot: { height: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
+  draftRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: radius.r12,
+  },
+  draftAction: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    minHeight: SPARKLE_SLOT_HEIGHT,
+  },
+  draftLabel: { ...fontFace('semibold'), flex: 1, color: colors.ink, fontSize: 14 },
+  draftDisabled: { opacity: 0.55 },
+  draftHighlight: { color: colors.accent },
+  draftDivider: { width: 1, height: 18, backgroundColor: colors.border },
+  resumeAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    maxWidth: '46%',
+    gap: 4,
+    paddingLeft: 14,
+    paddingRight: 10,
+    minHeight: SPARKLE_SLOT_HEIGHT,
+  },
+  resumeLabel: { ...fontFace('semibold'), flexShrink: 1, color: colors.ink, fontSize: 13 },
+  sparkleSlot: { minHeight: SPARKLE_SLOT_HEIGHT, justifyContent: 'center' },
   sparkleHint: { height: SPARKLE_SLOT_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.r12, borderWidth: 1, borderColor: colors.hairline },
   sparkleHintText: { ...fontFace('medium'), flex: 1, color: colors.muted, fontSize: 12 },
   resultsStatus: { marginTop: 12 },

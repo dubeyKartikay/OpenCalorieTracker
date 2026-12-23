@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 import { router } from 'expo-router';
 import { useAction, useActiveDraft, useAIStatus, useAppRuntime } from '../../../app/AppRuntimeContext';
 import { suggestMealName, sumNutrients, type DiaryEntrySnapshot, type OfflinePhotoDraft, type Quantity } from '../../../domain';
 import { foodPackSource } from '../../foodLabels';
+import { hapticSuccess } from '../../haptics';
 import { colors, fontFace, radius } from '../../tokens';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
 import { RecIngredientRow } from '../recipes/MealParts';
+import { useRetainedLiveCapture } from './DraftActivity';
 import { AICaptureLoadingCard, AIFailedCard, DraftAskChips, MealDraftPanel } from './DraftCards';
 import { buildRangePresets, formatExpandedCertaintyLine } from './draftLayoutMath';
 import type { MealInlineComposerController } from './MealInlineComposer';
@@ -25,7 +28,9 @@ export interface MealActiveDraftBlockProps {
   entries: DiaryEntrySnapshot[];
   energyUnit: 'kcal' | 'kJ';
   blocked: boolean;
-  onConfirmed?: ((meal: string) => void) | undefined;
+  embedded?: boolean;
+  onEdit?: () => void;
+  onClosed?: (() => void) | undefined;
   onSavedAsMeal: (name: string) => void;
 }
 
@@ -36,7 +41,9 @@ export function MealActiveDraftBlock({
   entries,
   energyUnit,
   blocked,
-  onConfirmed,
+  embedded,
+  onEdit,
+  onClosed,
   onSavedAsMeal,
 }: MealActiveDraftBlockProps) {
   const activeDraft = useActiveDraft();
@@ -44,16 +51,18 @@ export function MealActiveDraftBlock({
   const [confirming, setConfirming] = useState(false);
   const draft = activeDraft.draft;
   if (!draft || !isDraftForMeal(draft, meal, date)) return null;
+  if (!embedded && activeDraft.isAuxSettling(meal, date)) return null;
 
   const draftError = activeDraft.actionError
     && activeDraft.actionError.operation === 'draft'
     && activeDraft.actionError.meal === meal
     && activeDraft.actionError.date === date
-    ? activeDraft.actionError.message
+    ? activeDraft.actionError.code === 'malformed_output'
+      ? 'Couldn’t apply that edit. Draft unchanged.'
+      : activeDraft.actionError.message
     : null;
 
-  const photoUri = activeDraft.photoUri
-    ?? (activeDraft.lastCapture?.meal === meal && activeDraft.lastCapture?.date === date ? activeDraft.lastCapture.imageDataUrl : null);
+  const photoUri = draft.imageDataUrl ?? null;
 
   const hasEstimatedItem = draft.proposal.items.some(
     item => item.portion_certainty === 'estimated' || item.provenance_kind === 'ai_estimate',
@@ -65,8 +74,12 @@ export function MealActiveDraftBlock({
 
   return (
     <MealDraftPanel
+      embedded={embedded}
+      onEdit={onEdit}
       key={draftKey}
       mealLabel={meal}
+      revision={draft.turns.length}
+      previousKcal={draft.before?.totals.nutrients?.kcal ?? null}
       title={suggestMealName(items)}
       loggedEnergyText={entries.length ? `${number(energyValue(sumNutrients(entries).nutrients?.kcal, energyUnit))} ${energyUnit}` : undefined}
       nutrients={draft.proposal.totals.nutrients}
@@ -100,6 +113,7 @@ export function MealActiveDraftBlock({
         let ok = false;
         await saveMeal.run(async () => {
           const saved = await activeDraft.saveAsMeal(name);
+          if (!saved) return;
           onSavedAsMeal(saved.name);
           ok = true;
         });
@@ -108,15 +122,26 @@ export function MealActiveDraftBlock({
       onConfirmAll={() => {
         setConfirming(true);
         void activeDraft.confirmAll().then(confirmed => {
-          if (confirmed) onConfirmed?.(meal);
+          if (confirmed?.length) { hapticSuccess(); onClosed?.(); }
         }).finally(() => setConfirming(false));
       }}
-      onDismissAll={() => activeDraft.discard()}
+      onDismissAll={() => { activeDraft.discard(); onClosed?.(); }}
     >
       {items.map((item, itemIndex) => {
         const changeQuantity = (quantity: Quantity) => activeDraft.updateItemQuantity(itemIndex, quantity);
         const estimatedPortion = item.portion_certainty === 'estimated';
         const estimatedFood = item.provenance_kind === 'ai_estimate';
+        const previous = draft.before?.items.find(old =>
+          old.food.id === item.food.id && old.food.source_pack_id === item.food.source_pack_id);
+        const tag = draft.proposal.manual_quantities?.[itemIndex]
+          ? 'manual'
+          : !draft.before
+            ? undefined
+            : !previous
+              ? 'new'
+              : previous.quantity.amount !== item.quantity.amount || previous.quantity.unit !== item.quantity.unit
+                ? 'updated'
+                : undefined;
         const range = estimatedPortion ? item.estimate_range : null;
         const presets = range && item.quantity.unit.toLowerCase() === 'g' ? buildRangePresets(range) : [];
         return (
@@ -126,6 +151,9 @@ export function MealActiveDraftBlock({
             energyUnit={energyUnit}
             disabled={controlsDisabled}
             review={{
+              quickEdit: embedded,
+              tag,
+              source: estimatedFood ? 'AI estimate' : foodPackSource(item.food, item.sourceLabel),
               kcal: item.nutrients.kcal,
               estimated: estimatedPortion || estimatedFood,
               estimatedPortion,
@@ -180,6 +208,7 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
   const ai = useAIStatus();
   const activeDraft = useActiveDraft();
   const action = useAction();
+  const reduced = useReducedMotion();
 
   const captureError = activeDraft.actionError
     && activeDraft.actionError.operation === 'capture'
@@ -199,18 +228,31 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
     && composer.fieldMeal !== meal
     ? activeDraft.capturing
     : null;
+  const { live, finishing, release } = useRetainedLiveCapture({
+    capture: capturingHere,
+    outcome: composer.fieldMeal !== meal ? activeDraft.lastCaptureOutcome : null,
+    reduced,
+  });
+  const { beginAuxSettling, endAuxSettling } = activeDraft;
+  const liveStarted = live?.started ?? null;
+  useLayoutEffect(() => {
+    if (liveStarted === null) return;
+    beginAuxSettling(meal, date);
+    return () => endAuxSettling(meal, date);
+  }, [beginAuxSettling, date, endAuxSettling, liveStarted, meal]);
 
   return (
     <>
-      {capturingHere ? (
+      {live ? (
         <AICaptureLoadingCard
-          promptText={capturingHere.text}
-          photoUri={capturingHere.imageDataUrl}
-          stage={capturingHere.stage}
-          onCancel={activeDraft.cancelCapture}
+          key={live.started}
+          unit={composer.unit}
+          capture={live}
+          onCancel={finishing ? undefined : activeDraft.cancelCapture}
+          onFinished={finishing ? release : undefined}
         />
       ) : null}
-      {captureError ? (
+      {!live && captureError ? (
         <AIFailedCard
           mealLabel={meal}
           reasonText={captureError.message}

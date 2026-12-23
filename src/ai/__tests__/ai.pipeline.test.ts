@@ -346,6 +346,38 @@ describe('tool-driven meal drafts', () => {
     expect(fetch).toHaveBeenCalledTimes(steps.length);
   });
 
+  it('only advances activity when the provider or catalog actually returns', async () => {
+    const request = Promise.withResolvers<Awaited<ReturnType<NonNullable<AIProvider['completeWithTools']>>>>();
+    const lookup = Promise.withResolvers<{ yours: SearchCandidate[]; database: SearchCandidate[] }>();
+    const stages: string[] = [];
+    const onActivity = vi.fn();
+    const call = (name: string, args: unknown) => [{ type: 'function_call', call_id: name, name, arguments: JSON.stringify(args) }];
+    const tools = vi.fn<NonNullable<AIProvider['completeWithTools']>>()
+      .mockReturnValueOnce(request.promise)
+      .mockResolvedValueOnce(call('set_draft', {
+        items: [{ ...item({ amount: 100, unit: 'g' }), candidate_ref: null, food_form: 'other' }], clarification_needs: [],
+      }))
+      .mockResolvedValueOnce(call('finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }));
+    vi.useFakeTimers();
+    try {
+      const result = captureMealDraft({
+        provider: { ...provider(), completeWithTools: tools }, meal: 'Dinner', text: 'Roti',
+        catalog: { search: () => lookup.promise }, onStage: stage => stages.push(stage), onActivity,
+      });
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(stages).toEqual(['extracting']);
+      expect(onActivity).not.toHaveBeenCalled();
+      request.resolve(call('search_foods', { queries: [{ query: 'roti' }] }));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(stages).toEqual(['extracting', 'matching']);
+      expect(onActivity).toHaveBeenCalledExactlyOnceWith({ kind: 'search', tool: 'search_foods', rows: [{ query: 'roti', candidates: null }] });
+      lookup.resolve({ yours: [], database: [] });
+      await result;
+      expect(stages).toEqual(['extracting', 'matching', 'extracting', 'calculating', 'extracting', 'verifying']);
+      expect(onActivity.mock.calls.map(([event]) => event.kind)).toEqual(['search', 'search', 'calculate', 'verify']);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('requires choices for flagged uncertainties and accepts a fully specified meal with no questions', async () => {
     const search = vi.fn(async () => ({ yours: [], database: [] }));
     const ai = { ...provider(), completeWithTools: vi.fn<NonNullable<AIProvider['completeWithTools']>>() };
@@ -593,6 +625,80 @@ describe('local-grounded drafts against node:sqlite and both compiled packs', ()
     expect(original.items[0]?.nutrients.kcal).toBe(130);
     expect(draft.items[0]).toMatchObject({ food: { id: 'usda-basmati-rice-raw', prep_state: 'raw' }, nutrients: { kcal: 349 } });
     expect(ai.completeJson).toHaveBeenCalledOnce();
+  });
+
+  it('aborts promptly while a catalog lookup is still pending without blocking retries', async () => {
+    const { catalog } = await setup();
+    let releaseLookup!: (value: { yours: SearchCandidate[]; database: SearchCandidate[] }) => void;
+    let firstLookupStarted = false;
+    const slowCatalog = {
+      search: vi.fn((query: string, opts?: { limit?: number }) => {
+        if (!firstLookupStarted) {
+          firstLookupStarted = true;
+          return new Promise<{ yours: SearchCandidate[]; database: SearchCandidate[] }>(resolve => { releaseLookup = resolve; });
+        }
+        return catalog.search(query, opts);
+      }),
+      userLibrary: catalog.userLibrary,
+    };
+
+    const abort = new AbortController();
+    const first = captureMealDraft({
+      provider: provider(extraction([item()])),
+      catalog: slowCatalog,
+      text: 'two rotis',
+      meal: 'Dinner',
+      signal: abort.signal,
+    });
+    await vi.waitFor(() => expect(releaseLookup).toBeDefined());
+    abort.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AIError', code: 'timeout' });
+
+    const retry = await captureMealDraft({
+      provider: provider(extraction([item()])),
+      catalog: slowCatalog,
+      text: 'two rotis',
+      meal: 'Dinner',
+    });
+    expect(retry.items).toHaveLength(1);
+    releaseLookup({ yours: [], database: [] });
+  });
+
+  it('interrupts a stalled agent search_foods lookup at the 75-second deadline', async () => {
+    const { catalog } = await setup();
+    let searchStarted = false;
+    const stalledCatalog = {
+      search: vi.fn(() => {
+        searchStarted = true;
+        return new Promise<{ yours: SearchCandidate[]; database: SearchCandidate[] }>(() => {});
+      }),
+      userLibrary: catalog.userLibrary,
+    };
+    const toolProvider: AIProvider = {
+      completeJson: vi.fn(),
+      completeWithTools: vi.fn(async () => [{
+        type: 'function_call' as const,
+        call_id: 'call_stalled_search',
+        name: 'search_foods',
+        arguments: JSON.stringify({ queries: [{ query: 'roti' }] }),
+      }]),
+    };
+
+    vi.useFakeTimers();
+    try {
+      const pending = captureMealDraft({
+        provider: toolProvider,
+        catalog: stalledCatalog,
+        text: 'two rotis',
+        meal: 'Dinner',
+      });
+      const handled = expect(pending).rejects.toMatchObject({ name: 'AIError', code: 'timeout' });
+      await vi.waitFor(() => expect(searchStarted).toBe(true));
+      await vi.advanceTimersByTimeAsync(75_000);
+      await handled;
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it.each(['timeout', 'quota_exhausted', 'refusal', 'malformed_output'] as const)('keeps storage unchanged on %s', async code => {
     const { user, catalog } = await setup();

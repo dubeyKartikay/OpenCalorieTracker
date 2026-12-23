@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, suggestMealName, sumNutrients } from '../domain';
+import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, sumNutrients } from '../domain';
 import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
 import { normalizeCatalogUrl, parseCalorieQuery, parseNutrientIntentQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
 import type { FoodSourceRegistry, SearchOptions } from '../catalog';
@@ -9,8 +9,8 @@ import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
 import { BarcodeResolver, parseNutritionLabelText } from '../barcode';
 import type { BarcodeResolution } from '../barcode';
-import { AIError, AI_MODEL_OPTIONS, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
-import type { AIAuthMode, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
+import { AIError, AI_MODEL_OPTIONS, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, reviseMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
+import type { AIAuthMode, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, DraftActivity, DraftTurn, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
 import { DEFAULT_BUNDLED_PACKS, DEPRECATED_STARTER_PACK_ID } from './bundledPacks';
 import { createMemoryCredentialStore, maskSecretKey } from './credentials';
 import type { CredentialStore, OAuthSession } from './credentials';
@@ -81,6 +81,18 @@ function customFoodDefinition(food: FoodRecord): string {
   return JSON.stringify({ ...food, id: '', name: food.name.toLowerCase() });
 }
 
+export interface DraftCaptureInput {
+  text: string;
+  imageDataUrl?: string;
+  meal: string;
+  date?: string;
+  sourcePhotoDraftId?: string;
+  signal?: AbortSignal;
+  revision?: boolean;
+  onActivity?: (activity: DraftActivity[]) => void;
+  onStage?: (stage: MealCaptureStage) => void;
+}
+
 export interface ControllerDependencies {
   userDb: SqlDatabase; catalog: FoodSourceRegistry; diary: DiaryRepo;
   library: LibraryRepo; goals: GoalsRepo; packs: PacksRepo;
@@ -101,6 +113,7 @@ export interface ControllerDependencies {
 }
 export interface UndoAction {
   label: string;
+  draftEntries?: DiaryEntrySnapshot[];
   kind?: 'add' | 'move' | 'update' | 'delete' | 'copy' | 'water';
   date?: string;
   meal?: string;
@@ -168,7 +181,7 @@ export class AppController {
   private readonly photoDrafts: PhotoDraftRepo;
   private readonly healthPort: HealthPlatformPort;
   private readonly healthEngine: HealthSyncEngine;
-  private activeDraft: { proposal: MealDraftProposal; meal: string; date: string; sourcePhotoDraftId?: string } | null = null;
+  private activeDraft: { turns: DraftTurn[]; before: MealDraftProposal | null; proposal: MealDraftProposal; meal: string; date: string; imageDataUrl?: string; sourcePhotoDraftId?: string } | null = null;
   private draftGeneration = 0;
   private credentialGeneration = 0;
   private manualCredentialGeneration = 0;
@@ -1708,22 +1721,43 @@ export class AppController {
       });
     return { provider, model: preferences.aiModel, knownModels };
   }
-  async captureMealWithAI(input: { text: string; imageDataUrl?: string; meal: string; date?: string; sourcePhotoDraftId?: string; signal?: AbortSignal; onStage?: (stage: MealCaptureStage) => void }): Promise<MealDraftProposal> {
+  async captureMealWithAI(input: DraftCaptureInput): Promise<MealDraftProposal> {
+    const started = Date.now();
     const generation = ++this.draftGeneration;
+    const previous = this.activeDraft;
     try {
       const date = isoDateSchema.parse(input.date ?? localDate());
+      if (this.confirmingDraft || (input.revision && (!previous || previous.date !== date ||
+          previous.meal !== input.meal || !input.text.trim() || input.imageDataUrl))) throw new AIError('malformed_output');
       const connection = await this.connectedProvider(input.signal);
-      const proposal = await captureMealDraft({ ...input, ...connection, catalog: this.deps.catalog });
-      if (generation !== this.draftGeneration || input.signal?.aborted) throw new AIError('timeout');
+      const activity: DraftActivity[] = [];
+      const options = {
+        ...input, ...connection, catalog: this.deps.catalog,
+        onActivity: (event: DraftActivity) => {
+          const last = activity.at(-1);
+          if (event.kind === 'search' && last?.kind === 'search' && last.rows.some(row => !row.candidates)) activity.pop();
+          activity.push(event);
+          if (generation === this.draftGeneration && !input.signal?.aborted) input.onActivity?.([...activity]);
+        },
+      };
+      const base = input.revision ? previous : null;
+      const proposal = base ? await reviseMealDraft(options, base.proposal) : await captureMealDraft(options);
+      if (generation !== this.draftGeneration || input.signal?.aborted || this.activeDraft !== previous || this.confirmingDraft) throw new AIError('timeout');
+      const imageDataUrl = input.revision ? base?.imageDataUrl : input.imageDataUrl;
       this.activeDraft = {
-        proposal,
-        meal: input.meal,
-        date,
+        ...base, proposal, before: base?.proposal ?? null, meal: input.meal, date,
+        turns: [...(base?.turns ?? []), { text: input.text, activity, elapsedMs: Math.max(0, Date.now() - started) }],
+        ...(imageDataUrl ? { imageDataUrl } : {}),
         ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
       };
       this.refresh();
       return proposal;
     } catch (error) { throw error instanceof AIError ? error : new AIError(input.signal?.aborted ? 'timeout' : 'malformed_output'); }
+  }
+  reviseActiveDraft(text: string, signal?: AbortSignal) {
+    const draft = this.activeDraft;
+    if (!draft) return Promise.reject(new AIError('malformed_output'));
+    return this.captureMealWithAI({ meal: draft.meal, date: draft.date, text, revision: true, ...(signal ? { signal } : {}) });
   }
   getActiveDraft() { return this.activeDraft; }
   async answerDraftQuestion(questionId: string, optionId: string): Promise<MealDraftProposal | null> {
@@ -1804,14 +1838,12 @@ export class AppController {
     const customById = new Map(customFoods.map(food => [food.id, food]));
     const customByDefinition = new Map(customFoods.map(food => [customFoodDefinition(food), food]));
     const createdCustomFoods: FoodRecord[] = [];
-    const items: RecipeIngredient[] = [];
 
     for (const { food, quantity } of entries) {
       const stored = customById.get(food.id);
       // Catalog snapshots can contain personal units that are stored separately.
       if (food.provenance_kind !== 'ai_estimate' ||
         (stored && customFoodDefinition({ ...food, units: stored.units }) === customFoodDefinition(stored))) {
-        items.push({ food, quantity });
         continue;
       }
       const resolved = resolveQuantityToBasis(food, quantity);
@@ -1827,23 +1859,8 @@ export class AppController {
         customByDefinition.set(definition, savedFood);
         createdCustomFoods.push(savedFood);
       }
-      items.push({ food: savedFood, quantity });
     }
-
-    if (items.length < 2) return { createdCustomFoods, savedMeal: null, previousSavedMeal: null };
-
-    const name = suggestMealName(items);
-    const itemSnapshots = JSON.stringify(items);
-    const previousSavedMeal = (await library.listMealTemplates()).find(meal =>
-      meal.name.toLowerCase() === name.toLowerCase() && meal.cooked_weight_g === null
-      && (meal.servings_count ?? 1) === 1 && JSON.stringify(meal.ingredients) === itemSnapshots,
-    ) ?? null;
-    const savedMeal = await library.upsertMealTemplate({
-      ...(previousSavedMeal ?? { id: generateId(), name, ingredients: items, version: 1, cooked_weight_g: null, servings_count: null, notes: null }),
-      use_count: (previousSavedMeal?.use_count ?? 0) + 1,
-      last_used_at: new Date().toISOString(),
-    });
-    return { createdCustomFoods, savedMeal, previousSavedMeal };
+    return { createdCustomFoods };
   }
 
   confirmActiveDraft(idempotencyPrefix = generateId()): Promise<DiaryEntrySnapshot[]> {
@@ -1857,10 +1874,9 @@ export class AppController {
         const aggregate = this.draftTotals([item]);
         const snapshot = this.snapshot({ food: item.food, quantity: item.quantity, meal: draft.meal, date: draft.date,
           idempotencyKey: `${idempotencyPrefix}:${index}` }, aggregate);
-        const templateId = !item.food.source_pack_id && item.food.id.startsWith('meal:') ? item.food.id.slice(5) : null;
         const result = await this.confirmEntryInTx(tx, { ...snapshot, provenance_kind: item.provenance_kind,
           portion_certainty: item.portion_certainty,
-          estimate_range: item.estimate_range ? { min_g: item.estimate_range.min_g, max_g: item.estimate_range.max_g } : null }, templateId);
+          estimate_range: item.estimate_range ? { min_g: item.estimate_range.min_g, max_g: item.estimate_range.max_g } : null });
         entries.push(result.entry);
         if (result.changed) newlyConfirmed.push(result.entry);
       }
@@ -1870,12 +1886,12 @@ export class AppController {
         ? await new PhotoDraftRepo(tx).deleteDraft(draft.sourcePhotoDraftId)
         : null;
       return { entries, newlyConfirmed, deletedPhotoDraft, ...libraryChanges };
-    }).then(async ({ entries, newlyConfirmed, deletedPhotoDraft, createdCustomFoods, savedMeal, previousSavedMeal }) => {
+    }).then(async ({ entries, newlyConfirmed, deletedPhotoDraft, createdCustomFoods }) => {
       if (this.activeDraft === draft) this.activeDraft = null;
       if (newlyConfirmed.length) {
-        const savedToLibrary = createdCustomFoods.length > 0 || savedMeal !== null;
         this.setUndoAction({
-          label: `Added ${newlyConfirmed.length} ${newlyConfirmed.length === 1 ? 'item' : 'items'} to ${draft.meal}${savedToLibrary ? ' · saved' : ''}`,
+          label: `Added ${newlyConfirmed.length} ${newlyConfirmed.length === 1 ? 'item' : 'items'} to ${draft.meal}`,
+          draftEntries: newlyConfirmed,
           kind: 'add',
           date: draft.date,
           meal: draft.meal,
@@ -1896,20 +1912,6 @@ export class AppController {
                   if (JSON.stringify(currentFood) !== JSON.stringify(createdFood)) continue;
                   const units = await library.listUserFoodUnits(foodKey(createdFood));
                   if (!units.length) await library.deleteCustomFood(createdFood.id);
-                }
-              }
-              if (savedMeal) {
-                const currentMeal = await library.getMealTemplate(savedMeal.id);
-                if (currentMeal && currentMeal.use_count === savedMeal.use_count && currentMeal.last_used_at === savedMeal.last_used_at) {
-                  if (!previousSavedMeal && JSON.stringify(currentMeal) === JSON.stringify(savedMeal)) {
-                    await library.deleteMealTemplate(savedMeal.id);
-                  } else {
-                    await library.upsertMealTemplate({
-                      ...currentMeal,
-                      use_count: previousSavedMeal?.use_count ?? 0,
-                      last_used_at: previousSavedMeal?.last_used_at ?? null,
-                    });
-                  }
                 }
               }
             });
