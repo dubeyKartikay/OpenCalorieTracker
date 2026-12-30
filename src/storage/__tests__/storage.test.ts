@@ -148,6 +148,35 @@ describe('real user SQLite migrations and transaction isolation', () => {
     // Corrupt aggregate row in diary_daily_totals is isolated instead of crashing readers.
     await upgraded.runAsync('INSERT INTO diary_daily_totals VALUES(?,?)', '2026-11-22', '{corrupt');
     expect((await new DiaryRepo(upgraded).listDailyTotals(malformedDate, '2026-11-22')).map(item => item.date)).toEqual([hugeDate]);
+
+    // Huge unknown_nutrient_counts (>= 1e20) must clamp instead of overflowing int64,
+    // and negative optional nutrients must count as unknown instead of dropping the day.
+    const edgeDate = '2026-11-23';
+    const hugeUnknownA = entry({
+      date: edgeDate,
+      nutrients: { ...entry().nutrients, fiber_g: null },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 1e20 },
+    });
+    const hugeUnknownB = entry({
+      date: edgeDate,
+      nutrients: { ...entry().nutrients, fiber_g: null },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 1e20 },
+    });
+    const negativeOptional = {
+      ...entry({ date: edgeDate }),
+      nutrients: { ...entry().nutrients, fiber_g: -1 },
+    };
+    for (const row of [hugeUnknownA, hugeUnknownB, negativeOptional]) {
+      await upgraded.runAsync(
+        'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+        row.id, row.idempotency_key, edgeDate, row.occurred_at, 'UTC', 'Lunch', 'confirmed', JSON.stringify(row), at, at,
+      );
+    }
+    const [edgeTotals] = await new DiaryRepo(upgraded).listDailyTotals(edgeDate, edgeDate);
+    expect(edgeTotals?.entryCount).toBe(3);
+    expect(edgeTotals?.nutrients?.kcal).toBeCloseTo(390, 5);
+    expect(edgeTotals?.nutrients?.fiber_g).toBeNull();
+    expect(edgeTotals?.unknownCount.fiber_g).toBe(Number.MAX_SAFE_INTEGER);
   });
   it('matches Today JS totals and Progress SQLite totals at fractional display rounding boundaries', async () => {
     const db = await scope.user();

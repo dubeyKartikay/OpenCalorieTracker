@@ -56,9 +56,15 @@ export default function Library() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editorDraft, setEditorDraft] = useState<HoistedPortionDraft | null>(null);
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const [customFoodOpen, setCustomFoodOpen] = useState(false);
   const [notice, setNotice] = useTimedNotice();
+  const collapseExpanded = useCallback(() => {
+    setExpanded(null);
+    setEditorDraft(null);
+    setSubmitError(null);
+  }, []);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const mealControlRef = useRef<ComponentRef<typeof View> | null>(null);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
@@ -67,7 +73,7 @@ export default function Library() {
   const ensureVisible = useScrollAboveKeyboard(scrollRef, scrollOffsetRef);
   const voiceSession = useVoiceDictation({
     onText: next => {
-      setExpanded(null);
+      collapseExpanded();
       setQuery(next);
     },
     onError: message => setNotice(message),
@@ -87,7 +93,7 @@ export default function Library() {
   useFocusEffect(useCallback(() => () => cancelVoice(), [cancelVoice]));
   useAbandonOnTabPress(() => {
     cancelVoice();
-    setExpanded(null);
+    collapseExpanded();
     setChooserAnchor(null);
     setCustomFoodOpen(false);
     Keyboard.dismiss();
@@ -182,8 +188,7 @@ export default function Library() {
     setExpanded(null);
   }
   const dismissInline = () => {
-    setExpanded(null);
-    setEditorDraft(null);
+    collapseExpanded();
     setCustomFoodOpen(false);
     Keyboard.dismiss();
   };
@@ -193,10 +198,12 @@ export default function Library() {
     Keyboard.dismiss();
     setCustomFoodOpen(false);
     setEditorDraft(null);
+    setSubmitError(null);
     setExpanded(old => (old === key ? null : key));
   }, [staleQuery, typing]);
   const closeRowKey = useCallback((key: string) => {
     setEditorDraft(null);
+    setSubmitError(null);
     setExpanded(old => (old === key ? null : old));
   }, []);
   const submitRestingAdd = useCallback(async (payload: FoodAddSubmission): Promise<SessionGuardedAddResult> => {
@@ -204,6 +211,7 @@ export default function Library() {
     const key = foodKey(payload.food);
     submittingRef.current = true;
     setSubmittingKey(key);
+    setSubmitError(null);
     try {
       await controller.confirmToMeals(payload);
       hapticSuccess();
@@ -211,7 +219,9 @@ export default function Library() {
       setExpanded(old => (old === key ? null : old));
       return { committed: true, error: null };
     } catch (reason) {
-      return { committed: false, error: reason instanceof Error ? reason.message : String(reason) };
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setSubmitError(message);
+      return { committed: false, error: message };
     } finally {
       submittingRef.current = false;
       setSubmittingKey(null);
@@ -268,8 +278,8 @@ export default function Library() {
         <View style={[styles.search, (typing || focused || voiceSession.active) && styles.searchActive]}>
           <DoopIcon name="search" size={18} color={colors.muted} />
           <TextInput ref={input} accessibilityLabel="Search library" placeholder="Search" placeholderTextColor={colors.muted} value={query}
-            onChangeText={next => { search.markInput(next.trim()); setExpanded(null); setQuery(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
-          {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); setExpanded(null); setQuery(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
+            onChangeText={next => { search.markInput(next.trim()); collapseExpanded(); setQuery(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
+          {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); collapseExpanded(); setQuery(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
           <View style={styles.capturePair}>
             <Pressable accessibilityRole="button" accessibilityLabel="Open camera for barcode or photo" onPress={() => { voiceSession.cancel(); router.push({ pathname: '/barcode', params: { meal, date: targetDate, mode: 'barcode', returnTo: 'library' } }); }} style={styles.captureHit}><DoopIcon name="camera" size={20} color={colors.muted} /></Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Search by voice'} accessibilityState={{ selected: voiceSession.active }} onPress={() => { if (voiceSession.active) voiceSession.stop(); else { setNotice(''); input.current?.blur(); Keyboard.dismiss(); void voiceSession.start(query); } }} style={styles.captureHit}><View style={[styles.micWrap, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={34} borderRadius={17} /><DoopIcon name="mic" size={20} color={voiceSession.active ? colors.onAccent : colors.muted} /></View></Pressable>
@@ -281,7 +291,7 @@ export default function Library() {
       <View style={styles.filtersRow}>
         <View style={styles.filters}>{['All', 'Foods', 'Meals'].map(value => {
           const active = filter === value;
-          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) hapticSelection(); setExpanded(null); setCustomFoodOpen(false); setChooserAnchor(null); setFilter(value); if (params.filter) router.setParams({ filter: undefined }); }} style={styles.filterHit}>
+          return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) hapticSelection(); collapseExpanded(); setCustomFoodOpen(false); setChooserAnchor(null); setFilter(value); if (params.filter) router.setParams({ filter: undefined }); }} style={styles.filterHit}>
             <View style={[styles.filterTab, active && styles.filterTabActive]}><Text style={[styles.filterText, active && styles.filterTextActive]}>{value}</Text></View>
           </Pressable>;
         })}</View>
@@ -305,7 +315,7 @@ export default function Library() {
         if (targetDate !== todayIso) router.push({ pathname: '/(tabs)/history', params: { date: targetDate } });
         else router.push('/(tabs)');
       }} />}
-      <ErrorMessage message={search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
+      <ErrorMessage message={submitError ?? search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
       {typing ? <>
         {!initialSearchLoading && search.correctedQuery && !disableTypoCorrection && (
           <View style={styles.correctionRow}>
@@ -367,7 +377,7 @@ export default function Library() {
         {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
           <Text style={styles.linkText}>{prompt.action} →</Text>
         </Pressable>}
-        {filter !== 'Meals' && <View style={styles.create}><NewCustomFood key={energyUnit} open={customFoodOpen} onOpenChange={open => { if (open) setExpanded(null); setCustomFoodOpen(open); }} onEnsureVisible={ensureVisible} /></View>}
+        {filter !== 'Meals' && <View style={styles.create}><NewCustomFood key={energyUnit} open={customFoodOpen} onOpenChange={open => { if (open) collapseExpanded(); setCustomFoodOpen(open); }} onEnsureVisible={ensureVisible} /></View>}
       </>}
       {hasInlineOpen ? (
         <Pressable

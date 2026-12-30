@@ -352,17 +352,18 @@ function DraftReceipt({ logged, meal }: { logged: DiaryEntrySnapshot[]; meal: st
 export function UndoToast() {
   const { controller } = useAppRuntime();
   const [busyFor, setBusyFor] = useState<object | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errorFor, setErrorFor] = useState<{ action: object; message: string } | null>(null);
   const undo = useUndoAction();
   const logged = undo?.draftEntries;
   const busy = undo !== null && busyFor === undo;
+  const error = undo !== null && errorFor?.action === undo ? errorFor.message : null;
   const handleUndo = () => {
     if (!undo || busyFor === undo) return;
     hapticLight();
     setBusyFor(undo);
-    setError(null);
+    setErrorFor(current => (current?.action === undo ? null : current));
     void controller.undo(undo)
-      .catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
+      .catch(reason => setErrorFor({ action: undo, message: reason instanceof Error ? reason.message : String(reason) }))
       .finally(() => setBusyFor(current => (current === undo ? null : current)));
   };
   return <RevealPanel visible={!!undo} direction="up">

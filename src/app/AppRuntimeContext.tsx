@@ -12,6 +12,7 @@ import type { MealTemplate, Quantity } from '../domain';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
 import { LaunchBrand } from '../ui/components/LaunchBrand';
 import { getLaunchBrandHeight } from '../ui/components/launchBrandState';
+import { createSingleFlightCoalescer } from '../ui/components/foodSearchState';
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' || Platform.OS !== 'web' ? useLayoutEffect : useEffect;
@@ -312,6 +313,13 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
   }, [delayMs, value]);
   return delayMs <= 0 || value === '' ? value : debounced;
 }
+const EMPTY_CATALOG_SEARCH_RESULT: Awaited<ReturnType<AppController['search']>> = {
+  yours: [],
+  database: [],
+  hasMoreYours: false,
+  hasMoreDatabase: false,
+};
+
 export function useCatalogSearch(query: string, debounceMs = 0) {
   const { controller } = useAppRuntime();
   const revision = useResourceRevision('library', 'packs', 'preferences');
@@ -323,38 +331,33 @@ export function useCatalogSearch(query: string, debounceMs = 0) {
     value?: Awaited<ReturnType<AppController['search']>>;
     error: string | null;
     loading: boolean;
-  }>({ key: '', revision, error: null, loading: false });
+  }>({ key: '', revision, value: EMPTY_CATALOG_SEARCH_RESULT, error: null, loading: false });
+  const scheduledScope = debounced ? `${debounced}:${revision}` : '';
+  const [prevScheduledScope, setPrevScheduledScope] = useState(scheduledScope);
+  if (scheduledScope !== prevScheduledScope) {
+    setPrevScheduledScope(scheduledScope);
+    if (scheduledScope) {
+      setState(prev => (prev.loading ? prev : { ...prev, loading: true }));
+    } else if (state.loading) {
+      setState(prev => ({ ...prev, loading: false }));
+    }
+  }
+
   const mountedRef = useRef(true);
   const runIdRef = useRef(0);
-  const inFlightRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const pendingRef = useRef<{ runId: number; query: string; revision: number } | null>(null);
+  type CatalogRequest = { controller: AppController; runId: number; query: string; revision: number };
+  const coalescerRef = useRef<ReturnType<typeof createSingleFlightCoalescer<CatalogRequest>> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      runIdRef.current += 1;
-      pendingRef.current = null;
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const runId = ++runIdRef.current;
-    abortRef.current?.abort();
-    const launch = (req: { runId: number; query: string; revision: number }) => {
-      inFlightRef.current = true;
-      const ac = new AbortController();
-      abortRef.current = ac;
-      controller.search(req.query, { signal: ac.signal })
+    const coalescer = createSingleFlightCoalescer<CatalogRequest>((req, signal) =>
+      req.controller.search(req.query, { signal })
         .then(value => {
-          if (!mountedRef.current || runIdRef.current !== req.runId) return;
+          if (signal.aborted || !mountedRef.current || runIdRef.current !== req.runId) return;
           setState({ key: req.query, revision: req.revision, value, error: null, loading: false });
         })
         .catch(reason => {
-          if (!mountedRef.current || runIdRef.current !== req.runId) return;
+          if (signal.aborted || !mountedRef.current || runIdRef.current !== req.runId) return;
           setState(prev => ({
             key: req.query,
             revision: req.revision,
@@ -362,25 +365,35 @@ export function useCatalogSearch(query: string, debounceMs = 0) {
             error: reason instanceof Error ? reason.message : String(reason),
             loading: false,
           }));
-        })
-        .finally(() => {
-          inFlightRef.current = false;
-          if (abortRef.current === ac) abortRef.current = null;
-          if (!mountedRef.current) return;
-          const next = pendingRef.current;
-          pendingRef.current = null;
-          if (next && runIdRef.current === next.runId) launch(next);
-        });
+        }),
+    );
+    coalescerRef.current = coalescer;
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      coalescer.dispose();
+      coalescerRef.current = null;
     };
-    const request = { runId, query: debounced, revision };
-    if (inFlightRef.current) {
-      pendingRef.current = request;
-    } else {
-      pendingRef.current = null;
-      launch(request);
+  }, []);
+
+  useEffect(() => {
+    const runId = ++runIdRef.current;
+    if (!debounced) {
+      coalescerRef.current?.cancel();
+      return;
     }
+    coalescerRef.current?.schedule({ controller, runId, query: debounced, revision });
   }, [controller, debounced, revision]);
 
+  if (!debounced) {
+    return {
+      key: '',
+      value: EMPTY_CATALOG_SEARCH_RESULT,
+      error: null,
+      loading: false,
+      debouncing: normalized !== debounced,
+    };
+  }
   const stale = state.key !== debounced;
   const loading = stale || state.revision !== revision || state.loading;
   return {

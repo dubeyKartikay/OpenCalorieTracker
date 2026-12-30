@@ -14,16 +14,16 @@ const v5Keys = [...v5RequiredKeys, 'fiber_g', 'sugar_g', 'sat_fat_g',
   'sodium_mg', 'calcium_mg', 'iron_mg', 'potassium_mg'];
 const v5RawAmount = (key: string) => `json_extract(snapshot_json, '$.nutrients.${key}')`;
 const v5Amount = (key: string) =>
-  `CASE WHEN json_valid(snapshot_json) AND typeof(${v5RawAmount(key)}) IN ('integer','real') THEN CAST(${v5RawAmount(key)} AS REAL) END`;
+  `CASE WHEN json_valid(snapshot_json) AND typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0 AND CAST(${v5RawAmount(key)} AS REAL) < 1e308 THEN CAST(${v5RawAmount(key)} AS REAL) END`;
 const v5ValidSnapshot = [
   'json_valid(snapshot_json)',
-  ...v5RequiredKeys.map(key => `typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0`),
+  ...v5RequiredKeys.map(key => `typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0 AND CAST(${v5RawAmount(key)} AS REAL) < 1e308`),
 ].join(' AND ');
 const v5Nutrients = v5Keys.map(key => `'${key}', SUM(${v5Amount(key)})`).join(',');
 const v5Unknown = v5Keys.map(key => {
   const rawMissing = `json_extract(snapshot_json, '$.unknown_nutrient_counts.${key}')`;
-  const missing = `CASE WHEN json_valid(snapshot_json) AND typeof(${rawMissing}) IN ('integer','real') THEN MAX(0, CAST(${rawMissing} AS INTEGER)) ELSE 0 END`;
-  return `'${key}', SUM(MAX(${v5Amount(key)} IS NULL, ${missing}))`;
+  const missing = `CASE WHEN json_valid(snapshot_json) AND typeof(${rawMissing}) IN ('integer','real') THEN MIN(9007199254740991.0, MAX(0.0, CAST(${rawMissing} AS REAL))) ELSE 0.0 END`;
+  return `'${key}', CAST(MIN(9007199254740991.0, SUM(MAX(CASE WHEN ${v5Amount(key)} IS NULL THEN 1.0 ELSE 0.0 END, ${missing}))) AS INTEGER)`;
 }).join(',');
 function refreshDays(condition: string) {
   return `

@@ -335,11 +335,7 @@ export default function Barcode() {
   });
 
   const undo = () => void action.run(async () => {
-    if (controller.undoAction === receipt?.undo) await controller.undo();
-    else if (receipt?.undo) {
-      await receipt.undo.run();
-      controller.refresh();
-    }
+    if (receipt?.undo) await controller.undo(receipt.undo, { allowExpired: true });
     setReceipt(null);
   });
 

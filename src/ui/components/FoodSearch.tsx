@@ -325,17 +325,28 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   const baseFood = customFoodOverride?.base === original ? customFoodOverride.food : original;
   const libraryRevision = useResourceRevision('library');
   const recipeId = kindOf(baseFood) === 'meal' ? baseFood.id.slice(5) : '';
-  const recipe = useAsyncResource(useCallback(() => {
+  const recipe = useAsyncResource(useCallback(async () => {
     void libraryRevision;
-    return controller.getMealTemplate(recipeId);
-  }, [controller, recipeId, libraryRevision]), recipeId, Boolean(recipeId));
+    const [template, personalUnits, globalUnits] = await Promise.all([
+      controller.getMealTemplate(recipeId),
+      controller.deps.library.listUserFoodUnits(originalKey),
+      controller.deps.library.listUserFoodUnits(GLOBAL_UNITS),
+    ]);
+    return { template, personalUnits, globalUnits };
+  }, [controller, libraryRevision, originalKey, recipeId]), recipeId, Boolean(recipeId));
   const reconciled = useMemo(
-    () => reconcileCompositeMealPreview(baseFood, recipe, (template, prev) =>
-      controller.deps.catalog.userLibrary.mergePersonalUnits(
-        controller.deps.catalog.userLibrary.loggable(template),
-        prev.units,
-      )),
-    [baseFood, controller, recipe],
+    () => reconcileCompositeMealPreview(
+      baseFood,
+      { loading: recipe.loading, value: recipe.value?.template },
+      (template) => withUnits(
+        controller.deps.catalog.userLibrary.mergePersonalUnits(
+          controller.deps.catalog.userLibrary.loggable(template),
+          recipe.value?.personalUnits ?? [],
+        ),
+        recipe.value?.globalUnits ?? [],
+      ),
+    ),
+    [baseFood, controller, recipe.loading, recipe.value],
   );
   const food = reconciled.food;
   const activeDraft = readHoistedPortionDraft(hoistedDraft, hoistedScope);
@@ -474,7 +485,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     () => mergeSelectedPortion(basePortions, food, selected),
     [basePortions, food, selected],
   );
-  const partNames = recipe.value?.ingredients.map(part => part.food.name).join(' · ') ?? '';
+  const partNames = recipe.value?.template?.ingredients.map(part => part.food.name).join(' · ') ?? '';
   const energyText = nutrients ? energy(nutrients.kcal, energyUnit) : null;
   const addButtonLabel = formatAddToMealsLabel(orderedSelectedMeals, energyText);
   const editorLocked = disabled || action.busy;
@@ -903,6 +914,16 @@ export function usePaginatedFoodSearch(
     error: null,
     loading: false,
   });
+  const scheduledScope = paused || !debounced ? '' : `${debouncedScopeKey}:${revision}`;
+  const [prevScheduledScope, setPrevScheduledScope] = useState(scheduledScope);
+  if (scheduledScope !== prevScheduledScope) {
+    setPrevScheduledScope(scheduledScope);
+    if (scheduledScope) {
+      setSearchState(prev => (prev.loading ? prev : { ...prev, loading: true }));
+    } else if (searchState.loading) {
+      setSearchState(prev => ({ ...prev, loading: false }));
+    }
+  }
 
   const paginationRef = useRef(syncedPagination);
   const activeScopeKeyRef = useRef(activeScopeKey);

@@ -563,6 +563,7 @@ export class FoodSourceRegistry {
     const databaseFoods = results.filter((candidate) => candidate.bucket === 'database').map((candidate) => candidate.food);
     const dbKeys = databaseFoods.map((food) => foodKey(food));
     const unitsByKey = await this.library.listUserFoodUnitsForKeys(dbKeys);
+    if (signal?.aborted) return emptyResult();
 
     const merged = results.map((candidate) => {
       if (candidate.bucket === 'yours') return candidate;

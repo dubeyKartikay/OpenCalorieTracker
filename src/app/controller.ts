@@ -117,6 +117,8 @@ export interface UndoAction {
   kind?: 'add' | 'move' | 'update' | 'delete' | 'copy' | 'water';
   date?: string;
   meal?: string;
+  /** Captured lifecycle generation so expired receipts cannot mutate post-replace state. */
+  generation?: number;
   run: () => Promise<void>;
   /** Best-effort external effects (e.g. Health sync) queued after local commit & invalidation. */
   afterCommit?: () => Promise<void>;
@@ -309,6 +311,9 @@ export class AppController {
   }
   private setUndoAction(action: UndoAction | null) {
     this.clearUndoTimer();
+    if (action && action.generation === undefined) {
+      action.generation = this.dataResetGeneration;
+    }
     this.undoAction = action;
     if (action) {
       const timer = setTimeout(() => {
@@ -351,14 +356,19 @@ export class AppController {
     this.setUndoAction(null);
     this.changed();
   };
-  async undo(expected?: UndoAction) {
-    const action = this.undoAction;
-    if (!action || (expected !== undefined && action !== expected)) return;
+  async undo(expected?: UndoAction, options?: { allowExpired?: boolean }) {
+    const allowExpired = Boolean(options?.allowExpired && expected);
+    const action = allowExpired ? expected! : this.undoAction;
+    if (!action || (!allowExpired && expected !== undefined && action !== expected)) return;
     return this.trackDiaryOp(async (gen) => {
-      if (this.undoAction !== action) return;
+      if (action.generation !== undefined && action.generation !== gen) return;
+      const wasActive = this.undoAction === action;
+      if (!allowExpired && !wasActive) return;
       // Claim the Undo action before awaiting so concurrent calls cannot execute it twice.
-      this.setUndoAction(null);
-      this.changed();
+      if (wasActive) {
+        this.setUndoAction(null);
+        this.changed();
+      }
       try {
         await action.run();
         if (!this.isLifecycleCurrent(gen)) return;
@@ -366,7 +376,7 @@ export class AppController {
         else if (action.draftEntries) this.changed('diary', 'library', 'photos');
         else this.changed('diary', 'library');
       } catch (error) {
-        if (this.undoAction === null && this.isLifecycleCurrent(gen)) {
+        if (wasActive && this.undoAction === null && this.isLifecycleCurrent(gen)) {
           this.setUndoAction(action);
           this.changed();
         }
@@ -425,7 +435,7 @@ export class AppController {
   private enqueueEntryHealthSync<T>(
     entryId: string,
     operation: (canCommit: () => boolean) => Promise<T>,
-    expectedGen = this.dataResetGeneration,
+    expectedGen: number,
   ): Promise<T> {
     if (!this.isLifecycleCurrent(expectedGen)) return Promise.resolve(undefined as T);
     const previous = this.entryHealthChains.get(entryId) ?? Promise.resolve();
@@ -442,15 +452,16 @@ export class AppController {
     return next;
   }
   private flushPendingHealthDeletes(): Promise<number> {
-    const gen = this.dataResetGeneration;
-    return this.healthEngine.flushPendingDeletes((entryId, run) =>
-      this.enqueueEntryHealthSync(entryId, async (canCommit) => {
-        if (!canCommit() || await this.deps.diary.getEntry(entryId)) return { synced: false };
-        return run();
-      }, gen),
+    return this.trackDiaryOp(gen =>
+      this.healthEngine.flushPendingDeletes((entryId, run) =>
+        this.enqueueEntryHealthSync(entryId, async (canCommit) => {
+          if (!canCommit() || await this.deps.diary.getEntry(entryId)) return { synced: false };
+          return run(canCommit);
+        }, gen),
+      ),
     );
   }
-  private async added(result: { entry: DiaryEntrySnapshot; changed: boolean }, expectedGen = this.dataResetGeneration) {
+  private async added(result: { entry: DiaryEntrySnapshot; changed: boolean }, expectedGen: number) {
     if (!result.changed || !this.isLifecycleCurrent(expectedGen)) return result.entry;
     const { entry } = result;
     this.setUndoAction({
@@ -755,20 +766,22 @@ export class AppController {
   logMealTemplate(savedMealId: string, meal: string, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
   logMealTemplate(savedMealId: string, meal: string, date: string | undefined, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
   async logMealTemplate(savedMealId: string, meal: string, dateOrKey: string | undefined, key?: string) {
-    const date = key === undefined ? undefined : dateOrKey;
-    const idempotencyKey = key ?? dateOrKey;
-    if (idempotencyKey === undefined) throw new Error('An idempotency key is required');
-    const entry = await this.deps.userDb.withTransactionAsync(async tx => {
-      const library = new LibraryRepo(tx); const saved = await library.getMealTemplate(savedMealId);
-      if (!saved) throw new Error('Saved meal not found');
-      const adapter = new UserLibraryAdapter(tx); const id = `meal:${savedMealId}`;
-      const quantity = { amount: 1, unit: 'serving' };
-      const resolved = await adapter.resolveForQuantity(id, quantity);
-      if (!resolved) throw new Error('Saved meal not found');
-      const candidate = this.snapshot({ food: resolved.food, quantity, meal, ...(date === undefined ? {} : { date }), idempotencyKey }, resolved.aggregate);
-      return this.confirmEntryInTx(tx, candidate, savedMealId);
+    return this.trackDiaryOp(async (gen) => {
+      const date = key === undefined ? undefined : dateOrKey;
+      const idempotencyKey = key ?? dateOrKey;
+      if (idempotencyKey === undefined) throw new Error('An idempotency key is required');
+      const entry = await this.deps.userDb.withTransactionAsync(async tx => {
+        const library = new LibraryRepo(tx); const saved = await library.getMealTemplate(savedMealId);
+        if (!saved) throw new Error('Saved meal not found');
+        const adapter = new UserLibraryAdapter(tx); const id = `meal:${savedMealId}`;
+        const quantity = { amount: 1, unit: 'serving' };
+        const resolved = await adapter.resolveForQuantity(id, quantity);
+        if (!resolved) throw new Error('Saved meal not found');
+        const candidate = this.snapshot({ food: resolved.food, quantity, meal, ...(date === undefined ? {} : { date }), idempotencyKey }, resolved.aggregate);
+        return this.confirmEntryInTx(tx, candidate, savedMealId);
+      });
+      return this.added(entry, gen);
     });
-    return this.added(entry);
   }
   async getTodaySuggestions(limit = 3): Promise<TodaySuggestion[]> {
     if (!Number.isInteger(limit) || limit < 0) throw new Error('Suggestion limit must be a nonnegative integer');

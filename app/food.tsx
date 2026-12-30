@@ -236,6 +236,7 @@ interface ResolvedFoodData {
   pinned: boolean;
   parts: RecipeIngredient[] | undefined;
   sourceName: string;
+  mealDeleted?: boolean;
 }
 
 function FoodDetail({
@@ -500,6 +501,7 @@ function FoodDetail({
       await controller.deleteEntries(logged.map(entry => entry.id));
       return;
     }
+    if (data.mealDeleted) return;
     if (!valid) throw new Error('Enter an amount greater than zero.');
     await controller.confirm({ food, quantity: current, meal: destination, date: targetDate, idempotencyKey: generateId() });
     setTypedState(null);
@@ -901,7 +903,7 @@ function FoodDetail({
           selectedMeals={loggedMeals}
           suggestedMeal={targetMeal}
           mode="toggle"
-          disabled={refreshing || !valid || action.busy || !baseNutrients || addingInlineUnit || isEditMode}
+          disabled={refreshing || !valid || action.busy || !baseNutrients || addingInlineUnit || isEditMode || Boolean(data.mealDeleted && loggedMeals.length === 0)}
           onPress={toggleMeal}
         />
       </View>
@@ -1284,10 +1286,16 @@ export default function FoodDetailScreen() {
         baseFood.source_pack_id ? controller.listPacks() : Promise.resolve([]),
       ]);
 
-      const withPersonal = fromFallback
-        ? { ...baseFood, units: [...new Map([...baseFood.units, ...personalUnits].map(item => [item.label, item])).values()] }
-        : baseFood;
-      const food = withUnits(withPersonal, globalUnits);
+      const isSavedMeal = kindOf(baseFood) === 'meal';
+      const reconciledBase = isSavedMeal && savedMeal
+        ? controller.deps.catalog.userLibrary.mergePersonalUnits(
+          controller.deps.catalog.userLibrary.loggable(savedMeal),
+          personalUnits,
+        )
+        : fromFallback
+          ? { ...baseFood, units: [...new Map([...baseFood.units, ...personalUnits].map(item => [item.label, item])).values()] }
+          : baseFood;
+      const food = withUnits(reconciledBase, globalUnits);
       const pinIds: string[] = pinsRow ? JSON.parse(pinsRow.value_json) : [];
       const pinned = savedMeal?.pinned ?? pinIds.includes(key);
       const entries = dayData.day?.entries.filter(entry => foodKey(entry.food) === key) ?? [];
@@ -1305,6 +1313,7 @@ export default function FoodDetailScreen() {
         pinned,
         parts: savedMeal?.ingredients,
         sourceName,
+        mealDeleted: isSavedMeal && savedMeal === null,
       };
     }, [controller, id, packId, revision, targetDate]),
     `${packId ?? 'user'}:${id}:${targetDate}`,

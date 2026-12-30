@@ -107,7 +107,7 @@ export class HealthSyncEngine {
   }
 
   async flushPendingDeletes(
-    schedule?: (entryId: string, run: () => Promise<HealthSyncResult>) => Promise<HealthSyncResult>,
+    schedule?: (entryId: string, run: (canCommit: () => boolean) => Promise<HealthSyncResult>) => Promise<HealthSyncResult>,
   ): Promise<number> {
     if (!this.options.records.listRecords) return 0;
     try {
@@ -117,8 +117,8 @@ export class HealthSyncEngine {
       const pending = all.filter(record => record.status === 'deleted');
       const results = await Promise.all(
         pending.map(record => {
-          const run = () => this.syncEntryDeleted(record.entry_id);
-          return schedule ? schedule(record.entry_id, run) : run();
+          const run = (canCommit: () => boolean) => this.syncEntryDeleted(record.entry_id, canCommit);
+          return schedule ? schedule(record.entry_id, run) : run(() => true);
         }),
       );
       return results.filter(result => result.synced).length;
