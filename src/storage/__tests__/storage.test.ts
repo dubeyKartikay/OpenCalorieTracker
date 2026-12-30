@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { calculateBatchServing, generateId, nutrientKeys } from '../../domain';
+import { calculateBatchServing, generateId, nutrientKeys, sumNutrients } from '../../domain';
 import type { HealthSyncRecord, OfflinePhotoDraft, MealTemplate, WaterLog } from '../../domain';
 import { exportBundle, restoreBundle } from '../exportImport';
 import { migrateDatabase, USER_SCHEMA_VERSION } from '../migrations';
@@ -63,6 +63,8 @@ describe('real user SQLite migrations and transaction isolation', () => {
     await migrateDatabase(upgraded);
     expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
     expect(await new DiaryRepo(upgraded).getEntry(snapshot.id)).toEqual(snapshot);
+    expect(await new DiaryRepo(upgraded).listDailyTotals(snapshot.date, snapshot.date))
+      .toEqual([{ date: snapshot.date, ...sumNutrients([snapshot]) }]);
     expect(await new LibraryRepo(upgraded).getCustomFood('v1-custom')).toEqual(food({ id: 'v1-custom' }));
     expect(await upgraded.getFirstAsync('SELECT value_json FROM preferences WHERE key=?', 'theme')).toEqual({ value_json: '"dark"' });
     const log = water();
@@ -72,6 +74,34 @@ describe('real user SQLite migrations and transaction isolation', () => {
     expect(await new PhotoDraftRepo(upgraded).listDrafts()).toEqual([]);
     expect(await upgraded.getAllAsync("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('water_logs_date','offline_photo_drafts_created') ORDER BY name"))
       .toEqual([{ name: 'offline_photo_drafts_created' }, { name: 'water_logs_date' }]);
+  });
+  it('keeps daily totals consistent through partial recipes, drafts, moves, rollback and replace', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const start = '2026-11-23';
+    const end = '2026-11-24';
+    const read = () => diary.listDailyTotals(start, end);
+    const draft = await diary.upsertDraft(entry());
+    expect(await read()).toEqual([]);
+    const first = await diary.confirmEntry(draft.id);
+    const second = await diary.confirmEntry(entry({
+      nutrients: { ...first.nutrients, fiber_g: 2 },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 3, sugar_g: 2 },
+    }));
+    const original = [{ date: start, ...sumNutrients([first, second]) }];
+    expect(await read()).toEqual(original);
+    const backup = await exportBundle(db);
+    await diary.moveEntry(first.id, end);
+    expect(await read()).toEqual([{ date: start, ...sumNutrients([second]) }, { date: end, ...sumNutrients([first]) }]);
+    await expect(db.withTransactionAsync(async tx => {
+      await new DiaryRepo(tx).deleteEntry(second.id);
+      throw new Error('cancel');
+    })).rejects.toThrow('cancel');
+    expect(await read()).toHaveLength(2);
+    await diary.deleteEntry(second.id);
+    expect(await read()).toEqual([{ date: end, ...sumNutrients([first]) }]);
+    await restoreBundle(db, backup, { mode: 'replace' });
+    expect(await read()).toEqual(original);
   });
   it('rolls back nested work and queues external writes outside a failed transaction', async () => {
     const db = await scope.user();
@@ -101,6 +131,18 @@ describe('diary commits, Undo and immutable snapshots', () => {
     expect((await new LibraryRepo(db).listLearnedPortions('usda:rice'))[0]?.use_count).toBe(1);
     expect(await diary.upsertDraft({ ...draft, meal: 'Edited draft retry' })).toEqual(results[0]);
     expect(await diary.confirmEntry({ ...draft, meal: 'Edited confirm retry' })).toEqual(results[0]);
+  });
+  it('rejects a conflicting operation ID and reconciles a retry of a draft under a new ID', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const saved = await diary.confirmEntry(entry());
+    const draft = await diary.upsertDraft(entry({ draft_state: 'draft' }));
+    await expect(diary.confirmEntry({ ...draft, id: saved.id })).rejects.toThrow('different operation');
+    expect(await diary.getEntry(saved.id)).toEqual(saved);
+    expect(await diary.getEntry(draft.id)).toEqual(draft);
+    const result = await diary.confirmEntryWithStatus({ ...draft, id: generateId() });
+    expect(result).toEqual({ changed: true, entry: { ...draft, draft_state: 'confirmed' } });
+    expect((await new LibraryRepo(db).listLearnedPortions('usda:rice'))[0]?.use_count).toBe(2);
   });
   it('marks any day with confirmed entries complete and reverts to none when emptied', async () => {
     const db = await scope.user();

@@ -232,6 +232,47 @@ describe('Slice 2 against real SQLite and compiled packs', () => {
     expect(await app.getBatch(generateId())).toBeNull();
   });
 
+  it('refreshes only changed resources, including Undo and manual reload', async () => {
+    const app = await open();
+    await pack(app);
+    const initial = app.getRevision();
+    const unrelated = () => app.getResourceRevision('diary', 'goals', 'weight', 'preferences', 'library', 'packs', 'ai', 'photos');
+    await app.addWater(250, DATE);
+    expect(unrelated()).toBe(initial);
+    const added = app.getResourceRevision('water');
+    await app.undo();
+    expect(app.getResourceRevision('water')).toBeGreaterThan(added);
+    expect(unrelated()).toBe(initial);
+    await confirm(app, await food(app));
+    const logged = app.getResourceRevision('diary');
+    expect(logged).toBeGreaterThan(initial);
+    app.dismissUndo();
+    expect(unrelated()).toBe(logged);
+    await app.weighIn(80, DATE);
+    expect(app.getResourceRevision('diary', 'goals')).toBe(logged);
+    expect(app.getResourceRevision('diary', 'goals', 'weight')).toBeGreaterThan(logged);
+    app.refresh();
+    expect(app.getResourceRevision('diary')).toBe(app.getRevision());
+    expect(app.getResourceRevision('water')).toBe(app.getRevision());
+  });
+
+  it('summarizes the whole calendar grid after a move and Undo', async () => {
+    const app = await open();
+    await pack(app);
+    const first = await confirm(app, await food(app));
+    const start = shiftDate(DATE, -41);
+    await app.moveEntries([first.id], start, 'Dinner');
+    const grid = await app.getCalendarSummary(start, DATE);
+    expect(grid).toHaveLength(42);
+    expect(grid[0]?.kcal).toBe(first.nutrients.kcal);
+    expect(grid.at(-1)?.kcal).toBeNull();
+    await app.undo();
+    const progress = await app.progress(42, DATE);
+    expect(progress.daily[0]?.kcal).toBe(0);
+    expect(progress.daily.at(-1)?.kcal).toBe(first.nutrients.kcal);
+    expect(progress.completeDays).toBe(1);
+  });
+
   it('summarizes seven days with historical targets, empty days, completeness and confirmed entries only', async () => {
     const app = await open(); await pack(app); const oats = await food(app);
     await app.saveGoal({ ...goal, target_kcal: 2000 }, shiftDate(DATE, -6));

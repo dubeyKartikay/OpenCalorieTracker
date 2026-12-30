@@ -155,6 +155,27 @@ describe('Slice 1 against real SQLite and both compiled starter packs', () => {
     expect((await app.day(DATE)).totals.entryCount).toBe(0);
   });
 
+  it('shows only committed additions on the matching diary revision until the next read', async () => {
+    const app = await open(join(directory(), 'user.db'));
+    await pack(app);
+    const egg = (await app.search('egg')).database[0]!.food;
+    const input = { food: egg, quantity: { amount: 50, unit: 'g' }, date: DATE };
+    const revision = () => app.getResourceRevision('diary', 'goals');
+    const empty = await app.day(DATE);
+    const start = revision();
+    await app.confirmToMeals({ ...input, meals: ['Breakfast'] });
+    const breakfast = await app.day(DATE);
+    expect(app.dayAfterAdd(DATE, start, empty)).toEqual(breakfast);
+    expect(app.dayAfterAdd('2026-11-22', start, empty)).toBeUndefined();
+    const previous = revision();
+    await app.confirmToMeals({ ...input, meals: ['Lunch', 'Dinner'] });
+    expect(app.dayAfterAdd(DATE, start, empty)).toBeUndefined();
+    expect(app.dayAfterAdd(DATE, previous, breakfast)).toEqual(await app.day(DATE));
+    await app.undo();
+    expect(app.dayAfterAdd(DATE, previous, breakfast)).toBeUndefined();
+    expect(await app.day(DATE)).toEqual(breakfast);
+  });
+
   it('validates idempotency keys per meal in confirmToMeals and rejects cross-meal collisions', async () => {
     const app = await open(join(directory(), 'user.db')); await pack(app);
     const egg = (await app.search('egg')).database[0]!.food;

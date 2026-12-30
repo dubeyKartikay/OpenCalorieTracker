@@ -23,8 +23,9 @@ export class WaterRepo {
 
   async listWaterLogs(date?: string): Promise<WaterLog[]> {
     if (date !== undefined) isoDateSchema.parse(date);
-    const rows = await this.db.getAllAsync<WaterLog>(
-      'SELECT * FROM water_logs WHERE (? IS NULL OR date=?) ORDER BY date,occurred_at,id', date ?? null, date ?? null);
+    const rows = date === undefined
+      ? await this.db.getAllAsync<WaterLog>('SELECT * FROM water_logs ORDER BY date,occurred_at,id')
+      : await this.db.getAllAsync<WaterLog>('SELECT * FROM water_logs WHERE date=? ORDER BY occurred_at,id', date);
     return rows.map((row) => waterLogSchema.parse(row));
   }
 

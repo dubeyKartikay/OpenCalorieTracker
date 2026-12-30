@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { calculateBatchServing, calculateNutrition, calculateRecipeTotal, calculateWeightTrend, estimateDailyTarget, foodRecordSchema, formatDiaryCsv, formatWeightTrendsCsv, generateId, getActiveGoalForDate, isoDateSchema, MAX_BATCH_FRACTION, nutrientKeys, parseExportBundle, resolveQuantityToBasis, scaleNutrients, sumNutrients } from '../domain';
-import type { DiaryDay, DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
+import type { DiaryEntrySnapshot, FoodRecord, FoodUnit, GoalPeriod, MealTemplate, NutrientAggregate, OfflinePhotoDraft, Quantity, RecipeBatch, RecipeIngredient, TargetInputs, WaterLog } from '../domain';
 import { normalizeCatalogUrl, parseCalorieQuery, parseNutrientIntentQuery, SqlitePackAdapter, UserLibraryAdapter, validatePackDatabase } from '../catalog';
 import type { FoodSourceRegistry, SearchOptions } from '../catalog';
-import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundle, foodKey, restoreBundle } from '../storage';
+import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraftRepo, WaterRepo, deduplicateGoalPeriods, exportBundle, foodKey, GLOBAL_FOOD_UNITS_KEY, restoreBundle } from '../storage';
 import type { SqlDatabase } from '../storage';
 import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
@@ -155,7 +155,9 @@ export function estimateTargetPreview(input: TargetInputs) {
 }
 
 async function readPreferences(db: SqlDatabase): Promise<AppPreferences> {
-  const rows = await db.getAllAsync<{ key: string; value_json: string }>('SELECT key,value_json FROM preferences');
+  const keys = Object.keys(preferencesSchema.shape);
+  const rows = await db.getAllAsync<{ key: string; value_json: string }>(
+    `SELECT key,value_json FROM preferences WHERE key IN (${keys.map(() => '?').join(',')})`, ...keys);
   const values = Object.fromEntries(rows.filter(row => row.key in preferencesSchema.shape).map(row => [row.key, JSON.parse(row.value_json)]));
   const parsed = preferencesSchema.parse(values);
   return LEGACY_RETIRED_AI_MODELS.has(parsed.aiModel) ? { ...parsed, aiModel: DEFAULT_AI_MODEL } : parsed;
@@ -163,17 +165,25 @@ async function readPreferences(db: SqlDatabase): Promise<AppPreferences> {
 async function writePreferences(db: SqlDatabase, patch: Partial<AppPreferences>) {
   const preferences = preferencesSchema.parse({ ...await readPreferences(db), ...patch });
   const now = new Date().toISOString();
-  for (const [key, value] of Object.entries(preferences)) {
-    await db.runAsync('INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at', key, JSON.stringify(value), now);
-  }
+  const rows = Object.entries(preferences);
+  await db.runAsync(`INSERT INTO preferences(key,value_json,updated_at) VALUES ${rows.map(() => '(?,?,?)').join(',')}
+    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at
+    WHERE preferences.value_json <> excluded.value_json`,
+  ...rows.flatMap(([key, value]) => [key, JSON.stringify(value), now]));
   return preferences;
 }
+
+export type ResourceScope = 'diary' | 'goals' | 'weight' | 'library' | 'batches' | 'packs'
+  | 'preferences' | 'water' | 'photos' | 'health' | 'ai';
 
 /** No platform imports: the same controller runs against Expo and real Node SQLite. */
 export class AppController {
   readonly deps: ControllerDependencies;
   private listeners = new Set<() => void>();
   private revision = 0;
+  private fullRefresh = 0;
+  private latestAdd: { previousRevision: number; entries: DiaryEntrySnapshot[] } | null = null;
+  private readonly revisions = new Map<ResourceScope, number>();
   private foodCounts = new Map<string, number>();
   private readonly barcodeResolver: BarcodeResolver;
   private readonly credentials: CredentialStore;
@@ -282,7 +292,7 @@ export class AppController {
         if (this.undoAction === action) {
           this.undoTimer = null;
           this.undoAction = null;
-          this.refresh();
+          this.changed();
         }
       }, UNDO_TIMEOUT_MS);
       if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
@@ -293,21 +303,42 @@ export class AppController {
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getRevision = () => this.revision;
-  refresh = () => { this.revision++; this.listeners.forEach(listener => listener()); };
-  dismissUndo = () => { this.setUndoAction(null); this.refresh(); };
+  // Global monotonic sequence lets a reader combine dependencies with a single number.
+  getResourceRevision(...scopes: ResourceScope[]) {
+    let latest = this.fullRefresh;
+    for (const scope of scopes) latest = Math.max(latest, this.revisions.get(scope) ?? 0);
+    return latest;
+  }
+  private changed(...scopes: ResourceScope[]) {
+    if (this.latestAdd && (scopes.includes('diary') || scopes.includes('goals'))) this.latestAdd = null;
+    this.publish(scopes);
+  }
+  private publish(scopes: ResourceScope[], afterAction = false) {
+    this.revision++;
+    for (const scope of scopes) this.revisions.set(scope, this.revision);
+    // Make committed data readable immediately. Let the submitting action close
+    // its editor before forcing a synchronous render of every subscribed row.
+    const notify = () => this.listeners.forEach(listener => listener());
+    if (afterAction && this.listeners.size) setTimeout(notify, 0);
+    else notify();
+  }
+  refresh = () => { this.latestAdd = null; this.fullRefresh = this.revision + 1; this.changed(); };
+  dismissUndo = () => { this.setUndoAction(null); this.changed(); };
   async undo() {
     const action = this.undoAction;
     if (!action) return;
     // Claim the Undo action before awaiting so concurrent calls cannot execute it twice.
     this.setUndoAction(null);
-    this.refresh();
+    this.changed();
     try {
       await action.run();
-      this.refresh();
+      if (action.kind === 'water') this.changed('water');
+      else if (action.draftEntries) this.changed('diary', 'library', 'photos');
+      else this.changed('diary', 'library');
     } catch (error) {
       if (this.undoAction === null) {
         this.setUndoAction(action);
-        this.refresh();
+        this.changed();
       }
       throw error;
     }
@@ -341,7 +372,7 @@ export class AppController {
     };
   }
   private async confirmEntryInTx(tx: SqlDatabase, candidate: DiaryEntrySnapshot, savedMealId?: string | null) {
-    const result = await new DiaryRepo(tx).confirmEntryWithStatus(candidate);
+    const result = await new DiaryRepo(tx).confirmInTransaction(candidate);
     if (savedMealId && result.changed) {
       const library = new LibraryRepo(tx);
       const saved = await library.getMealTemplate(savedMealId);
@@ -390,7 +421,7 @@ export class AppController {
         await this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryDeleted(entry.id));
       },
     });
-    this.refresh();
+    this.changed('diary', 'library');
     await this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry));
     return entry;
   }
@@ -475,6 +506,7 @@ export class AppController {
         preview,
       ),
     );
+    const sqlStart = process.env.EXPO_PUBLIC_PROFILE_INTERACTIONS === '1' ? performance.now() : 0;
     const results = await this.deps.userDb.withTransactionAsync(async tx => {
       const confirmed: { entry: DiaryEntrySnapshot; changed: boolean }[] = [];
       for (const candidate of candidates) {
@@ -486,6 +518,7 @@ export class AppController {
       }
       return confirmed;
     });
+    if (process.env.EXPO_PUBLIC_PROFILE_INTERACTIONS === '1') console.log(`[interaction] save-transaction ${(performance.now() - sqlStart).toFixed(1)}ms`);
     const addedEntries = results.filter(result => result.changed).map(result => result.entry);
     if (addedEntries.length > 0) {
       const addedMeals = addedEntries.map(entry => entry.meal);
@@ -513,10 +546,13 @@ export class AppController {
           );
         },
       });
-      this.refresh();
-      await Promise.all(
-        addedEntries.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry))),
-      );
+      // Queue before notifying so an immediate Undo always follows the write.
+      // HealthSyncEngine contains platform errors. The local transaction is final.
+      for (const entry of addedEntries) {
+        void this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry));
+      }
+      this.latestAdd = { previousRevision: this.getResourceRevision('diary', 'goals'), entries: addedEntries };
+      this.publish(['diary', 'library'], true);
     }
     return results.map(result => result.entry);
   }
@@ -526,12 +562,12 @@ export class AppController {
     isoDateSchema.parse(date);
     const log = await this.water.addWaterLog({ id: generateId(), date, occurred_at: new Date().toISOString(), amount_ml: amountMl });
     this.setUndoAction({ label: `Added ${amountMl} ml water`, kind: 'water', run: async () => { await this.water.deleteWaterLog(log.id); } });
-    this.refresh(); return log;
+    this.changed('water'); return log;
   }
   async deleteWaterLog(id: string): Promise<WaterLog | null> {
     const log = await this.water.deleteWaterLog(id);
     if (log) this.setUndoAction({ label: 'Water entry removed', kind: 'water', run: async () => { await this.water.addWaterLog(log); } });
-    this.refresh(); return log;
+    this.changed('water'); return log;
   }
   async clearWaterLogs(date = localDate()): Promise<WaterLog[]> {
     isoDateSchema.parse(date);
@@ -553,7 +589,7 @@ export class AppController {
         },
       });
     }
-    this.refresh();
+    this.changed('water');
     return removed;
   }
   async getDailyWater(date = localDate()): Promise<{ totalMl: number; logs: WaterLog[] }> {
@@ -563,11 +599,11 @@ export class AppController {
   async saveOfflinePhotoDraft(input: { meal: string; note?: string; imageDataUrl: string; date?: string }): Promise<OfflinePhotoDraft> {
     const draft = await this.photoDrafts.saveDraft({ id: generateId(), date: input.date ?? localDate(), meal: input.meal,
       note: input.note ?? '', image_data_url: input.imageDataUrl, created_at: new Date().toISOString() });
-    this.refresh(); return draft;
+    this.changed('photos'); return draft;
   }
   listOfflinePhotoDrafts(): Promise<OfflinePhotoDraft[]> { return this.photoDrafts.listDrafts(); }
   async deleteOfflinePhotoDraft(id: string): Promise<OfflinePhotoDraft | null> {
-    const draft = await this.photoDrafts.deleteDraft(id); this.refresh(); return draft;
+    const draft = await this.photoDrafts.deleteDraft(id); this.changed('photos'); return draft;
   }
   async getHealthStatus(): Promise<{ capability: HealthCapability; permissions: HealthPermissionsState; nutritionWriteEnabled: boolean; weightReadEnabled: boolean }> {
     const preferences = await this.getPreferences();
@@ -577,12 +613,12 @@ export class AppController {
   async requestHealthPermissions(scopes: HealthPermissionScope[]): Promise<HealthPermissionsState> {
     const permissions = await this.healthPort.requestPermissions(scopes);
     if (permissions.nutritionWrite) await this.flushPendingHealthDeletes();
-    this.refresh(); return permissions;
+    this.changed('health'); return permissions;
   }
   async syncWeightFromHealth(sinceIsoDate?: string): Promise<HealthWeightImportResult> {
     await this.flushPendingHealthDeletes();
     const result = await this.healthEngine.importWeightSamples(sinceIsoDate);
-    if (result.imported > 0) this.refresh();
+    if (result.imported > 0) this.changed('weight');
     return result;
   }
   async updatePreferences(patch: Partial<AppPreferences>) {
@@ -594,7 +630,7 @@ export class AppController {
     }
     const value = await this.deps.userDb.withTransactionAsync(tx => writePreferences(tx, normalizedPatch));
     if (normalizedPatch.healthNutritionWriteEnabled) await this.flushPendingHealthDeletes();
-    this.refresh(); return value;
+    this.changed('preferences'); return value;
   }
   async completeOnboarding(input: { ageConfirmed18Plus: true; goal: Omit<GoalPeriod, 'id' | 'effective_from_date'>; energyUnit?: AppPreferences['energyUnit']; weightUnit?: AppPreferences['weightUnit'] }) {
     if (input.ageConfirmed18Plus !== true) throw new Error('You must confirm you are 18 or older');
@@ -607,7 +643,7 @@ export class AppController {
         ...(input.energyUnit === undefined ? {} : { energyUnit: input.energyUnit }),
         ...(input.weightUnit === undefined ? {} : { weightUnit: input.weightUnit }) });
     });
-    this.refresh(); return preferences;
+    this.changed('preferences', 'goals'); return preferences;
   }
   estimateTargetPreview(input: TargetInputs) { return estimateTargetPreview(input); }
   listMealTemplates() { return this.deps.library.listMealTemplates(); }
@@ -629,7 +665,7 @@ export class AppController {
         use_count: previous?.use_count ?? 0, last_used_at: previous?.last_used_at ?? null,
       });
     });
-    this.refresh(); return meal;
+    this.changed('library'); return meal;
   }
   async setMealTemplatePinned(id: string, pinned: boolean) {
     const meal = await this.deps.userDb.withTransactionAsync(async tx => {
@@ -637,11 +673,11 @@ export class AppController {
       if (!old) throw new Error('Saved meal not found');
       return library.upsertMealTemplate({ ...old, pinned });
     });
-    this.refresh(); return meal;
+    this.changed('library'); return meal;
   }
   async deleteMealTemplate(id: string) {
     await this.deps.library.deleteMealTemplate(id);
-    this.refresh();
+    this.changed('library');
   }
   async toggleFoodPin(food: FoodRecord, pinned: boolean) {
     if (!food.source_pack_id && food.id.startsWith('meal:')) {
@@ -664,7 +700,7 @@ export class AppController {
       await tx.runAsync('INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at', 'libraryPinnedFoods', JSON.stringify(nextFoods), now);
       await tx.runAsync('INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at', 'libraryVisualPins', JSON.stringify(nextIds), now);
     });
-    this.refresh();
+    this.changed('library');
   }
   logMealTemplate(savedMealId: string, meal: string, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
   logMealTemplate(savedMealId: string, meal: string, date: string | undefined, idempotencyKey: string): Promise<DiaryEntrySnapshot>;
@@ -687,11 +723,10 @@ export class AppController {
   async getTodaySuggestions(limit = 3): Promise<TodaySuggestion[]> {
     if (!Number.isInteger(limit) || limit < 0) throw new Error('Suggestion limit must be a nonnegative integer');
     if (limit === 0) return [];
-    const meals = await this.listMealTemplates();
-    if (meals.length) return meals.slice(0, limit).map(savedMeal => ({ kind: 'saved_meal', id: savedMeal.id, name: savedMeal.name, savedMeal }));
-    const custom = await this.deps.library.listCustomFoods();
-    const foods: FoodRecord[] = [];
-    for (const item of custom.slice(0, limit)) foods.push(await this.deps.catalog.getById(null, item.id) ?? item);
+    const meals = await this.deps.library.listMealTemplates(limit);
+    if (meals.length) return meals.map(savedMeal => ({ kind: 'saved_meal', id: savedMeal.id, name: savedMeal.name, savedMeal }));
+    const custom = await this.deps.library.listCustomFoods(limit);
+    const foods = await this.deps.catalog.resolveLibraryFoods(custom, [], [], []);
     if (foods.length < limit) {
       // Fetch popularity-ordered eligible meal foods directly (zero FTS, fair round-robin across packs).
       const mealFoods = await this.deps.catalog.listSampleFoods(limit - foods.length, { mealOnly: true });
@@ -703,11 +738,18 @@ export class AppController {
     return (await this.deps.library.listLearnedPortions(foodKey(food))).slice(0, 3)
       .map(({ amount, unit, use_count, last_used_at }) => ({ amount, unit, useCount: use_count, lastUsedAt: last_used_at }));
   }
-  async savePersonalUnit(food: FoodRecord, unit: FoodUnit) {
-    await this.deps.library.upsertUserFoodUnit(foodKey(food), unit); this.refresh();
+  async savePersonalUnit(food: FoodRecord, unit: FoodUnit, global = false) {
+    if (global) {
+      await this.deps.userDb.withTransactionAsync(async tx => {
+        const library = new LibraryRepo(tx);
+        await library.upsertUserFoodUnit(foodKey(food), unit);
+        await library.upsertUserFoodUnit(GLOBAL_FOOD_UNITS_KEY, unit);
+      });
+    } else await this.deps.library.upsertUserFoodUnit(foodKey(food), unit);
+    this.changed('library');
   }
   async deletePersonalUnit(food: FoodRecord, label: string) {
-    await this.deps.library.deleteUserFoodUnit(foodKey(food), label); this.refresh();
+    await this.deps.library.deleteUserFoodUnit(foodKey(food), label); this.changed('library');
   }
   async renameMealTemplate(id: string, name: string) {
     const trimmed = name.trim();
@@ -732,7 +774,7 @@ export class AppController {
         }
       }),
     });
-    this.refresh();
+    this.changed('library');
     return updated;
   }
   previewRecipeTotals(ingredients: RecipeIngredient[]) { return calculateRecipeTotal(ingredients); }
@@ -746,7 +788,7 @@ export class AppController {
         created_at: new Date().toISOString(), ingredients: input.ingredients ?? recipe.ingredients,
         cooked_weight_g: input.cooked_weight_g, servings_count: input.servings_count, notes: input.notes === undefined ? recipe.notes : input.notes });
     });
-    this.refresh(); return batch;
+    this.changed('batches'); return batch;
   }
   previewBatchServing(batch: RecipeBatch, amount: BatchServingAmount) { return calculateBatchServing(batch, amount); }
   async logBatchServing(input: { batch: RecipeBatch; recipeName: string; amount: BatchServingAmount; meal: string; date?: string; idempotencyKey: string }) {
@@ -766,10 +808,10 @@ export class AppController {
         const restored = await this.deps.diary.restoreEntry(snapshot);
         await this.enqueueEntryHealthSync(restored.id, () => this.healthEngine.syncEntryConfirmed(restored));
       } });
-      this.refresh();
+      this.changed('diary');
       await this.enqueueEntryHealthSync(id, () => this.healthEngine.syncEntryDeleted(id));
     } else {
-      this.refresh();
+      this.changed('diary');
     }
     return snapshot;
   }
@@ -813,12 +855,12 @@ export class AppController {
           );
         },
       });
-      this.refresh();
+      this.changed('diary', 'library');
       await Promise.all(
         copies.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry))),
       );
     } else {
-      this.refresh();
+      this.changed('diary');
     }
     return copies;
   }
@@ -834,15 +876,16 @@ export class AppController {
   }
   async getWeekSummary(endDate = localDate()) {
     isoDateSchema.parse(endDate);
+    return this.getCalendarSummary(shiftDate(endDate, -6), endDate);
+  }
+  async getCalendarSummary(start: string, end: string) {
     const [days, goals] = await Promise.all([
-      this.deps.diary.listDiaryDays(shiftDate(endDate, -6), endDate), this.deps.goals.listGoalPeriods(),
+      this.deps.diary.listDailyTotals(start, end), this.deps.goals.listGoalPeriods(),
     ]);
-    return Array.from({ length: 7 }, (_, index) => {
-      const date = shiftDate(endDate, index - 6); const day = days.find(item => item.date === date);
-      const totals = sumNutrients(day?.entries ?? []);
-      return { date, completeness: totals.entryCount > 0 ? ('complete' as const) : ('none' as const), kcal: totals.nutrients?.kcal ?? null,
-        entryCount: totals.entryCount, targetKcal: getActiveGoalForDate(goals, date)?.target_kcal ?? null };
-    });
+    const count = (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1;
+    return this.buildDailySeries(start, count, days, goals).map(({ date, completeness, kcal, targetKcal, entryCount }) => ({
+      date, completeness, kcal: entryCount ? kcal : null, entryCount, targetKcal,
+    }));
   }
   async copyMeal(fromDate: string, fromMeal: string, toDate: string, toMeal: string) {
     isoDateSchema.parse(fromDate);
@@ -868,12 +911,12 @@ export class AppController {
           restored.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry))),
         );
       } });
-      this.refresh();
+      this.changed('diary');
       await Promise.all(
         snapshots.map(snapshot => this.enqueueEntryHealthSync(snapshot.id, () => this.healthEngine.syncEntryDeleted(snapshot.id))),
       );
     } else {
-      this.refresh();
+      this.changed('diary');
     }
     return snapshots;
   }
@@ -902,12 +945,12 @@ export class AppController {
           );
         },
       });
-      this.refresh();
+      this.changed('diary');
       await Promise.all(
         result.moved.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry))),
       );
     } else {
-      this.refresh();
+      this.changed('diary');
     }
     return result.moved;
   }
@@ -932,30 +975,52 @@ export class AppController {
       await this.deps.diary.updateEntry(original);
       await this.enqueueEntryHealthSync(original.id, () => this.healthEngine.syncEntryConfirmed(original));
     } });
-    this.refresh();
+    this.changed('diary');
     await this.enqueueEntryHealthSync(updated.id, () => this.healthEngine.syncEntryConfirmed(updated));
     return updated;
+  }
+  /** Bridge the single render between a committed insert and the next SQLite read.
+   * A missed change, a different day or a changed goal requires a fresh read. */
+  additionsSince(date: string, revision: number) {
+    const add = this.latestAdd;
+    if (!add || add.previousRevision !== revision || add.entries.some(entry => entry.date !== date)) return;
+    return add.entries;
+  }
+  dayAfterAdd(date: string, revision: number, previous: Awaited<ReturnType<AppController['day']>>) {
+    const added = this.additionsSince(date, revision);
+    if (!added) return;
+    const byId = new Map(previous.day?.entries.map(entry => [entry.id, entry]));
+    for (const entry of added) byId.set(entry.id, entry);
+    const entries = [...byId.values()].sort((a, b) => {
+      if (a.occurred_at !== b.occurred_at) return a.occurred_at < b.occurred_at ? -1 : 1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    return { day: { date, completeness: 'complete' as const, entries }, totals: sumNutrients(entries), goal: previous.goal };
   }
   async day(date: string) {
     const [day, goals] = await Promise.all([this.deps.diary.getDiaryDay(date), this.deps.goals.listGoalPeriods()]);
     return { day, totals: sumNutrients(day?.entries ?? []), goal: getActiveGoalForDate(goals, date) };
   }
-  private buildDailySeries(start: string, count: number, days: DiaryDay[], goals: GoalPeriod[]) {
+  private buildDailySeries(start: string, count: number, days: (NutrientAggregate & { date: string })[], goals: GoalPeriod[]) {
     const byDate = new Map(days.map(item => [item.date, item]));
+    // GoalsRepo returns validated periods in ascending effective date order.
+    let goalIndex = -1;
     return Array.from({ length: count }, (_, index) => {
       const date = shiftDate(start, index);
-      const day = byDate.get(date);
-      const totals = sumNutrients(day?.entries ?? []);
-      const goal = getActiveGoalForDate(goals, date);
+      const totals = byDate.get(date);
+      const entryCount = totals?.entryCount ?? 0;
+      while (goalIndex + 1 < goals.length && goals[goalIndex + 1]!.effective_from_date <= date) goalIndex++;
+      const goal = goals[goalIndex];
       return {
         date,
         shortLabel: date.slice(8),
-        kcal: totals.nutrients?.kcal ?? 0,
+        entryCount,
+        kcal: totals?.nutrients?.kcal ?? 0,
         targetKcal: goal?.target_kcal ?? null,
-        completeness: totals.entryCount > 0 ? ('complete' as const) : ('none' as const),
-        proteinG: totals.nutrients?.protein_g,
-        carbsG: totals.nutrients?.carbs_g,
-        fatG: totals.nutrients?.fat_g,
+        completeness: entryCount > 0 ? ('complete' as const) : ('none' as const),
+        proteinG: totals?.nutrients?.protein_g,
+        carbsG: totals?.nutrients?.carbs_g,
+        fatG: totals?.nutrients?.fat_g,
       };
     });
   }
@@ -964,7 +1029,7 @@ export class AppController {
     if (safeCount === 0) return [];
     const end = shiftDate(start, safeCount - 1);
     const [days, goals] = await Promise.all([
-      this.deps.diary.listDiaryDays(start, end),
+      this.deps.diary.listDailyTotals(start, end),
       this.deps.goals.listGoalPeriods(),
     ]);
     return this.buildDailySeries(start, safeCount, days, goals);
@@ -982,7 +1047,7 @@ export class AppController {
         },
       });
     }
-    this.refresh();
+    this.changed('library');
     return food;
   }
   async deleteCustomFood(id: string) {
@@ -1006,12 +1071,12 @@ export class AppController {
         await tx.runAsync('INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at', 'libraryVisualPins', JSON.stringify(ids.filter(item => item !== key)), now);
       }
     });
-    this.refresh();
+    this.changed('library');
   }
   resolveBarcode(rawCode: string, symbology?: string): Promise<BarcodeResolution> { return this.barcodeResolver.resolve(rawCode, symbology); }
   async saveCustomFoodWithBarcode(input: unknown, barcode: { rawCode: string; symbology?: string } | null): Promise<FoodRecord> {
     const food = foodRecordSchema.parse(input);
-    await this.deps.library.upsertCustomFood(food, barcode); this.refresh(); return food;
+    await this.deps.library.upsertCustomFood(food, barcode); this.changed('library'); return food;
   }
   parseLabelText(text: string) { return parseNutritionLabelText(text); }
   private async readOAuthSession(): Promise<OAuthSession | null> {
@@ -1041,7 +1106,7 @@ export class AppController {
           if (this.credentialGeneration !== expectedGen) return;
           this.invalidateCredentials();
           await this.credentials.clearOAuthToken();
-          this.refresh();
+          this.changed('ai');
         });
         return null;
       }
@@ -1094,7 +1159,7 @@ export class AppController {
               if (current?.refreshToken && current.refreshToken !== attemptedRefreshToken) return;
               this.invalidateCredentials({ userInitiated: false });
               await this.credentials.clearOAuthToken();
-              this.refresh();
+              this.changed('ai');
             });
           }
           throw error;
@@ -1178,7 +1243,7 @@ export class AppController {
       updated = true;
       return next;
     });
-    if (updated) this.refresh();
+    if (updated) this.changed('preferences', 'ai');
     return resolved;
   }
   async getAIStatus(): Promise<{
@@ -1195,18 +1260,19 @@ export class AppController {
     oauthPending: boolean;
     oauthAttemptId: number | null;
   }> {
-    const [connection, preferences, key] = await Promise.all([this.aiConnection(), this.getPreferences(), this.credentials.getApiKey()]);
-    const connected = Boolean(connection);
+    const [oauth, preferences, key] = await Promise.all([this.readOAuthSession(), this.getPreferences(), this.credentials.getApiKey()]);
+    const mode = oauth?.accessToken ? 'chatgpt_oauth' : key ? 'api_key' : 'disconnected';
+    const connected = mode !== 'disconnected';
     const catalogState = this.getAIModelsState(connected);
     const models = connected
       ? (catalogState.status === 'loaded' ? this.getCachedAIModels() : [])
       : [...AI_MODEL_OPTIONS];
     return {
-      mode: connection?.mode ?? 'disconnected',
+      mode,
       model: preferences.aiModel,
       consentAccepted: preferences.aiConsentAccepted,
       maskedKey: key ? maskSecretKey(key) : null,
-      statusLabel: connection?.mode === 'chatgpt_oauth' ? 'Connected with ChatGPT' : connection ? 'Connected with OpenAI API key' : 'AI disconnected',
+      statusLabel: mode === 'chatgpt_oauth' ? 'Connected with ChatGPT' : connected ? 'Connected with OpenAI API key' : 'AI disconnected',
       models,
       modelsLoading: catalogState.status === 'loading',
       modelsState: catalogState.status,
@@ -1311,12 +1377,12 @@ export class AppController {
               this.availableModelsCache = { gen: capturedGen, models };
               this.modelsCatalogState = { gen: capturedGen, status: 'loaded', error: null };
               await this.reconcileAIModel(models, capturedGen, requestId);
-              this.refresh();
+              this.changed('ai');
               return [...models];
             }
             this.availableModelsCache = null;
             this.modelsCatalogState = { gen: capturedGen, status: 'empty', error: 'No compatible models were returned for this account.' };
-            this.refresh();
+            this.changed('ai');
             return [];
           }
           return this.getCachedAIModels();
@@ -1330,19 +1396,19 @@ export class AppController {
                   : 'Could not load models from OpenAI.'
               : 'Could not load models from OpenAI.';
             this.modelsCatalogState = { gen: capturedGen, status: 'error', error: message };
-            this.refresh();
+            this.changed('ai');
           }
           return this.getCachedAIModels();
         } finally {
           if (this.fetchingModels?.promise === promise) {
             this.fetchingModels = null;
-            this.refresh();
+            this.changed('ai');
           }
         }
       })();
       this.fetchingModels = { gen: capturedGen, requestId, promise };
       this.modelsCatalogState = { gen: capturedGen, status: 'loading', error: null };
-      this.refresh();
+      this.changed('ai');
       return waitForShared(promise, options?.signal);
     } catch {
       return this.getCachedAIModels();
@@ -1365,7 +1431,7 @@ export class AppController {
         await this.credentials.setApiKey(key);
         await this.credentials.clearOAuthToken();
         this.draftGeneration++;
-        this.refresh();
+        this.changed('ai');
       });
     } finally {
       this.pendingCredentialMutations--;
@@ -1412,7 +1478,7 @@ export class AppController {
     };
     this.activeOAuthCancel = cancelAttempt;
     this.activeOAuthCallbackCancel = cancelIfAwaitingCallback;
-    this.refresh();
+    this.changed('ai');
     try {
       const envClientId = process.env.EXPO_PUBLIC_OPENAI_OAUTH_CLIENT_ID?.trim();
       const [existingSession, storedRegistration] = await Promise.all([
@@ -1576,7 +1642,7 @@ export class AppController {
           });
           await this.credentials.clearApiKey();
           this.draftGeneration++;
-          this.refresh();
+          this.changed('ai');
           return true;
         } finally {
           this.pendingCredentialMutations--;
@@ -1627,7 +1693,7 @@ export class AppController {
         cleared = true;
       }
       if (this.activeOAuthCallbackCancel === cancelIfAwaitingCallback) this.activeOAuthCallbackCancel = null;
-      if (cleared) this.refresh();
+      if (cleared) this.changed('ai');
       await session?.close().catch(() => {});
     }
   }
@@ -1646,7 +1712,7 @@ export class AppController {
           this.credentials.clearOAuthToken(),
           this.credentials.clearApiKey(),
         ]);
-        this.refresh();
+        this.changed('ai');
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (failed) throw failed.reason;
         return { clientId, tokenToRevoke };
@@ -1750,7 +1816,7 @@ export class AppController {
         ...(imageDataUrl ? { imageDataUrl } : {}),
         ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
       };
-      this.refresh();
+      this.changed();
       return proposal;
     } catch (error) { throw error instanceof AIError ? error : new AIError(input.signal?.aborted ? 'timeout' : 'malformed_output'); }
   }
@@ -1764,7 +1830,7 @@ export class AppController {
     const draft = this.activeDraft; if (!draft || this.confirmingDraft) return draft?.proposal ?? null;
     const proposal = await applyClarifyingAnswer(draft.proposal, questionId, optionId, this.deps.catalog);
     if (this.activeDraft !== draft) return this.activeDraft?.proposal ?? null;
-    this.activeDraft = { ...draft, proposal }; this.refresh(); return proposal;
+    this.activeDraft = { ...draft, proposal }; this.changed(); return proposal;
   }
   private draftTotals(items: MealDraftProposal['items']) {
     const totals = sumNutrients(items.map(item => item.nutrients));
@@ -1784,7 +1850,7 @@ export class AppController {
     const items = [...draft.proposal.items]; items[itemIndex] = updated;
     const manualQuantities = { ...(draft.proposal.manual_quantities ?? {}), [String(itemIndex)]: quantity };
     this.activeDraft = { ...draft, proposal: { ...draft.proposal, items, manual_quantities: manualQuantities, totals: this.draftTotals(items) } };
-    this.draftGeneration++; this.refresh();
+    this.draftGeneration++; this.changed();
   }
   async saveActiveDraftAsMeal(name: string): Promise<MealTemplate> {
     if (!name.trim()) throw new Error('Enter a meal name');
@@ -1829,9 +1895,9 @@ export class AppController {
     this.activeDraft = items.length ? { ...draft, proposal: { ...restProposal, items, base_items: baseItems,
       ...(Object.keys(nextManual).length ? { manual_quantities: nextManual } : {}),
       totals: this.draftTotals(items), answers, clarifying_questions: questions } } : null;
-    this.draftGeneration++; this.refresh();
+    this.draftGeneration++; this.changed();
   }
-  discardActiveDraft(): void { this.draftGeneration++; this.activeDraft = null; this.refresh(); }
+  discardActiveDraft(): void { this.draftGeneration++; this.activeDraft = null; this.changed(); }
   private async saveConfirmedDraftToLibrary(library: LibraryRepo, entries: DiaryEntrySnapshot[]) {
     const hasEstimates = entries.some(entry => entry.food.provenance_kind === 'ai_estimate');
     const customFoods = hasEstimates ? await library.listCustomFoods() : [];
@@ -1921,7 +1987,7 @@ export class AppController {
           },
         });
       }
-      this.refresh();
+      this.changed('diary', 'library', 'photos');
       await Promise.all(
         newlyConfirmed.map(entry => this.enqueueEntryHealthSync(entry.id, () => this.healthEngine.syncEntryConfirmed(entry))),
       );
@@ -1942,13 +2008,13 @@ export class AppController {
       const sameDay = (await goals.listGoalPeriods()).find(goal => goal.effective_from_date === date);
       await goals.upsertGoalPeriod({ ...input, id: sameDay?.id ?? generateId(), effective_from_date: date });
     });
-    this.refresh();
+    this.changed('goals');
   }
   async weighIn(weightKg: number, date = localDate(), measuredAt?: string) {
     isoDateSchema.parse(date);
     const resolvedMeasuredAt = measuredAt ?? (date === localDate() ? new Date().toISOString() : new Date(`${date}T12:00:00`).toISOString());
     await this.deps.goals.recordWeighIn({ id: generateId(), measured_at: resolvedMeasuredAt, date,
-      weight_kg: weightKg, source: 'manual', external_source_id: null }); this.refresh();
+      weight_kg: weightKg, source: 'manual', external_source_id: null }); this.changed('weight');
   }
   async progress(range: number, end = localDate()) {
     const safeRange = Math.max(0, Math.floor(range));
@@ -1956,17 +2022,20 @@ export class AppController {
     const today = localDate();
     const statsEnd = end > today ? today : end;
     const [days, goals, weighIns] = await Promise.all([
-      safeRange > 0 ? this.deps.diary.listDiaryDays(start, end) : Promise.resolve([]),
+      safeRange > 0 ? this.deps.diary.listDailyTotals(start, end) : Promise.resolve([]),
       this.deps.goals.listGoalPeriods(),
       this.deps.goals.listWeighIns(),
     ]);
-    const complete = days.filter(day => sumNutrients(day.entries).entryCount > 0);
-    const total = sumNutrients(complete.flatMap(day => day.entries));
+    const total = sumNutrients(days.flatMap(day => day.nutrients ? [day.nutrients] : []));
+    const unknownCount = sumNutrients([]).unknownCount;
+    for (const day of days) {
+      for (const key of nutrientKeys) unknownCount[key] += day.unknownCount[key];
+    }
     return {
-      completeDays: complete.length,
-      excludedDays: safeRange - complete.length,
-      averages: total.nutrients ? scaleNutrients(total.nutrients, 1 / complete.length) : null,
-      unknownCount: total.unknownCount,
+      completeDays: days.length,
+      excludedDays: safeRange - days.length,
+      averages: total.nutrients ? scaleNutrients(total.nutrients, 1 / days.length) : null,
+      unknownCount,
       trend: calculateWeightTrend(weighIns),
       daily: safeRange > 0 ? this.buildDailySeries(start, safeRange, days, goals) : [],
       targetGoal: getActiveGoalForDate(goals, statsEnd),
@@ -2018,7 +2087,7 @@ export class AppController {
           await this.deps.onDeletePackFile?.(existing.file_path, path).catch(() => {});
         }
         this.foodCounts.set(meta.pack_id, count?.count ?? 0);
-        this.refresh();
+        this.changed('packs', 'preferences');
         return meta;
       } catch (error) {
         if (!swapped) await handle.closeAsync().catch(() => {});
@@ -2043,7 +2112,7 @@ export class AppController {
       if (existing?.file_path) {
         await this.deps.onDeletePackFile?.(existing.file_path).catch(() => {});
       }
-      this.refresh();
+      this.changed('packs', 'preferences');
       return { removedFilePath: existing?.file_path ?? null };
     });
   }
@@ -2055,13 +2124,13 @@ export class AppController {
   async setPackEnabled(id: string, enabled: boolean) {
     return this.withPackLock(id, async () => {
       await this.deps.catalog.setPackEnabled(id, enabled);
-      this.refresh();
+      this.changed('packs');
     });
   }
   async setPackPriority(id: string, priority: number) {
     return this.withPackLock(id, async () => {
       await this.deps.catalog.setPackPriority(id, priority);
-      this.refresh();
+      this.changed('packs');
     });
   }
   async exportJson() { return JSON.stringify(await exportBundle(this.deps.userDb), null, 2); }
@@ -2087,6 +2156,7 @@ export class AppController {
       this.dataResetGeneration++;
       this.notifyDataReset();
       await this.waitForActivePackOps();
+      await Promise.all(this.entryHealthChains.values());
     }
     const previousFilePaths = mode === 'replace'
       ? (await this.deps.packs.listInstalledPacks()).map(pack => pack.file_path).filter(Boolean)
@@ -2179,6 +2249,7 @@ export class AppController {
   }
   async close() {
     this.clearUndoTimer();
+    await Promise.all(this.entryHealthChains.values());
     this.draftGeneration++; await this.deps.catalog.close();
     await this.deps.offCacheDb?.closeAsync(); await this.deps.userDb.closeAsync();
   }

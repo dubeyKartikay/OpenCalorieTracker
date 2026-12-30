@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { BackHandler, Dimensions, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -101,7 +101,11 @@ export function useMealInlineComposer({
   );
   const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
   const disableTypoCorrection = exactQueryOverride !== null && exactQueryOverride === liveQuery;
-  const search = usePaginatedFoodSearch(liveQuery, { disableTypoCorrection, paused: searchPaused });
+  const search = usePaginatedFoodSearch(liveQuery, {
+    disableTypoCorrection, paused: searchPaused,
+    // The keyboard leaves room for only a few rows. Keep the rest behind Show more.
+    config: { yoursInitial: 3, databaseInitial: 5, fetchStep: 8 },
+  });
   const resetSearch = search.reset;
   const rawStaleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
   const rawSearchPending = Boolean(liveQuery) && (rawStaleQuery || (search.loading && !search.loadingMore));
@@ -154,6 +158,7 @@ export function useMealInlineComposer({
   });
 
   const changeDescription = (value: string) => {
+    search.markInput(value.trim());
     pendingAutoDraftRef.current = null;
     if (voiceTargetRef.current || voiceSession.active) {
       voiceTargetRef.current = null;
@@ -182,9 +187,10 @@ export function useMealInlineComposer({
     return () => sub.remove();
   }, [voiceSession.active]);
 
+  const cancelVoice = voiceSession.cancel;
   const closeField = useCallback(() => {
     bumpComposerSession();
-    voiceSession.cancel();
+    cancelVoice();
     fieldMealRef.current = null;
     setFieldMeal(null);
     setDescription('');
@@ -194,7 +200,7 @@ export function useMealInlineComposer({
     resetSearch();
     onNotice?.('');
     Keyboard.dismiss();
-  }, [bumpComposerSession, onNotice, resetSearch, voiceSession]);
+  }, [bumpComposerSession, onNotice, resetSearch, cancelVoice]);
 
   const openField = useCallback((meal = defaultMeal) => {
     bumpComposerSession();
@@ -212,21 +218,22 @@ export function useMealInlineComposer({
 
   const toggleExpandedFood = useCallback((key: string) => {
     if (blocked || staleQuery) return;
-    voiceSession.cancel();
+    cancelVoice();
     Keyboard.dismiss();
     setExpandedFoodKey(old => (old === key ? null : key));
-  }, [blocked, staleQuery, voiceSession]);
+  }, [blocked, staleQuery, cancelVoice]);
 
   const closeExpandedFood = useCallback((key?: string) => {
     setExpandedFoodKey(old => (key === undefined || old === key ? null : old));
   }, []);
 
+  const runAction = action.run;
   const submitFoodAdd = useCallback((input: FoodAddSubmission, forSession?: number) => {
     const activeSession = forSession ?? composerSessionRef.current;
     return runSessionGuardedAdd({
       session: activeSession,
       getCurrentSession: () => composerSessionRef.current,
-      runExclusive: action.run,
+      runExclusive: task => runAction(task, 50),
       commit: async () => {
         await controller.confirmToMeals(input);
         hapticSuccess();
@@ -237,7 +244,7 @@ export function useMealInlineComposer({
         onLogged?.(primaryMeal);
       },
     });
-  }, [action.run, closeField, controller, defaultMeal, onLogged]);
+  }, [runAction, closeField, controller, defaultMeal, onLogged]);
 
   const capturingHere = Boolean(
     fieldMeal && activeDraft.capturing && activeDraft.capturing.meal === fieldMeal && activeDraft.capturing.date === date,
@@ -406,7 +413,6 @@ export function useMealInlineComposer({
     router.push({ pathname: '/barcode', params: { meal, date, mode: 'barcode', returnTo: returnTab } });
   };
 
-  const cancelVoice = voiceSession.cancel;
   useFocusEffect(useCallback(() => {
     const pending = consumePendingMealInput(returnTab);
     if (pending) {
@@ -562,57 +568,6 @@ const PAGER_FOOTER_HEIGHT = 36;
 const SPARKLE_SLOT_HEIGHT = 44;
 const MAX_VISIBLE_DOTS = 7;
 
-/**
- * Coordinates the choreographed push-off animation for diary screens (Today & History):
- * elements above the tapped meal glide up & fade out, while elements at/below glide down,
- * clearing the full viewport for the focused `MealComposerStage`.
- */
-export function useComposerPushOff(activeMeal: string | null, meals: readonly string[]) {
-  const reducedMotion = useReducedMotion();
-  const isActive = Boolean(activeMeal);
-  const activeIndex = activeMeal ? meals.indexOf(activeMeal) : -1;
-  const [latchedSplit, setLatchedSplit] = useState(0);
-  if (activeIndex >= 0 && activeIndex !== latchedSplit) {
-    setLatchedSplit(activeIndex);
-  }
-
-  const progress = useSharedValue(isActive ? 1 : 0);
-  useEffect(() => {
-    if (reducedMotion) {
-      progress.set(isActive ? 1 : 0);
-      return;
-    }
-    if (isActive) {
-      progress.set(withTiming(1, { duration: 280, easing: Easing.out(Easing.cubic) }));
-    } else {
-      progress.set(withSpring(0, { damping: 24, stiffness: 260, mass: 0.85 }));
-    }
-  }, [isActive, progress, reducedMotion]);
-
-  const pushUpStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 0.72, 1], [1, 0.08, 0], Extrapolation.CLAMP),
-    transform: [
-      { translateY: reducedMotion ? 0 : interpolate(progress.value, [0, 1], [0, -160], Extrapolation.CLAMP) },
-      { scale: reducedMotion ? 1 : interpolate(progress.value, [0, 1], [1, 0.96], Extrapolation.CLAMP) },
-    ],
-  }));
-
-  const pushDownStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 0.72, 1], [1, 0.08, 0], Extrapolation.CLAMP),
-    transform: [
-      { translateY: reducedMotion ? 0 : interpolate(progress.value, [0, 1], [0, 180], Extrapolation.CLAMP) },
-      { scale: reducedMotion ? 1 : interpolate(progress.value, [0, 1], [1, 0.96], Extrapolation.CLAMP) },
-    ],
-  }));
-
-  return {
-    isActive,
-    splitIndex: latchedSplit,
-    pushUpStyle,
-    pushDownStyle,
-  };
-}
-
 /** Scrolls a mounted node to the top of its parent ScrollView when activated or when the keyboard opens. */
 export function useScrollNodeIntoView(
   scrollRef: RefObject<ComponentRef<typeof ScrollView> | null> | undefined,
@@ -641,8 +596,8 @@ export function useScrollNodeIntoView(
         scrollToNode();
       }, delayMs);
     };
-    scheduleScroll(140);
-    const sub = Keyboard.addListener('keyboardDidShow', () => scheduleScroll(90));
+    scheduleScroll(32);
+    const sub = Keyboard.addListener('keyboardDidShow', () => scheduleScroll(16));
     return () => {
       if (pendingTimer !== null) clearTimeout(pendingTimer);
       sub.remove();
@@ -703,7 +658,7 @@ export function useScrollAboveKeyboard(
       const h = event.endCoordinates?.height ?? 0;
       keyboardHeightRef.current = h;
       // Wait for React to commit the increased ScrollView paddingBottom before measuring & scrolling.
-      scheduleMeasure(90, h);
+      scheduleMeasure(32, h);
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
       keyboardHeightRef.current = 0;
@@ -719,7 +674,7 @@ export function useScrollAboveKeyboard(
   return useCallback((node: ComponentRef<typeof View> | null) => {
     activeNodeRef.current = node;
     if (node) {
-      scheduleMeasure(keyboardHeightRef.current > 0 ? 70 : 180);
+      scheduleMeasure(32);
     }
   }, [scheduleMeasure]);
 }
@@ -1123,6 +1078,8 @@ export function MealComposerField({
   });
   const resultsScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const resultsScrollOffsetRef = useRef(0);
+  const submitForSession = useCallback((input: FoodAddSubmission) =>
+    submitFoodAdd(input, composerSession), [composerSession, submitFoodAdd]);
   const ensureResultsVisible = useScrollAboveKeyboard(resultsScrollRef, resultsScrollOffsetRef);
 
   useEffect(() => {
@@ -1132,11 +1089,8 @@ export function MealComposerField({
 
   useEffect(() => {
     if (!active || !composer.fieldMeal || voiceSession.active || photo || expandedFoodKey || blocked) return;
-    const timer = setTimeout(() => {
-      localInputRef.current?.focus();
-    }, reducedMotion ? 0 : 120);
-    return () => clearTimeout(timer);
-  }, [active, blocked, composer.fieldMeal, expandedFoodKey, photo, reducedMotion, voiceSession.active]);
+    localInputRef.current?.focus();
+  }, [active, blocked, composer.fieldMeal, expandedFoodKey, photo, voiceSession.active]);
 
   const searchBarTransitionStyle = useAnimatedStyle(() => {
     if (!modeProgress) return {};
@@ -1196,7 +1150,7 @@ export function MealComposerField({
     if (reducedMotion) {
       animatedFieldHeight.set(targetFieldHeight);
     } else {
-      animatedFieldHeight.set(withTiming(targetFieldHeight, { duration: 180, easing: Easing.out(Easing.cubic) }));
+      animatedFieldHeight.set(withTiming(targetFieldHeight, { duration: 75, easing: Easing.out(Easing.cubic) }));
     }
   }, [animatedFieldHeight, reducedMotion, targetFieldHeight]);
   const inputBoxStyle = useAnimatedStyle(() => ({ height: animatedFieldHeight.value }));
@@ -1211,7 +1165,7 @@ export function MealComposerField({
     searchPending || !!search.error || !!search.failedPackIds.length));
   const draftRowStyle = useAnimatedStyle(() => {
     const backgroundColor = highlightDraft ? colors.surface : colors.dock;
-    return { backgroundColor: reducedMotion ? backgroundColor : withTiming(backgroundColor, { duration: 160 }) };
+    return { backgroundColor: reducedMotion ? backgroundColor : withTiming(backgroundColor, { duration: 75 }) };
   });
 
   const resultsContent = (
@@ -1328,7 +1282,7 @@ export function MealComposerField({
               resetPortionOnCollapse
               onToggleKey={toggleExpandedFood}
               onCloseKey={closeExpandedFood}
-              onSubmitAdd={input => submitFoodAdd(input, composerSession)}
+              onSubmitAdd={submitForSession}
               onBeforeOpenDetail={voiceSession.cancel}
               onDismissInline={expandedFoodKey && !blocked && !staleQuery ? dismissExpanded : undefined}
               onEnsureVisible={fill ? ensureResultsVisible : onEnsureVisible}
@@ -1495,11 +1449,8 @@ export interface MealComposerStageProps {
   subtitle?: string | undefined;
 }
 
-/**
- * Full-viewport focused meal composer stage that animates smoothly into place
- * while the surrounding diary elements glide off-screen, freeing up space to
- * display more search matches per page.
- */
+// An opaque stage covers the mounted diary so both opening and returning
+// to the updated totals take effect on the next commit.
 export function MealComposerStage({
   composer,
   entries = [],
@@ -1512,14 +1463,12 @@ export function MealComposerStage({
   const stageRef = useRef<ComponentRef<typeof View> | null>(null);
   const keyboardMetricsRef = useRef<{ height: number; screenY: number }>({ height: 0, screenY: 0 });
   const [measuredOverlap, setMeasuredOverlap] = useState(0);
-  const [mounted, setMounted] = useState(visible);
   const [prevVisible, setPrevVisible] = useState(visible);
   const [backPillWidth, setBackPillWidth] = useState(88);
-  const [latchedMeal, setLatchedMeal] = useState<string>(composer.fieldMeal ?? 'Breakfast');
-  const progress = useSharedValue(visible ? 1 : 0);
+  const meal = composer.fieldMeal;
   const isCapturingStage = Boolean(
     composer.activeDraft.capturing
-    && composer.activeDraft.capturing.meal === latchedMeal
+    && composer.activeDraft.capturing.meal === meal
     && composer.activeDraft.capturing.date === composer.date,
   );
   // The conversation owns the only live view, including while search is animating out.
@@ -1569,9 +1518,6 @@ export function MealComposerStage({
     };
   }, [updateKeyboardOverlap]);
 
-  if (composer.fieldMeal && composer.fieldMeal !== latchedMeal) {
-    setLatchedMeal(composer.fieldMeal);
-  }
   if (visible !== prevVisible) {
     setPrevVisible(visible);
     if (visible) {
@@ -1580,12 +1526,6 @@ export function MealComposerStage({
   } else if (reducedMotion && settledConversation !== inConversation) {
     setSettledConversation(inConversation);
   }
-  if (visible && !mounted) {
-    setMounted(true);
-  } else if (!visible && mounted && reducedMotion) {
-    setMounted(false);
-  }
-
   useEffect(() => {
     const opening = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
@@ -1598,7 +1538,7 @@ export function MealComposerStage({
     modeProgress.set(
       withTiming(
         target,
-        { duration: 340, easing: Easing.bezier(0.22, 1, 0.36, 1) },
+        { duration: 75, easing: Easing.bezier(0.22, 1, 0.36, 1) },
         finished => {
           if (finished) scheduleOnRN(setSettledConversation, target === 1);
         },
@@ -1607,46 +1547,13 @@ export function MealComposerStage({
   }, [inConversation, modeProgress, reducedMotion, visible]);
 
   useEffect(() => {
-    if (visible) {
-      if (reducedMotion) {
-        progress.set(1);
-      } else {
-        progress.set(withTiming(1, { duration: 260, easing: Easing.out(Easing.cubic) }));
-      }
-      return;
-    }
-    if (!mounted) return;
-    if (reducedMotion) {
-      progress.set(0);
-      return;
-    }
-    progress.set(
-      withTiming(
-        0,
-        { duration: 190, easing: Easing.in(Easing.cubic) },
-        finished => {
-          if (finished) scheduleOnRN(setMounted, false);
-        },
-      ),
-    );
-  }, [mounted, progress, reducedMotion, visible]);
-
-  useEffect(() => {
     const target = backVisible ? 1 : 0;
     if (reducedMotion || !visible) {
       backProgress.set(target);
       return;
     }
-    backProgress.set(withTiming(target, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
+    backProgress.set(withTiming(target, { duration: 75, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
   }, [backProgress, backVisible, reducedMotion, visible]);
-
-  const stageStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 0.35, 1], [0, 0.85, 1], Extrapolation.CLAMP),
-    transform: [
-      { translateY: reducedMotion ? 0 : interpolate(progress.value, [0, 1], [26, 0], Extrapolation.CLAMP) },
-      { scale: reducedMotion ? 1 : interpolate(progress.value, [0, 1], [0.975, 1], Extrapolation.CLAMP) },
-    ],
-  }));
 
   const backPillStyle = useAnimatedStyle(() => {
     const p = backProgress.value;
@@ -1668,7 +1575,7 @@ export function MealComposerStage({
     opacity: interpolate(modeProgress.value, [0.45, 0.95], [0, 1], Extrapolation.CLAMP),
   }));
 
-  if (!mounted) return null;
+  if (!meal) return null;
 
   const showSearch = !inConversation || !settledConversation;
   const showChat = inConversation || settledConversation;
@@ -1679,10 +1586,7 @@ export function MealComposerStage({
   const maxWidth = isExpanded ? 760 : 540;
 
   return (
-    <Animated.View
-      pointerEvents={visible ? 'auto' : 'none'}
-      style={[styles.stageBackdrop, stageStyle]}
-    >
+    <View style={styles.stageBackdrop}>
       <View
         ref={stageRef}
         collapsable={false}
@@ -1724,7 +1628,7 @@ export function MealComposerStage({
           <View style={styles.stageIdentityClip}>
             <Animated.View style={[styles.stageIdentity, headerIdentityStyle]}>
               <View style={styles.stageMealWell}>
-                <DoopIcon name={mealDaypartGlyph(latchedMeal)} size={16} color={colors.accent} />
+                <DoopIcon name={mealDaypartGlyph(meal)} size={16} color={colors.accent} />
               </View>
               <View style={styles.stageTitleStack}>
                 <Animated.Text
@@ -1734,7 +1638,7 @@ export function MealComposerStage({
                   aria-hidden={inConversation}
                   style={[styles.stageTitle, searchTitleStyle]}
                 >
-                  {`Adding to ${latchedMeal}`}
+                  {`Adding to ${meal}`}
                 </Animated.Text>
                 <Animated.Text
                   numberOfLines={1}
@@ -1743,7 +1647,7 @@ export function MealComposerStage({
                   aria-hidden={!inConversation}
                   style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
                 >
-                  {latchedMeal}
+                  {meal}
                 </Animated.Text>
               </View>
             </Animated.View>
@@ -1761,7 +1665,7 @@ export function MealComposerStage({
             >
               <MealComposerField
                 composer={composer}
-                meal={latchedMeal}
+                meal={meal}
                 entries={entries}
                 fill
                 active={!inConversation}
@@ -1777,7 +1681,7 @@ export function MealComposerStage({
             >
               <MealConversation
                 composer={composer}
-                meal={latchedMeal}
+                meal={meal}
                 entries={entries}
                 active={inConversation}
                 modeProgress={modeProgress}
@@ -1792,7 +1696,7 @@ export function MealComposerStage({
           </View>
         )}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -1802,7 +1706,7 @@ export function MealComposerFooter({ composer }: { composer: MealInlineComposerC
 }
 
 const styles = StyleSheet.create({
-  stageBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 },
+  stageBackdrop: { backgroundColor: colors.ground, position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 },
   stageInner: { flex: 1, width: '100%', alignSelf: 'center', paddingHorizontal: SCREEN_GUTTER },
   stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 40, marginBottom: 8 },
   backPillWrap: { position: 'absolute', left: 0, zIndex: 2 },

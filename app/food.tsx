@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } 
 import { Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useAction, useAppRuntime, useAsyncResource, usePreferences } from '../src/app/AppRuntimeContext';
+import { useAction, useAppRuntime, useResourceRevision, useUndoAction, useAsyncResource, usePreferences } from '../src/app/AppRuntimeContext';
 import { availableUnits, localDate, MEALS, mealsForDay, parseRouteDate } from '../src/app/controller';
 import { calculateNutrition, diaryEntrySnapshotSchema, foodRecordSchema, generateId, resolveQuantityToBasis } from '../src/domain';
 import type { DiaryEntrySnapshot, FoodRecord, FoodUnit, NutrientProfile, Quantity, RecipeIngredient } from '../src/domain';
@@ -13,7 +13,7 @@ import { foodKey } from '../src/storage';
 import { UndoToast } from '../src/ui/components/Diary';
 import { DoopIcon, inferFoodGlyph } from '../src/ui/components/DoopIcons';
 import { GLOBAL_UNITS, InlineCustomUnitForm, kindOf, labelOf, PIN_KEY, usualQuantity, withUnits } from '../src/ui/components/FoodSearch';
-import { buildPortionCandidates, mergeSelectedPortion, supportedBaseUnits } from '../src/ui/components/customUnitMath';
+import { buildPortionCandidates, mergeSelectedPortion, pricePortionCandidates, supportedBaseUnits } from '../src/ui/components/customUnitMath';
 import { CUSTOM_FOOD_BASIS_OPTIONS, SegmentedSwitch, useScrollAboveKeyboard, useScrollNodeIntoView, type CustomFoodBasis } from '../src/ui/components/capture';
 import { LearnedPortionChips, MacroProportionBar, MealDestinationPills, NumericEditor, RevealPanel } from '../src/ui/components/doop';
 import {
@@ -316,19 +316,14 @@ function FoodDetail({
       return 1;
     }
   }, [current, food, valid]);
-  const preview = useAsyncResource(
-    useCallback(async () => (valid ? controller.preview(food, current) : null), [controller, food, current, valid]),
-    `${foodKey(food)}:${current.amount}:${current.unit}`,
-  );
   const baseNutrients = useMemo(() => {
-    if (preview.value?.nutrients) return preview.value.nutrients;
     if (!valid) return undefined;
     try {
       return calculateNutrition(food, current);
     } catch {
       return undefined;
     }
-  }, [current, food, preview.value, valid]);
+  }, [current, food, valid]);
 
   const displayedFood = useMemo(
     () => (isEditMode && editDraft ? buildLivePreviewFood(food, editDraft, basisFactor, energyUnit) : food),
@@ -536,7 +531,8 @@ function FoodDetail({
   const basisDirty = Boolean(editDraft?.dirtyFields.has('basis'));
   const kcalDirty = Boolean(editDraft?.dirtyFields.has('kcal'));
 
-  const showReadOnlyHint = Boolean(readOnlyHint && readOnlyHintTick > 0 && !controller.undoAction);
+  const undo = useUndoAction();
+  const showReadOnlyHint = Boolean(readOnlyHint && readOnlyHintTick > 0 && !undo);
 
   return (
     <Page
@@ -902,7 +898,7 @@ function FoodDetail({
           selectedMeals={loggedMeals}
           suggestedMeal={targetMeal}
           mode="toggle"
-          disabled={!valid || action.busy || preview.loading || addingInlineUnit || isEditMode}
+          disabled={!valid || action.busy || !baseNutrients || addingInlineUnit || isEditMode}
           onPress={toggleMeal}
         />
       </View>
@@ -1220,7 +1216,7 @@ function FoodDetail({
         </View>
       </View>
 
-      <ErrorMessage message={action.error ?? preview.error} />
+      <ErrorMessage message={action.error} />
       </Animated.View>
     </Page>
   );
@@ -1245,7 +1241,7 @@ export default function FoodDetailScreen() {
   const paramUnit = paramString(params.unit);
 
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
+  const revision = useResourceRevision('diary', 'library', 'packs');
 
   const resource = useAsyncResource(
     useCallback(async (): Promise<ResolvedFoodData | null> => {
@@ -1293,15 +1289,7 @@ export default function FoodDetailScreen() {
       const pinned = savedMeal?.pinned ?? pinIds.includes(key);
       const entries = dayData.day?.entries.filter(entry => foodKey(entry.food) === key) ?? [];
       const unique = buildPortionCandidates(food, usualQuantity(food), availableUnits(food), learned);
-      const portions = await Promise.all(
-        unique.map(async portion => {
-          const result = await controller.preview(food, portion).catch(() => null);
-          return {
-            ...portion,
-            kcal: result?.nutrients?.kcal,
-          };
-        }),
-      );
+      const portions = pricePortionCandidates(food, unique);
       const kind = kindOf(food);
       const packMeta = food.source_pack_id ? packs.find(item => item.pack_id === food.source_pack_id) : undefined;
       const sourceName = kind === 'meal' ? 'Saved meal' : packMeta ? packDisplayName(packMeta.meta) : food.source_pack_id ? 'Food pack' : 'Your food';

@@ -42,7 +42,7 @@ export { consumePendingMealInput, setPendingMealInput } from './pendingMealInput
 export type { PendingMealInput } from './pendingMealInput';
 export { mergeDictatedTranscript, useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
 export type { UseVoiceDictationOptions, VoiceDictationController, VoiceDockProps, VoiceMicRingProps } from './VoiceDock';
-export { LocalFoodSearchPager, MealComposerField, MealComposerFooter, MealComposerStage, useComposerPushOff, useMealInlineComposer, useScrollAboveKeyboard, useScrollNodeIntoView, useScrollToMealComposer } from './MealInlineComposer';
+export { LocalFoodSearchPager, MealComposerField, MealComposerFooter, MealComposerStage, useMealInlineComposer, useScrollAboveKeyboard, useScrollNodeIntoView, useScrollToMealComposer } from './MealInlineComposer';
 export type { LocalFoodSearchPagerProps, MealComposerStageProps, MealInlineComposerController, UseMealInlineComposerOptions } from './MealInlineComposer';
 export { isDraftForMeal, MealActiveDraftBlock, MealDraftAuxBlock } from './MealDraftSection';
 export type { MealActiveDraftBlockProps, MealDraftAuxBlockProps } from './MealDraftSection';

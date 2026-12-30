@@ -24,8 +24,8 @@ export class LibraryRepo {
     const row = await this.db.getFirstAsync<{ food_json: string }>('SELECT food_json FROM custom_foods WHERE id=?', id);
     return row ? parseJson(row.food_json, foodRecordSchema) : null;
   }
-  async listCustomFoods(): Promise<FoodRecord[]> {
-    const rows = await this.db.getAllAsync<{ food_json: string }>('SELECT food_json FROM custom_foods ORDER BY lower(name),id');
+  async listCustomFoods(limit = -1): Promise<FoodRecord[]> {
+    const rows = await this.db.getAllAsync<{ food_json: string }>('SELECT food_json FROM custom_foods ORDER BY lower(name),id LIMIT ?', limit);
     return rows.map((row) => parseJson(row.food_json, foodRecordSchema));
   }
   async deleteCustomFood(id: string): Promise<void> { await this.db.runAsync('DELETE FROM custom_foods WHERE id=?', id); }
@@ -56,8 +56,8 @@ export class LibraryRepo {
     const row = await this.db.getFirstAsync<{ meal_json: string }>('SELECT meal_json FROM meal_templates WHERE id=?', id);
     return row ? parseJson(row.meal_json, mealTemplateSchema) : null;
   }
-  async listMealTemplates(): Promise<MealTemplate[]> {
-    return (await this.db.getAllAsync<{ meal_json: string }>('SELECT meal_json FROM meal_templates ORDER BY pinned DESC,use_count DESC,last_used_at DESC,id')).map((row) => parseJson(row.meal_json, mealTemplateSchema));
+  async listMealTemplates(limit = -1): Promise<MealTemplate[]> {
+    return (await this.db.getAllAsync<{ meal_json: string }>('SELECT meal_json FROM meal_templates ORDER BY pinned DESC,use_count DESC,last_used_at DESC,id LIMIT ?', limit)).map((row) => parseJson(row.meal_json, mealTemplateSchema));
   }
   async deleteMealTemplate(id: string): Promise<void> { await this.db.runAsync('DELETE FROM meal_templates WHERE id=?', id); }
   async upsertUserFoodUnit(key: string, input: FoodUnit): Promise<void> {

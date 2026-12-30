@@ -9,7 +9,6 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -69,7 +68,7 @@ export function AnchoredPopover({ anchor, onClose, children, width = 214, label,
       if (reducedMotion) {
         progress.set(1);
       } else {
-        progress.set(withSpring(1, { damping: 23, stiffness: 350, mass: 0.76 }));
+        progress.set(withTiming(1, { duration: 75, easing: Easing.out(Easing.cubic) }));
       }
       return;
     }
@@ -82,7 +81,7 @@ export function AnchoredPopover({ anchor, onClose, children, width = 214, label,
     progress.set(
       withTiming(
         0,
-        { duration: 140, easing: Easing.out(Easing.cubic) },
+        { duration: 65, easing: Easing.out(Easing.cubic) },
         finished => {
           if (finished) scheduleOnRN(setMounted, false);
         },

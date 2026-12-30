@@ -191,6 +191,39 @@ describe('Slice 4 against real Node SQLite', () => {
     expect(app.getRevision()).toBe(afterImport);
   });
 
+  it('returns a saved Breakfast while Health is pending and queues Undo behind the write', async () => {
+    const { port, records } = memoryHealth();
+    const write = port.writeNutrition;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    port.writeNutrition = vi.fn(async payload => {
+      await pending;
+      return write(payload);
+    });
+    const app = await open({ healthPort: port });
+    await enableHealth(app);
+    let saved = false;
+    const confirmation = app.confirmToMeals({
+      food, quantity: { amount: 100, unit: 'g' }, meals: ['Breakfast'], date: DATE,
+    }).then(() => { saved = true; });
+    try {
+      await vi.waitFor(() => expect(port.writeNutrition).toHaveBeenCalledOnce());
+      expect(saved).toBe(true);
+      expect((await app.day(DATE)).totals.entryCount).toBe(1);
+      expect(app.undoAction?.label).toBe('Added to Breakfast');
+      const undo = app.undo();
+      await vi.waitFor(async () => expect((await app.day(DATE)).totals.entryCount).toBe(0));
+      expect(port.deleteNutrition).not.toHaveBeenCalled();
+      release();
+      await undo;
+      expect(port.deleteNutrition).toHaveBeenCalledOnce();
+      expect(records.size).toBe(0);
+    } finally {
+      release();
+      await confirmation;
+    }
+  });
+
   it('propagates saved meals, batches, copies, moves and draft confirmations with their Undo actions', async () => {
     const { port, records } = memoryHealth();
     const app = await open({ healthPort: port, aiProviderFactory: () => ({ completeJson: async () => extraction }) });

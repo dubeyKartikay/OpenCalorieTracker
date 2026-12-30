@@ -1,12 +1,13 @@
+import { MealProfiler } from '../../src/ui/MealProfiler';
 import type { ComponentRef } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useActiveDraft, useAIStatus, useAppRuntime, useAsyncResource } from '../../src/app/AppRuntimeContext';
+import { useActiveDraft, useAIStatus, useAppRuntime, useResourceRevision, useAsyncResource } from '../../src/app/AppRuntimeContext';
 import { looksLikeMultiFoodCapture } from '../../src/ai';
 import { localDate, mealsForDay, parseRouteDate } from '../../src/app/controller';
-import { diaryEntrySnapshotSchema, foodRecordSchema, type FoodRecord } from '../../src/domain';
+import { foodRecordSchema, type FoodRecord } from '../../src/domain';
 import { foodKey } from '../../src/storage';
 import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
@@ -24,7 +25,7 @@ import { colors, fontFace, radius, SCREEN_GUTTER, useLayoutClass } from '../../s
 export default function Library() {
   const params = useLocalSearchParams<{ meal?: string; q?: string; date?: string; filter?: 'Meals' }>();
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
+  const revision = useResourceRevision('library', 'packs', 'diary');
   const ai = useAIStatus();
   const activeDraft = useActiveDraft();
   const todayIso = localDate();
@@ -98,16 +99,18 @@ export default function Library() {
     const [foodsRes, savedRes, recentRes, pinnedRowRes, pinnedFoodsRowRes] = await Promise.allSettled([
       controller.deps.library.listCustomFoods(),
       controller.listMealTemplates(),
-      controller.deps.userDb.getAllAsync<{ snapshot_json: string }>("SELECT snapshot_json FROM diary_entries WHERE draft_state='confirmed' ORDER BY occurred_at DESC LIMIT 120"),
+      controller.deps.userDb.getAllAsync<{ food_json: string }>(`
+        SELECT json_extract(snapshot_json, '$.food') AS food_json
+        FROM diary_entries WHERE draft_state='confirmed' ORDER BY occurred_at DESC LIMIT 120`),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryVisualPins'),
       controller.deps.userDb.getFirstAsync<{ value_json: string }>('SELECT value_json FROM preferences WHERE key=?', 'libraryPinnedFoods'),
     ]);
     const foods = foodsRes.status === 'fulfilled' ? foodsRes.value : [];
     const saved = savedRes.status === 'fulfilled' ? savedRes.value : [];
     const recent = recentRes.status === 'fulfilled' ? recentRes.value : [];
-    const diaryEntries = recent.flatMap(row => {
+    const recentFoods = [...new Set(recent.map(row => row.food_json))].flatMap(json => {
       try {
-        const parsed = diaryEntrySnapshotSchema.safeParse(JSON.parse(row.snapshot_json));
+        const parsed = foodRecordSchema.safeParse(JSON.parse(json));
         return parsed.success ? [parsed.data] : [];
       } catch {
         return [];
@@ -131,32 +134,20 @@ export default function Library() {
         // Ignore malformed cached pinned foods without hiding usable Library items.
       }
     }
-    const requests = new Map<string, { packId: string | null; id: string; fallback?: FoodRecord }>();
-    const addRequest = (packId: string | null, id: string, fallback?: FoodRecord) => {
-      const k = `${packId ?? 'user'}:${id}`;
-      if (!requests.has(k)) requests.set(k, { packId, id, ...(fallback ? { fallback } : {}) });
-    };
-    for (const item of pinnedFoods) addRequest(item.source_pack_id, item.id, item);
-    for (const item of saved) addRequest(null, 'meal:' + item.id);
-    for (const item of foods) addRequest(null, item.id);
-    for (const item of diaryEntries) {
-      if (kindOf(item.food) !== 'meal') addRequest(item.food.source_pack_id, item.food.id, item.food);
-    }
-    const records = await Promise.all(
-      [...requests.values()].map(req =>
-        controller.deps.catalog.getById(req.packId, req.id).then(food => food ?? req.fallback ?? null).catch(() => req.fallback ?? null),
-      ),
+    const records = await controller.deps.catalog.resolveLibraryFoods(
+      foods, saved, pinnedFoods, recentFoods.filter(food => kindOf(food) !== 'meal'),
     );
-    const unique = new Map<string, SearchCandidate>();
-    for (const food of records) if (food) unique.set(foodKey(food), { food, bucket: food.source_pack_id ? 'database' : 'yours', sourceLabel: food.source_pack_id ?? 'Yours', packPriority: 0, matchTier: 0, prepStateMatch: true, withinPackRank: unique.size, matchedAlias: null });
+    const all = records.map<SearchCandidate>((food, withinPackRank) => ({
+      food, bucket: food.source_pack_id ? 'database' : 'yours', sourceLabel: food.source_pack_id ?? 'Yours',
+      packPriority: 0, matchTier: 0, prepStateMatch: true, withinPackRank, matchedAlias: null,
+    }));
     const savedPins = new Set(saved.filter(item => item.pinned).map(item => 'meal:' + item.id));
     const isPinned = (candidate: SearchCandidate) => pinnedIds.has(foodKey(candidate.food)) || savedPins.has(candidate.food.id);
-    const all = [...unique.values()];
     return {
       pinned: all.filter(isPinned),
       rest: all.filter(candidate => !isPinned(candidate)),
     };
-  }, [controller, revision]));
+  }, [controller, revision]), undefined, !query.trim());
   const matchesFilter = useCallback(
     ({ food }: SearchCandidate) => filter === 'All' || (filter === 'Meals' ? kindOf(food) === 'meal' : kindOf(food) === 'food'),
     [filter],
@@ -167,7 +158,8 @@ export default function Library() {
   const hasMoreDatabase = search.hasMoreDatabase;
   const pinnedItems = useMemo(() => (resting.value?.pinned ?? []).filter(matchesFilter), [matchesFilter, resting.value?.pinned]);
   const likelyItems = useMemo(() => (resting.value?.rest ?? []).filter(matchesFilter), [matchesFilter, resting.value?.rest]);
-  const totalResting = pinnedItems.length + likelyItems.length;
+  const restingItems = useMemo(() => [...pinnedItems, ...likelyItems], [pinnedItems, likelyItems]);
+  const totalResting = restingItems.length;
   const trimmedQuery = query.trim();
   const typing = trimmedQuery.length > 0;
   const staleQuery = isStaleQueryResults(search.scopeKey, search.key, search.debouncing);
@@ -214,14 +206,25 @@ export default function Library() {
         allowSwipeToPin
         expanded={expanded === key}
         onEnsureVisible={ensureVisible}
-        onClose={() => closeRowKey(key)}
-        onToggle={() => toggleRowKey(key)}
+        onClose={closeRowKey}
+        onToggle={toggleRowKey}
       />
     );
   };
-  return <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
-    <ScrollView
-      ref={scrollRef}
+  return <MealProfiler screen="library" open={hasInlineOpen} entries={sharedContext.entriesByFoodKey}>
+  <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
+    <FlatList<SearchCandidate>
+      ref={list => { scrollRef.current = list?.getNativeScrollRef() as ComponentRef<typeof ScrollView> | null; }}
+      data={typing ? [] : restingItems}
+      initialNumToRender={7}
+      maxToRenderPerBatch={3}
+      windowSize={3}
+      keyExtractor={item => foodKey(item.food)}
+      renderItem={({ item, index }) => <>
+        {index === 0 && pinnedItems.length > 0 && <FoodSectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />}
+        {index === pinnedItems.length && <FoodSectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Suggested for you'} onPress={hasInlineOpen ? dismissInline : undefined} />}
+        {renderRow(item)}
+      </>}
       scrollEventThrottle={16}
       onScroll={event => { scrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       keyboardShouldPersistTaps="handled"
@@ -231,12 +234,12 @@ export default function Library() {
         { maxWidth: isExpanded ? 760 : 540 },
         keyboardHeight > 0 && { paddingBottom: 36 + keyboardHeight },
       ]}
-    >
+      ListHeaderComponent={<>
       <View style={styles.searchRow}>
         <View style={[styles.search, (typing || focused || voiceSession.active) && styles.searchActive]}>
           <DoopIcon name="search" size={18} color={colors.muted} />
           <TextInput ref={input} accessibilityLabel="Search library" placeholder="Search" placeholderTextColor={colors.muted} value={query}
-            onChangeText={next => { setExpanded(null); setQuery(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
+            onChangeText={next => { search.markInput(next.trim()); setExpanded(null); setQuery(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
           {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); setExpanded(null); setQuery(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
           <View style={styles.capturePair}>
             <Pressable accessibilityRole="button" accessibilityLabel="Open camera for barcode or photo" onPress={() => { voiceSession.cancel(); router.push({ pathname: '/barcode', params: { meal, date: targetDate, mode: 'barcode', returnTo: 'library' } }); }} style={styles.captureHit}><DoopIcon name="camera" size={20} color={colors.muted} /></Pressable>
@@ -327,9 +330,10 @@ export default function Library() {
             <Text style={styles.linkText}>{prompt.action} →</Text>
           </Pressable>}
         </View>}
-      </> : <>
-        {!!pinnedItems.length && <><FoodSectionLabel label="Pinned" onPress={hasInlineOpen ? dismissInline : undefined} />{pinnedItems.map(renderRow)}</>}
-        {!!likelyItems.length && <><FoodSectionLabel label={filter === 'Meals' ? 'Saved meals' : 'Suggested for you'} onPress={hasInlineOpen ? dismissInline : undefined} />{likelyItems.map(renderRow)}</>}
+      </> : null}
+      </>}
+      ListFooterComponent={<>
+      {!typing && <>
         {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : prompt?.message ?? 'Search for a food or add your own.'}</Muted>}
         {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
           <Text style={styles.linkText}>{prompt.action} →</Text>
@@ -344,7 +348,8 @@ export default function Library() {
           style={styles.emptyTapOff}
         />
       ) : null}
-    </ScrollView>
+      </>}
+    />
     <AnchoredPopover anchor={chooserAnchor} onClose={() => setChooserAnchor(null)} width={196} label="Destination meal">
       <View style={styles.chooser}>
         {chooserMeals.map(value => (
@@ -367,7 +372,8 @@ export default function Library() {
     </AnchoredPopover>
     <View pointerEvents="box-none" style={styles.toast}><UndoToast /></View>
     <VoiceDock visible={voiceSession.active} level={voiceSession.level} onStop={voiceSession.stop} flushMarginHorizontal={0} flushMarginBottom={0} />
-  </SafeAreaView>;
+  </SafeAreaView>
+  </MealProfiler>;
 }
 
 const styles = StyleSheet.create({

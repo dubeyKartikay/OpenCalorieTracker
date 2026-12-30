@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { MealProfiler } from '../../src/ui/MealProfiler';
+import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Animated from 'react-native-reanimated';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useAction, useActiveDraft, useAppRuntime, useDateRangeCalendarLoader, useHistoryDay, useOfflinePhotoDrafts, usePreferences, useTodayDiary, useTodaySuggestions, useWeekSummary } from '../../src/app/AppRuntimeContext';
+import { useAction, useActiveDraft, useAppRuntime, useDateRangeCalendarLoader, useHistoryDay, useOfflinePhotoDrafts, usePreferences, useTodaySuggestions, useWeekSummary } from '../../src/app/AppRuntimeContext';
 import { defaultQuantity, localDate, MEALS, mealsForDay, parseRouteDate, shiftDate, type TodaySuggestion } from '../../src/app/controller';
 import { generateId, type DiaryEntrySnapshot } from '../../src/domain';
 import { MealRailShell, UndoToast } from '../../src/ui/components/Diary';
@@ -10,7 +10,7 @@ import { EntryEditPopover, MultiSelectBar, RevealPanel, WeekDateRail } from '../
 import { AnchoredPopover, measurePopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import type { PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import { RailMonthSheet, railRangeLabel, shortRailDate, weekEndForDate } from '../../src/ui/components/doop/WeekDateRail';
-import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useComposerPushOff, useMealInlineComposer } from '../../src/ui/components/capture';
+import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useMealInlineComposer } from '../../src/ui/components/capture';
 import { DraggableEntryRow, MealEntryDragProvider, MealHoldFan, useMealEntryDrag } from '../../src/ui/components/gestures';
 import { DoopIcon } from '../../src/ui/components/DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, NoticePill, number, Page, ui, useTimedNotice } from '../../src/ui/components/primitives';
@@ -18,11 +18,19 @@ import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
 import { hapticLight, hapticSelection, hapticSuccess } from '../../src/ui/haptics';
 import { colors, fontFace, macroColors, radius, tabularNums, TwoPane } from '../../src/ui/tokens';
 
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'narrow' });
+const timeFormats = new Map<string, Intl.DateTimeFormat>();
 const entryTime = (entry: DiaryEntrySnapshot) => {
   const date = new Date(entry.occurred_at);
   if (Number.isNaN(date.getTime())) return '—';
-  try { return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: entry.time_zone }); }
-  catch { return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); }
+  let format = timeFormats.get(entry.time_zone);
+  if (!format) {
+    const options = { hour: '2-digit', minute: '2-digit' } as const;
+    try { format = new Intl.DateTimeFormat(undefined, { ...options, timeZone: entry.time_zone }); }
+    catch { format = new Intl.DateTimeFormat(undefined, options); }
+    timeFormats.set(entry.time_zone, format);
+  }
+  return format.format(date);
 };
 
 export default function History() {
@@ -51,7 +59,6 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
 
   const { controller } = useAppRuntime();
   const preferences = usePreferences();
-  const todayDiary = useTodayDiary();
   const suggestions = useTodaySuggestions(3);
   const activeDraft = useActiveDraft();
   const offlinePhotos = useOfflinePhotoDrafts();
@@ -62,8 +69,9 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
 
   const today = localDate();
   const isToday = date === today;
-  const activeDay = result.value ?? (isToday ? todayDiary.value : undefined);
-  const entries = activeDay?.day?.entries.filter(entry => entry.draft_state === 'confirmed') ?? [];
+  const activeDay = result.value;
+  const entries = useMemo(() =>
+    activeDay?.day?.entries.filter(entry => entry.draft_state === 'confirmed') ?? [], [activeDay?.day?.entries]);
   const configuredMeals = preferences.value?.mealSections ?? [...MEALS];
   const unit = preferences.value?.energyUnit ?? 'kcal';
   const draft = activeDraft.draft;
@@ -96,7 +104,6 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     ...dayOfflinePhotos.map(photo => photo.meal),
   ]);
 
-  const pushOff = useComposerPushOff(composer.fieldMeal, meals);
 
   const blocked = action.busy || composer.blocked;
 
@@ -105,7 +112,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
 
   useAbandonOnTabPress(() => {
     if (composer.fieldMeal) composer.closeField();
-    clearSelection();
+    if (selecting || moving || selected.length) clearSelection();
     closeMenu();
     setExpanded(null);
     setFanMeal(null);
@@ -114,7 +121,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     composer.closeField();
     chooseDateRaw(next);
   };
-  const openMenu = (value: string, node: ComponentRef<typeof View> | null) => measurePopoverAnchor(node, measured => { setAnchor(measured); setMenu(value); });
+  const openMenu = useCallback((value: string, node: ComponentRef<typeof View> | null) => measurePopoverAnchor(node, measured => { setAnchor(measured); setMenu(value); }), []);
 
   const moveEntry = (entry: DiaryEntrySnapshot, toDate: string, meal = entry.meal) => void action.run(async () => {
     await controller.moveEntries([entry.id], toDate, meal);
@@ -146,19 +153,37 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     hapticSuccess();
   });
 
-  const toggleEntry = (id: string) => {
+  const onPressEntry = useCallback((entry: DiaryEntrySnapshot, node: ComponentRef<typeof View> | null) => {
+    if (!selecting) {
+      setExpanded(entry.id);
+      openMenu('entry', node);
+      return;
+    }
+    const id = entry.id;
     hapticSelection();
     setSelected(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
-  };
+  }, [openMenu, selecting]);
   const activeEntry = entries.find(entry => entry.id === expanded);
   const activeMeal = menu?.startsWith('meal:') ? menu.slice(5) : null;
+  const byMeal = useMemo(() => {
+    const groups = new Map<string, DiaryEntrySnapshot[]>();
+    for (const entry of entries) {
+      const group = groups.get(entry.meal);
+      if (group) group.push(entry);
+      else groups.set(entry.meal, [entry]);
+    }
+    for (const group of groups.values()) {
+      group.sort((a, b) => a.occurred_at === b.occurred_at ? 0 : a.occurred_at > b.occurred_at ? -1 : 1);
+    }
+    return groups;
+  }, [entries]);
   const mealEntries = activeMeal ? entries.filter(entry => entry.meal === activeMeal) : [];
   const totals = activeDay?.totals.nutrients;
-  const days = Array.from({ length: 7 }, (_, index) => {
+  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => {
     const value = shiftDate(weekEnd, index - 6);
     const saved = week.value?.find(day => day.date === value);
-    return { date: value, weekdayInitial: new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { weekday: 'narrow' }), dayNumber: value.slice(8), completeness: saved?.completeness ?? 'none' as const, kcal: saved?.kcal ?? 0 };
-  });
+    return { date: value, weekdayInitial: weekday.format(new Date(`${value}T12:00:00`)), dayNumber: value.slice(8), completeness: saved?.completeness ?? 'none' as const, kcal: saved?.kcal ?? 0 };
+  }), [week.value, weekEnd]);
 
   const handleDragMoveEntry = (entry: DiaryEntrySnapshot, targetMeal: string) => {
     if (entry.meal === targetMeal) return;
@@ -169,9 +194,10 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     });
   };
 
-  return <MealEntryDragProvider
+  return <MealProfiler screen="history" open={Boolean(composer.fieldMeal)} entries={entries}>
+  <MealEntryDragProvider
     energyUnit={unit}
-    disabled={blocked || selecting || Boolean(fanMeal) || Boolean(composer.fieldMeal) || draftForDate || Boolean(anchor)}
+    disabled={blocked || selecting || Boolean(fanMeal) || draftForDate || Boolean(anchor)}
     scrollRef={scrollRef}
     scrollOffsetRef={scrollOffsetRef}
     onMoveEntry={handleDragMoveEntry}
@@ -198,7 +224,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
       stage={<MealComposerStage composer={composer} entries={entries} subtitle={isToday ? undefined : shortRailDate(date)} />}
       overlay={!selecting && !composer.fieldMeal ? <UndoToast /> : null}
     >
-      <TwoPane gap={28} primary={<Animated.View style={pushOff.pushUpStyle}>
+      <TwoPane gap={28} primary={<View>
         <WeekDateRail days={days} selectedDate={date} rangeLabel={railRangeLabel(shiftDate(weekEnd, -6), weekEnd)} energyUnit={unit} onSelectDate={chooseDate} maxDate={today}
           onOpenCalendar={node => { setCalendarIntent('navigate'); openMenu('calendar', node); }}
           onPrevWeek={() => chooseDate(shiftDate(date, -7))}
@@ -218,20 +244,21 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
         <ErrorMessage message={action.error ?? composer.action.error ?? result.error ?? week.error ?? preferences.error ?? offlinePhotos.error} />
         <NoticePill message={notice} onDismiss={() => setNotice('')} style={{ marginTop: 8 }} />
         {result.loading && !activeDay ? <Muted>Loading saved day…</Muted> : null}
-      </Animated.View>} secondary={<View style={{ zIndex: fanMeal ? 100 : 0 }}>
+      </View>} secondary={<View style={{ zIndex: fanMeal ? 100 : 0 }}>
         <RevealPanel visible={moving} direction="down" style={styles.movePanel}>
           <Text style={styles.menuTitle}>Move selected entries</Text>
           <View style={ui.wrap}>{configuredMeals.map(meal => <Button key={meal} label={meal} disabled={action.busy} onPress={() => void action.run(async () => { await controller.moveEntries(selected, date, meal); clearSelection(); })} />)}</View>
         </RevealPanel>
-        {meals.map((meal, index) => {
-          const logged = entries.filter(entry => entry.meal === meal).sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+        {/* Mount the gesture handlers once with the saved rows, skipping the temporary empty meals. */}
+        {(!result.loading || activeDay) && meals.map((meal, index) => {
+          const logged = byMeal.get(meal) ?? [];
           const nextMeal = meals[index + 1];
-          const nextLogged = !!nextMeal && entries.some(entry => entry.meal === nextMeal);
+          const nextLogged = !!nextMeal && byMeal.has(nextMeal);
           const kcal = logged.reduce((total, entry) => total + entry.nutrients.kcal, 0);
           const usual = suggestions.value?.[Math.min(index, (suggestions.value?.length ?? 1) - 1)];
           const showDraft = isDraftForMeal(draft, meal, date);
 
-          return <Animated.View key={meal} style={[styles.meal, { zIndex: fanMeal === meal ? 100 : meals.length - index }, index < pushOff.splitIndex ? pushOff.pushUpStyle : pushOff.pushDownStyle]}>
+          return <View key={meal} style={[styles.meal, { zIndex: fanMeal === meal ? 100 : meals.length - index }]}>
             {showDraft ? (
               <MealActiveDraftBlock
                 onEdit={() => composer.editDraft(meal)}
@@ -255,10 +282,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
                 expandedEntryId={Boolean(anchor) && menu === 'entry' ? expanded : null}
                 blocked={blocked}
                 onOpenMealMenu={node => { setSavedMeal(null); openMenu(`meal:${meal}`, node); }}
-                onPressEntry={(entry, node) => {
-                  if (selecting) toggleEntry(entry.id);
-                  else { setExpanded(entry.id); openMenu('entry', node); }
-                }}
+                onPressEntry={onPressEntry}
                 ending={
                   <MealHoldFan
                     accessibilityLabel={`Add to ${meal}`}
@@ -278,7 +302,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
               />
             )}
             <MealDraftAuxBlock meal={meal} date={date} blocked={blocked} composer={composer} offlinePhotos={dayOfflinePhotos} />
-          </Animated.View>;
+          </View>;
         })}
       </View>} />
       <AnchoredPopover anchor={menu ? anchor : null} onClose={closeMenu} width={menu === 'calendar' ? 350 : menu === 'entry' ? 304 : 214} label={menu === 'calendar' ? 'Choose date' : menu === 'entry' ? 'Edit entry' : menu === 'day' ? 'Day actions' : 'Meal actions'} surface={menu === 'calendar'}>
@@ -314,7 +338,8 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
         {menu ? <View style={{ paddingHorizontal: 12 }}><ErrorMessage message={action.error} /></View> : null}
       </AnchoredPopover>
     </Page>
-  </MealEntryDragProvider>;
+  </MealEntryDragProvider>
+  </MealProfiler>;
 }
 
 function HistoryMealSection({
@@ -346,8 +371,6 @@ function HistoryMealSection({
   onPressEntry: (entry: DiaryEntrySnapshot, node: ComponentRef<typeof View> | null) => void;
   ending: ReactNode;
 }) {
-  const drag = useMealEntryDrag();
-
   return (
     <MealRailShell
       meal={meal}
@@ -373,10 +396,7 @@ function HistoryMealSection({
                 checked={checked}
                 expanded={expandedEntryId === entry.id}
                 disabled={selecting || blocked}
-                onPress={node => {
-                  if (drag?.shouldSuppressTap()) return;
-                  onPressEntry(entry, node);
-                }}
+                onPress={onPressEntry}
               />
             );
           })}
@@ -386,7 +406,7 @@ function HistoryMealSection({
   );
 }
 
-function HistoryEntryRow({
+const HistoryEntryRow = memo(function HistoryEntryRow({
   entry,
   meal,
   unit,
@@ -403,18 +423,20 @@ function HistoryEntryRow({
   checked: boolean;
   expanded: boolean;
   disabled: boolean;
-  onPress: (node: ComponentRef<typeof View> | null) => void;
+  onPress: (entry: DiaryEntrySnapshot, node: ComponentRef<typeof View> | null) => void;
 }) {
+  const drag = useMealEntryDrag();
   const rowRef = useRef<ComponentRef<typeof View> | null>(null);
+  const time = entryTime(entry);
   return (
     <DraggableEntryRow entry={entry} sourceMeal={meal} disabled={disabled}>
       <Pressable
         ref={rowRef}
         accessibilityRole={selecting ? 'checkbox' : 'button'}
-        accessibilityLabel={`${entry.food.name}, ${entryTime(entry)}, ${number(energyValue(entry.nutrients.kcal, unit))} ${unit}`}
+        accessibilityLabel={`${entry.food.name}, ${time}, ${number(energyValue(entry.nutrients.kcal, unit))} ${unit}`}
         accessibilityHint={selecting ? 'Tap to change selection' : 'Tap to edit; hold and drag to move to another meal'}
         accessibilityState={selecting ? { checked } : { expanded }}
-        onPress={() => onPress(rowRef.current)}
+        onPress={() => { if (!drag?.shouldSuppressTap()) onPress(entry, rowRef.current); }}
         style={({ pressed }) => [styles.entry, pressed && { opacity: 0.65 }]}
       >
         {selecting ? (
@@ -427,7 +449,7 @@ function HistoryEntryRow({
           </View>
         )}
         <Text numberOfLines={1} style={styles.entryName}>{entry.food.name}</Text>
-        <Text style={styles.time}>{entryTime(entry)}</Text>
+        <Text style={styles.time}>{time}</Text>
         <Text style={styles.entryKcal}>
           {number(energyValue(entry.nutrients.kcal, unit))}
           <Text style={styles.entryUnit}>{` ${unit}`}</Text>
@@ -435,7 +457,7 @@ function HistoryEntryRow({
       </Pressable>
     </DraggableEntryRow>
   );
-}
+});
 
 const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.r12 },

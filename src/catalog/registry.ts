@@ -1,5 +1,5 @@
 import { normalizeBarcode } from '../domain';
-import type { FoodRecord, FoodUnit, PackMeta } from '../domain';
+import type { FoodRecord, FoodUnit, MealTemplate, PackMeta } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { PacksRepo } from '../storage/repos/packsRepo';
@@ -630,6 +630,51 @@ export class FoodSourceRegistry {
       }
     }
     return null;
+  }
+
+  /** Resolve the resting Library in display order with one batched lookup per pack.
+   * Prefer live records, retaining frozen pins/history when a source disappears. */
+  async resolveLibraryFoods(
+    custom: readonly FoodRecord[], meals: readonly MealTemplate[],
+    pinned: readonly FoodRecord[], recent: readonly FoodRecord[],
+  ): Promise<FoodRecord[]> {
+    const local = new Map(custom.map(food => [food.id, food]));
+    for (const meal of meals) {
+      try { local.set('meal:' + meal.id, this.userLibrary.loggable(meal)); }
+      catch { /* Keep other valid foods available if a recipe cannot be converted. */ }
+    }
+    const ordered = new Map<string, FoodRecord>();
+    const byPack = new Map<string, string[]>();
+    const add = (food: FoodRecord) => {
+      const key = foodKey(food);
+      if (ordered.has(key)) return;
+      ordered.set(key, food);
+      if (food.source_pack_id) {
+        const ids = byPack.get(food.source_pack_id) ?? [];
+        ids.push(food.id);
+        byPack.set(food.source_pack_id, ids);
+      }
+    };
+    pinned.forEach(add);
+    for (const meal of meals) {
+      const food = local.get('meal:' + meal.id);
+      if (food) add(food);
+    }
+    custom.forEach(add);
+    recent.forEach(add);
+    const live = new Map<string, FoodRecord>();
+    const [personal] = await Promise.all([
+      this.library.listUserFoodUnitsForKeys([...ordered.keys()]),
+      ...[...byPack].map(async ([id, ids]) => {
+        const pack = this.packs.get(id);
+        if (!pack?.enabled) return;
+        for (const food of await pack.adapter.getByIds(ids).catch(() => [])) live.set(foodKey(food), food);
+      }),
+    ]);
+    return [...ordered].map(([key, fallback]) => {
+      const food = fallback.source_pack_id ? live.get(key) : local.get(fallback.id);
+      return food ? this.userLibrary.mergePersonalUnits(food, personal.get(key) ?? []) : fallback;
+    });
   }
 
   async getById(packId: string | null, foodId: string): Promise<FoodRecord | null> {

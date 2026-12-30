@@ -1,10 +1,12 @@
-import type { SQLiteDatabase } from 'expo-sqlite';
+import type { SQLiteDatabase, SQLiteStatement } from 'expo-sqlite';
 
 export type SqlValue = string | number | null | Uint8Array;
 export interface SqlRunResult { changes: number; lastInsertRowId: number }
 export interface SqlDatabase {
   execAsync(sql: string): Promise<void>;
   runAsync(sql: string, ...params: SqlValue[]): Promise<SqlRunResult>;
+  /** Optional hint for a small set of fixed, parameterized writes. */
+  prepareWritesAsync?(statements: readonly string[]): Promise<void>;
   getFirstAsync<T>(sql: string, ...params: SqlValue[]): Promise<T | null>;
   getAllAsync<T>(sql: string, ...params: SqlValue[]): Promise<T[]>;
   /** Use the supplied handle inside the callback. All other calls wait for commit/rollback. */
@@ -22,8 +24,9 @@ export function serializeDatabase(raw: RawSqlDatabase): SqlDatabase {
     tail = result.then(() => undefined, () => undefined);
     return result;
   }
+  const { prepareWritesAsync, ...operations } = raw;
   const tx: SqlDatabase = {
-    ...raw,
+    ...operations,
     async withTransactionAsync(task) {
       const name = `nested_${++savepoint}`;
       await raw.execAsync(`SAVEPOINT ${name}`);
@@ -38,6 +41,9 @@ export function serializeDatabase(raw: RawSqlDatabase): SqlDatabase {
     },
   };
   return {
+    ...(prepareWritesAsync && {
+      prepareWritesAsync: (statements: readonly string[]) => enqueue(() => prepareWritesAsync(statements)),
+    }),
     execAsync: (sql) => enqueue(() => raw.execAsync(sql)),
     runAsync: (sql, ...params) => enqueue(() => raw.runAsync(sql, ...params)),
     getFirstAsync: <T>(sql: string, ...params: SqlValue[]) => enqueue(() => raw.getFirstAsync<T>(sql, ...params)),
@@ -58,11 +64,37 @@ export function serializeDatabase(raw: RawSqlDatabase): SqlDatabase {
 }
 
 export function createExpoSqliteDriver(db: SQLiteDatabase): SqlDatabase {
+  // A borrowed statement must never be shared between concurrent operations
+  // within one transaction. All other calls already pass through the queue.
+  const idle = new Map<string, SQLiteStatement>();
   return serializeDatabase({
+    async prepareWritesAsync(statements) {
+      for (const sql of statements) {
+        if (idle.size < 3 && !idle.has(sql)) idle.set(sql, await db.prepareAsync(sql));
+      }
+    },
+    async runAsync(sql, ...params) {
+      const statement = idle.get(sql);
+      if (!statement) return db.runAsync(sql, ...params);
+      idle.delete(sql);
+      try {
+        const { changes, lastInsertRowId } = await statement.executeAsync(...params);
+        idle.set(sql, statement);
+        return { changes, lastInsertRowId };
+      } finally {
+        if (idle.get(sql) !== statement) await statement.finalizeAsync();
+      }
+    },
     execAsync: (sql) => db.execAsync(sql),
-    runAsync: (sql, ...params) => db.runAsync(sql, ...params),
     getFirstAsync: <T>(sql: string, ...params: SqlValue[]) => db.getFirstAsync<T>(sql, ...params),
     getAllAsync: <T>(sql: string, ...params: SqlValue[]) => db.getAllAsync<T>(sql, ...params),
-    closeAsync: () => db.closeAsync(),
+    async closeAsync() {
+      try {
+        await Promise.all([...idle.values()].map(statement => statement.finalizeAsync()));
+      } finally {
+        idle.clear();
+        await db.closeAsync();
+      }
+    },
   });
 }

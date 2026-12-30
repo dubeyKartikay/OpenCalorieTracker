@@ -870,6 +870,16 @@ export class SqlitePackAdapter implements FoodSourceAdapter {
     return foods;
   }
 
+  async getByIds(ids: readonly string[]): Promise<FoodRecord[]> {
+    const { rowsById, unitsById } = await this.fetchRowsAndUnitsByIds(ids);
+    const foods: FoodRecord[] = [];
+    for (const [id, row] of rowsById) {
+      try { foods.push(this.parseFoodRow(row, unitsById.get(id) ?? [])); }
+      catch { /* A malformed record should only fall back to its own snapshot. */ }
+    }
+    return foods;
+  }
+
   async getById(id: string): Promise<FoodRecord | null> {
     const row = await this.db.getFirstAsync<Record<string, unknown>>('SELECT * FROM foods WHERE id=?', id);
     return row ? this.hydrate(row) : null;

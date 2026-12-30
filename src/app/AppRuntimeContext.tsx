@@ -1,15 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { usePathname, useSegments } from 'expo-router';
+import { useNavigation, usePathname, useSegments } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
-import { localDate, shiftDate } from './controller';
-import type { AppController, AppPreferences, DraftCaptureInput } from './controller';
+import { localDate } from './controller';
+import type { AppController, AppPreferences, DraftCaptureInput, ResourceScope } from './controller';
 import { AIError } from '../ai';
 import type { AIErrorCode, DraftActivity, MealCaptureStage } from '../ai';
-import type { MealTemplate, OfflinePhotoDraft, Quantity, WaterLog } from '../domain';
-import type { HealthCapability, HealthPermissionsState } from '../health';
+import type { MealTemplate, Quantity } from '../domain';
 import { colors, MIN_TOUCH_TARGET, spacing } from '../ui/tokens';
 import { LaunchBrand } from '../ui/components/LaunchBrand';
 import { getLaunchBrandHeight } from '../ui/components/launchBrandState';
@@ -173,10 +172,29 @@ const runtimeStyles = StyleSheet.create({
 export function useAppRuntime() {
   const runtime = useContext(RuntimeContext);
   if (!runtime) throw new Error('AppRuntimeProvider is required');
-  useSyncExternalStore(runtime.controller.subscribe, runtime.controller.getRevision, runtime.controller.getRevision);
   return runtime;
 }
-export function useAsyncResource<T>(load: () => Promise<T>, resourceKey?: string) {
+// Keep inactive tabs out of foreground writes. Focus checks the latest snapshot
+// even if the screen missed several notifications while it was covered.
+function useControllerSnapshot<T>(read: (controller: AppController) => T) {
+  const { controller } = useAppRuntime();
+  const navigation = useNavigation();
+  const subscribe = useCallback((notify: () => void) => {
+    const offFocus = navigation.addListener('focus', notify);
+    const unsubscribe = controller.subscribe(() => { if (navigation.isFocused()) notify(); });
+    return () => { offFocus(); unsubscribe(); };
+  }, [controller, navigation]);
+  const snapshot = () => read(controller);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+export function useResourceRevision(...scopes: [ResourceScope, ...ResourceScope[]]) {
+  return useControllerSnapshot(controller => controller.getResourceRevision(...scopes));
+}
+export function useUndoAction() {
+  return useControllerSnapshot(controller => controller.undoAction);
+}
+
+export function useAsyncResource<T>(load: () => Promise<T>, resourceKey?: string, enabled = true) {
   const [state, setState] = useState<{ load: () => Promise<T>; key?: string; value?: T; error: string | null; loading: boolean }>({
     load,
     ...(resourceKey === undefined ? {} : { key: resourceKey }),
@@ -184,6 +202,7 @@ export function useAsyncResource<T>(load: () => Promise<T>, resourceKey?: string
     loading: true,
   });
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     load()
       .then(value => {
@@ -203,94 +222,99 @@ export function useAsyncResource<T>(load: () => Promise<T>, resourceKey?: string
         }
       });
     return () => { active = false; };
-  }, [load, resourceKey]);
+  }, [enabled, load, resourceKey]);
   if (resourceKey !== undefined && state.key !== resourceKey) {
     return { load, key: resourceKey, value: undefined as T | undefined, error: null, loading: true };
   }
   return state.load === load ? state : { ...state, error: null, loading: true };
 }
+// Subscribers mounting together share one read. Never reuse a promise across
+// revisions, and release it on settlement (especially important for photos).
+const pendingReads = new WeakMap<AppController, Map<string, Promise<unknown>>>();
+function useSharedRead<T>(resource: string, revision: number, load: (controller: AppController) => Promise<T>) {
+  const { controller } = useAppRuntime();
+  return useAsyncResource(useCallback(() => {
+    let reads = pendingReads.get(controller);
+    if (!reads) {
+      reads = new Map();
+      pendingReads.set(controller, reads);
+    }
+    const key = `${resource}:${revision}`;
+    const existing = reads.get(key);
+    if (existing) return existing as Promise<T>;
+    const promise = load(controller).finally(() => reads.delete(key));
+    reads.set(key, promise);
+    return promise;
+  }, [controller, load, resource, revision]), resource);
+}
 export function useHistoryDay(date: string) {
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.day(date); }, [controller, date, revision]), date);
+  const revision = useResourceRevision('diary', 'goals');
+  const resource = useSharedRead(`day:${date}`, revision,
+    useCallback(async app => ({ revision, data: await app.day(date) }), [date, revision]));
+  const prior = resource.value;
+  const updated = useMemo(() => prior && prior.revision !== revision
+    ? controller.dayAfterAdd(date, prior.revision, prior.data) : undefined, [controller, date, prior, revision]);
+  return { ...resource, value: updated ?? prior?.data };
 }
 export function useTodayDiary() { return useHistoryDay(localDate()); }
 export function useTodayWater(date = localDate()) {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource<{ totalMl: number; logs: WaterLog[] }>(useCallback(() => {
-    void revision; return controller.getDailyWater(date);
-  }, [controller, date, revision]), date);
+  return useSharedRead(`water:${date}`, useResourceRevision('water'),
+    useCallback(controller => controller.getDailyWater(date), [date]));
 }
 export function useOfflinePhotoDrafts() {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource<OfflinePhotoDraft[]>(useCallback(() => {
-    void revision; return controller.listOfflinePhotoDrafts();
-  }, [controller, revision]));
+  return useSharedRead('photos', useResourceRevision('photos'), useCallback(controller => controller.listOfflinePhotoDrafts(), []));
 }
 export function useHealthStatus() {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource<{ capability: HealthCapability; permissions: HealthPermissionsState; nutritionWriteEnabled: boolean; weightReadEnabled: boolean }>(useCallback(() => {
-    void revision; return controller.getHealthStatus();
-  }, [controller, revision]));
+  return useSharedRead('health', useResourceRevision('health', 'preferences'), useCallback(controller => controller.getHealthStatus(), []));
 }
 export function usePreferences() {
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
   const cached = cachedPreferences.get(controller);
-  const resource = useAsyncResource(
-    useCallback(async () => {
-      void revision;
-      const value = await controller.getPreferences();
-      cachedPreferences.set(controller, value);
-      return value;
-    }, [controller, revision]),
-  );
-  if (resource.value === undefined && cached !== undefined) {
-    return { ...resource, value: cached };
-  }
+  const resource = useSharedRead('preferences', useResourceRevision('preferences'), useCallback(async app => {
+    const value = await app.getPreferences();
+    cachedPreferences.set(app, value);
+    return value;
+  }, []));
+  if (resource.value === undefined && cached !== undefined) return { ...resource, value: cached };
   return resource;
 }
 export function useTodaySuggestions(limit = 3) {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.getTodaySuggestions(limit); }, [controller, limit, revision]));
+  return useSharedRead(`suggestions:${limit}`, useResourceRevision('library', 'packs'),
+    useCallback(controller => controller.getTodaySuggestions(limit), [limit]));
 }
 export function useRecipeBatches(recipeId: string) {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.listBatches(recipeId); }, [controller, recipeId, revision]), recipeId);
+  return useSharedRead(`batches:${recipeId}`, useResourceRevision('batches'),
+    useCallback(controller => controller.listBatches(recipeId), [recipeId]));
 }
 export function useWeekSummary(endDate = localDate()) {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.getWeekSummary(endDate); }, [controller, endDate, revision]), endDate);
+  return useSharedRead(`week:${endDate}`, useResourceRevision('diary', 'goals'),
+    useCallback(controller => controller.getWeekSummary(endDate), [endDate]));
 }
 export function useProgressData(range = 7, endDate = localDate()) {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  return useAsyncResource(useCallback(() => { void revision; return controller.progress(range, endDate); }, [controller, range, endDate, revision]), `${range}:${endDate}`);
+  return useSharedRead(`progress:${range}:${endDate}`, useResourceRevision('diary', 'goals', 'weight'),
+    useCallback(controller => controller.progress(range, endDate), [range, endDate]));
 }
 export function useDateRangeCalendarLoader() {
   const { controller } = useAppRuntime();
-  return useCallback(async (start: string, end: string) => {
-    const days = [];
-    for (let cursor = start; cursor <= end; cursor = shiftDate(cursor, 7)) {
-      days.push(...await controller.getWeekSummary(shiftDate(cursor, 6)));
-    }
-    return days;
-  }, [controller]);
+  return useCallback((start: string, end: string) => controller.getCalendarSummary(start, end), [controller]);
 }
 export function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    if (value === '' || delayMs <= 0) {
+    if (delayMs <= 0) return;
+    if (value === '') {
       const immediate = setTimeout(() => setDebounced(value), 0);
       return () => clearTimeout(immediate);
     }
     const timer = setTimeout(() => setDebounced(value), delayMs);
     return () => clearTimeout(timer);
   }, [delayMs, value]);
-  return value === '' ? value : debounced;
+  return delayMs <= 0 || value === '' ? value : debounced;
 }
-export function useCatalogSearch(query: string, debounceMs = 180) {
+export function useCatalogSearch(query: string, debounceMs = 0) {
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
+  const revision = useResourceRevision('library', 'packs', 'preferences');
   const normalized = query.trim();
   const debounced = useDebouncedValue(normalized, debounceMs);
   const resource = useAsyncResource(
@@ -301,26 +325,33 @@ export function useCatalogSearch(query: string, debounceMs = 180) {
 }
 export function usePacksManager() {
   const runtime = useAppRuntime();
-  const revision = runtime.controller.getRevision();
+  const revision = useResourceRevision('packs');
   return { ...useAsyncResource(useCallback(() => { void revision; return runtime.controller.listPacks(); }, [runtime, revision])), runtime };
 }
 export function useAction() {
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = async (action: () => Promise<unknown>) => {
+  const run = useCallback(async (action: () => Promise<unknown>, busyDelayMs = 0) => {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true); setError(null);
+    // Lock immediately. A row with its own feedback can skip a second,
+    // screen-wide loading render for short local writes.
+    const timer = busyDelayMs > 0 ? setTimeout(() => setBusy(true), busyDelayMs) : null;
+    if (timer === null) setBusy(true);
+    setError(null);
     try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { pending.current = false; setBusy(false); }
-  };
+    finally {
+      if (timer !== null) clearTimeout(timer);
+      pending.current = false;
+      setBusy(false);
+    }
+  }, []);
   return { busy, error, run };
 }
 
 export function useAIStatus() {
-  const { controller } = useAppRuntime(); const revision = controller.getRevision();
-  const resource = useAsyncResource(useCallback(() => { void revision; return controller.getAIStatus(); }, [controller, revision]));
+  const resource = useSharedRead('ai', useResourceRevision('ai', 'preferences'), useCallback(controller => controller.getAIStatus(), []));
   // Keep the last resolved AI status usable during background refreshes; the controller enforces live consent/credentials on submit.
   return resource.value ? { ...resource, loading: false } : resource;
 }
@@ -447,7 +478,7 @@ export function useActiveDraft() {
       }
     }
   };
-  const draft = controller.getActiveDraft();
+  const draft = useControllerSnapshot(app => app.getActiveDraft());
   return {
     draft,
     photoUri: draft?.imageDataUrl ?? null,
@@ -461,7 +492,11 @@ export function useActiveDraft() {
     error: actionState.actionError?.message ?? null,
     actionError: actionState.actionError,
     lastCapture: actionState.lastCapture,
-    clearError: () => { actionState.actionError = null; notifyDraftState(actionState); },
+    clearError: () => {
+      if (actionState.actionError === null) return;
+      actionState.actionError = null;
+      notifyDraftState(actionState);
+    },
     cancelCapture: () => {
       if (!actionState.abortController) return;
       const activeAbort = actionState.abortController;

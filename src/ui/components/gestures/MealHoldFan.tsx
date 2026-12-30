@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMealTiming } from '../../MealProfiler';
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
@@ -31,7 +32,27 @@ const actions = [
 
 const MEAL_FAN_ORIGIN: PowerLineOrigin = { x: 22, y: 22, radius: 22 };
 
-export function MealHoldFan({ onTapAdd, onSelectAction, usual, onSelectUsual, accessibilityLabel = 'Add to meal', empty = false, undo = false, disabled = false, onOpenChange }: MealHoldFanProps) {
+// Keep gesture handlers mounted when only the parent closures change.
+// A tap must still act on the latest committed date and suggestion.
+export function MealHoldFan(props: MealHoldFanProps) {
+  const handlers = useRef(props);
+  useLayoutEffect(() => { handlers.current = props; }, [props]);
+  const { accessibilityLabel, empty, undo, disabled, usual } = props;
+  const actions = useMemo(() => ({
+    onTapAdd: () => handlers.current.onTapAdd(),
+    onSelectAction: (action: MealFanAction) => handlers.current.onSelectAction(action),
+    onSelectUsual: (value: MealFanUsual) => handlers.current.onSelectUsual?.(value),
+    onOpenChange: (open: boolean) => handlers.current.onOpenChange?.(open),
+  }), []);
+  const id = usual?.id;
+  const label = usual?.label;
+  const pick = useMemo(() => id !== undefined && label !== undefined ? { id, label } : null, [id, label]);
+  return <Fan {...actions} {...(pick && props.onSelectUsual ? { usual: pick } : {})}
+    accessibilityLabel={accessibilityLabel ?? 'Add to meal'} empty={!!empty} undo={!!undo} disabled={!!disabled} />;
+}
+
+const Fan = memo(function Fan({ onTapAdd, onSelectAction, usual, onSelectUsual, accessibilityLabel = 'Add to meal', empty = false, undo = false, disabled = false, onOpenChange }: MealHoldFanProps) {
+  const timeMeal = useMealTiming();
   const holdEnabled = !undo && !disabled;
   const hasUsual = Boolean(usual && onSelectUsual);
   const {
@@ -99,14 +120,14 @@ export function MealHoldFan({ onTapAdd, onSelectAction, usual, onSelectUsual, ac
             accessibilityHint={undo ? 'Undo the last add' : 'Tap to add, or hold and slide to choose an action'}
             accessibilityActions={[{ name: 'activate', label: undo ? 'Undo' : 'Add to meal' }, ...(!undo ? [{ name: 'longpress', label: 'Show meal actions' }] : [])]}
             onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') show(); else if (event.nativeEvent.actionName === 'activate') tap(onTapAdd); }}
-            onAccessibilityEscape={close} onPress={() => tap(onTapAdd)} style={[styles.add, empty && styles.empty, (open || undo) && styles.selected, disabled && { opacity: 0.45 }]}>
+            onAccessibilityEscape={close} onPress={event => tap(() => { timeMeal?.(event.nativeEvent.timestamp); onTapAdd(); })} style={[styles.add, empty && styles.empty, (open || undo) && styles.selected, disabled && { opacity: 0.45 }]}>
             <DoopIcon name={undo ? 'undo' : 'plus'} size={undo ? 17 : 16} color={open || undo ? colors.onAccent : empty ? colors.accent : colors.muted} />
           </Pressable>
         </Animated.View>
       </Animated.View>
     </GestureDetector>
   </View>;
-}
+});
 const styles = StyleSheet.create({
   root: { width: 44, height: 44, overflow: 'visible', alignItems: 'center', justifyContent: 'center' },
   open: { zIndex: 120, elevation: 24 },
