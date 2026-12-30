@@ -2,8 +2,7 @@ import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from '
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { DiaryEntrySnapshot, GoalPeriod, NutrientAggregate } from '../../domain';
-import { sumNutrients } from '../../domain';
-import { useAction, useAppRuntime, usePreferences } from '../../app/AppRuntimeContext';
+import { useAction, useAppRuntime, usePreferences, useUndoAction } from '../../app/AppRuntimeContext';
 import { MEALS } from '../../app/controller';
 import { hapticLight, hapticSelection, hapticWarning } from '../haptics';
 import { colors, fontFace, macroColors, radius, tabularNums } from '../tokens';
@@ -202,6 +201,7 @@ export function TodayMealRow({
     else setLocalExpanded(next);
   };
   const latest = entries[entries.length - 1];
+  const totalText = logged ? number(energyValue(entries.reduce((total, entry) => total + entry.nutrients.kcal, 0), unit)) : '—';
   const singleEntry = !expanded && entries.length === 1 ? entries[0] : null;
   const activeEntry = entries.find(item => item.id === editingEntryId) ?? null;
 
@@ -211,10 +211,10 @@ export function TodayMealRow({
     <MealRailShell
       meal={meal}
       logged={logged}
-      totalText={logged ? number(energyValue(sumNutrients(entries).nutrients?.kcal, unit)) : '—'}
+      totalText={totalText}
       hasNext={hasNext}
       nextLogged={nextLogged}
-      accessibilityLabel={`${meal}, ${logged ? `${number(energyValue(sumNutrients(entries).nutrients?.kcal, unit))} ${unit}, ${entries.length} entries. Show details` : 'no entries'}`}
+      accessibilityLabel={`${meal}, ${logged ? `${totalText} ${unit}, ${entries.length} entries. Show details` : 'no entries'}`}
       accessibilityHint={singleEntry ? 'Tap to expand, or hold and drag to move to another meal' : logged ? 'Tap to expand entries' : undefined}
       accessibilityExpanded={expanded}
       subtitle={latest ? (
@@ -351,15 +351,27 @@ function DraftReceipt({ logged, meal }: { logged: DiaryEntrySnapshot[]; meal: st
 
 export function UndoToast() {
   const { controller } = useAppRuntime();
-  const action = useAction();
-  const undo = controller.undoAction;
+  const [busyFor, setBusyFor] = useState<object | null>(null);
+  const [errorFor, setErrorFor] = useState<{ action: object; message: string } | null>(null);
+  const undo = useUndoAction();
   const logged = undo?.draftEntries;
+  const busy = undo !== null && busyFor === undo;
+  const error = undo !== null && errorFor?.action === undo ? errorFor.message : null;
+  const handleUndo = () => {
+    if (!undo || busyFor === undo) return;
+    hapticLight();
+    setBusyFor(undo);
+    setErrorFor(current => (current?.action === undo ? null : current));
+    void controller.undo(undo)
+      .catch(reason => setErrorFor({ action: undo, message: reason instanceof Error ? reason.message : String(reason) }))
+      .finally(() => setBusyFor(current => (current === undo ? null : current)));
+  };
   return <RevealPanel visible={!!undo} direction="up">
     {undo ? <View style={[styles.undo, logged && styles.receipt]}><View accessibilityLiveRegion="polite" style={styles.undoLine}>
       {logged ? <DraftReceipt logged={logged} meal={undo.meal} /> : <Text numberOfLines={1} style={[styles.entryName, { flex: 1 }]}>{undo.label}</Text>}
-      <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${undo.label}`} disabled={action.busy} onPress={() => { hapticLight(); void action.run(() => controller.undo()); }} style={styles.iconButton}><DoopIcon name="undo" color={colors.accent} size={17} /></Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss undo" onPress={controller.dismissUndo} style={styles.iconButton}><DoopIcon name="close" color={colors.muted} size={15} /></Pressable>
-    </View><ErrorMessage message={action.error} /></View> : null}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${undo.label}`} disabled={busy} onPress={handleUndo} style={styles.iconButton}><DoopIcon name="undo" color={colors.accent} size={17} /></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss undo" onPress={() => controller.dismissUndo(undo)} style={styles.iconButton}><DoopIcon name="close" color={colors.muted} size={15} /></Pressable>
+    </View><ErrorMessage message={error} /></View> : null}
   </RevealPanel>;
 }
 

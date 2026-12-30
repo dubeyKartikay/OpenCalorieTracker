@@ -1,12 +1,12 @@
-import { useRef, useState, type ComponentRef } from 'react';
+import { MealProfiler } from '../../src/ui/MealProfiler';
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Animated from 'react-native-reanimated';
 import { useAction, useActiveDraft, useAppRuntime, useOfflinePhotoDrafts, usePreferences, useTodayDiary, useTodaySuggestions, useTodayWater } from '../../src/app/AppRuntimeContext';
 import { defaultQuantity, localDate, MEALS, mealsForDay, type TodaySuggestion } from '../../src/app/controller';
 import { generateId, type DiaryEntrySnapshot } from '../../src/domain';
 import { Budget, TodayMealRow, UndoToast } from '../../src/ui/components/Diary';
 import { WaterCard } from '../../src/ui/components/doop';
-import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useComposerPushOff, useMealInlineComposer } from '../../src/ui/components/capture';
+import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useMealInlineComposer } from '../../src/ui/components/capture';
 import { MealEntryDragProvider, MealHoldFan, PetalHubLauncher } from '../../src/ui/components/gestures';
 import { ErrorMessage, formatWeekdayDate, Muted, NoticePill, Page, useTimedNotice } from '../../src/ui/components/primitives';
 import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
@@ -35,7 +35,8 @@ export default function Today() {
   const draftForToday = Boolean(draft && draft.date === today);
   const failedDraftMeal = activeDraft.actionError?.operation === 'capture' && activeDraft.actionError.date === today ? activeDraft.actionError.meal : null;
   const todayOfflinePhotos = (offlinePhotos.value ?? []).filter(photo => photo.date === today);
-  const confirmedEntries = diary.value?.day?.entries.filter(entry => entry.draft_state === 'confirmed') ?? [];
+  const confirmedEntries = useMemo(() =>
+    diary.value?.day?.entries.filter(entry => entry.draft_state === 'confirmed') ?? [], [diary.value?.day?.entries]);
   const configuredMeals = preferences.value?.mealSections ?? [...MEALS];
   const baseMeals = mealsForDay(configuredMeals, confirmedEntries, [
     draftForToday ? draft?.meal : null,
@@ -55,7 +56,6 @@ export default function Today() {
   });
 
   const meals = mealsForDay(baseMeals, [], [composer.fieldMeal]);
-  const pushOff = useComposerPushOff(composer.fieldMeal, meals);
 
   useAbandonOnTabPress(() => {
     if (composer.fieldMeal) composer.closeField();
@@ -64,6 +64,7 @@ export default function Today() {
     setFanMeal(null);
   });
 
+  const hubSuggestions = useMemo(() => (suggestions.value ?? []).map(suggestion => ({ id: `${suggestion.kind}:${suggestion.id}`, label: suggestion.name })), [suggestions.value]);
   const openMealComposer = (meal?: string) => {
     setWaterExpanded(false);
     composer.openField(meal);
@@ -87,9 +88,10 @@ export default function Today() {
     });
   };
 
-  return <MealEntryDragProvider
+  return <MealProfiler screen="today" open={Boolean(composer.fieldMeal)} entries={confirmedEntries}>
+  <MealEntryDragProvider
     energyUnit={unit}
-    disabled={blocked || Boolean(fanMeal) || hubOpen || Boolean(composer.fieldMeal) || draftForToday}
+    disabled={blocked || Boolean(fanMeal) || hubOpen || draftForToday}
     scrollRef={scrollRef}
     scrollOffsetRef={scrollOffsetRef}
     onMoveEntry={handleDragMoveEntry}
@@ -104,19 +106,19 @@ export default function Today() {
       stage={<MealComposerStage composer={composer} entries={confirmedEntries} />}
       overlay={!composer.fieldMeal ? <UndoToast /> : null}
     >
-      <Animated.View style={pushOff.pushUpStyle}>
+      <View>
         <ErrorMessage message={action.error ?? composer.action.error ?? diary.error ?? preferences.error ?? suggestions.error ?? water.error ?? offlinePhotos.error} />
         <NoticePill message={notice} onDismiss={() => setNotice('')} />
         {diary.loading && !diary.value && <Muted>Loading diary…</Muted>}
-      </Animated.View>
-      <TwoPane gap={draftForToday ? 0 : 28} primary={<Animated.View style={[{ zIndex: hubOpen ? 100 : 1 }, pushOff.pushUpStyle]}>
+      </View>
+      <TwoPane gap={draftForToday ? 0 : 28} primary={<View style={{ zIndex: hubOpen ? 100 : 1 }}>
         {!draftForToday && diary.value && <View style={{ zIndex: 1 }}><Budget totals={diary.value.totals} goal={diary.value.goal} leadMetric={preferences.value?.leadMetric ?? 'calories'} waterMl={water.value?.totalMl ?? 0} /></View>}
-        {!draftForToday && <PetalHubLauncher suggestions={(suggestions.value ?? []).map(suggestion => ({ id: `${suggestion.kind}:${suggestion.id}`, label: suggestion.name }))}
+        {!draftForToday && <PetalHubLauncher suggestions={hubSuggestions}
           onOpenChange={setHubOpen}
           onTapAddMeal={() => openMealComposer()} onSelectCapture={kind => { if (kind === 'camera') composer.openCamera(activeMeal); else if (kind === 'voice') { setWaterExpanded(false); composer.voice(activeMeal); } else openMealComposer(); }}
           onCommitSuggestion={pick => { const suggestion = suggestions.value?.find(item => `${item.kind}:${item.id}` === pick.id); if (suggestion && !blocked) commit(suggestion); }} />}
-      </Animated.View>} secondary={<View style={{ zIndex: fanMeal ? 100 : 0 }}>
-        <Animated.View style={[styles.sectionHeading, pushOff.pushUpStyle]}>
+      </View>} secondary={<View style={{ zIndex: fanMeal ? 100 : 0 }}>
+        <View style={styles.sectionHeading}>
           <Pressable
             disabled={!waterExpanded}
             accessibilityRole={waterExpanded ? 'button' : undefined}
@@ -127,12 +129,12 @@ export default function Today() {
             <Text accessibilityRole="header" style={styles.today}>Today</Text>
             <Text style={styles.date}>{formatWeekdayDate(today)}</Text>
           </Pressable>
-        </Animated.View>
+        </View>
         <View style={{ marginTop: 8 }}>{meals.map((meal, index) => {
           const entries = entriesFor(meal);
           const usual = suggestions.value?.[Math.min(index, (suggestions.value?.length ?? 1) - 1)];
           const showDraft = isDraftForMeal(draft, meal, today);
-          return <Animated.View key={meal} style={[{ zIndex: fanMeal === meal ? 100 : meals.length - index }, index < pushOff.splitIndex ? pushOff.pushUpStyle : pushOff.pushDownStyle]}>
+          return <View key={meal} style={{ zIndex: fanMeal === meal ? 100 : meals.length - index }}>
             {showDraft ? (
               <MealActiveDraftBlock
                 onEdit={() => composer.editDraft(meal)}
@@ -167,11 +169,11 @@ export default function Today() {
               />
             )}
             <MealDraftAuxBlock meal={meal} date={today} blocked={blocked} composer={composer} offlinePhotos={todayOfflinePhotos} />
-          </Animated.View>;
+          </View>;
         })}</View>
-        <Animated.View style={pushOff.pushDownStyle}>
+        <View>
           <WaterCard totalMl={water.value?.totalMl ?? 0} disabled={action.busy || water.loading} expanded={waterExpanded} onAdd={amount => void action.run(() => controller.addWater(amount))}
-            onOpenChange={open => { setWaterExpanded(open); if (open) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 140); }}
+            onOpenChange={open => { setWaterExpanded(open); if (open) requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true })); }}
             onClear={() => void action.run(() => controller.clearWaterLogs())}
             {...(lastWater ? { lastAmountMl: lastWater.amount_ml, onUndo: () => void action.run(() => controller.deleteWaterLog(lastWater.id)) } : {})} />
           {waterExpanded ? (
@@ -182,10 +184,11 @@ export default function Today() {
               style={styles.waterTapOff}
             />
           ) : null}
-        </Animated.View>
+        </View>
       </View>} />
     </Page>
-  </MealEntryDragProvider>;
+  </MealEntryDragProvider>
+  </MealProfiler>;
 }
 
 const styles = StyleSheet.create({

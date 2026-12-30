@@ -1,5 +1,5 @@
 import { normalizeBarcode } from '../domain';
-import type { FoodRecord, FoodUnit, PackMeta } from '../domain';
+import type { FoodRecord, FoodUnit, MealTemplate, PackMeta } from '../domain';
 import type { SqlDatabase } from '../storage/driver';
 import { LibraryRepo } from '../storage/repos/libraryRepo';
 import { PacksRepo } from '../storage/repos/packsRepo';
@@ -298,6 +298,9 @@ export class FoodSourceRegistry {
   async search(query: string, options: SearchOptions = {}): Promise<CatalogSearchResult> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const signal = options.signal;
+    const emptyResult = (): CatalogSearchResult => ({ yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false });
+    if (signal?.aborted) return emptyResult();
     const probeLimit = limit + 1;
     const probeOptions: SearchOptions = { ...options, limit: probeLimit };
     const enabledPacks = options.kind === 'meal'
@@ -352,6 +355,7 @@ export class FoodSourceRegistry {
       const vocab = enabledPacks.length > 0 && !isShortPrefix
         ? await this.getMergedVocab(enabledPacks)
         : new MergedVocabIndex([], this.vocabVersion);
+      if (signal?.aborted) return emptyResult();
 
       const { expanded: rawExpanded, alternateExpandedSets, correctedBase } = isShortPrefix
         ? {
@@ -399,6 +403,7 @@ export class FoodSourceRegistry {
           ? this.library.listAllUserFoodUnits().catch(() => new Map<string, FoodUnit[]>())
           : Promise.resolve(new Map<string, FoodUnit[]>()),
       ]);
+      if (signal?.aborted) return emptyResult();
 
       if (correctedBase) {
         correctedQueryCandidate = formatCorrectedQuery(correctedBase, quantityQuery, intentQuery);
@@ -507,6 +512,7 @@ export class FoodSourceRegistry {
 
       userResults = yoursOut;
       packResults = primaryPackResults;
+      if (signal?.aborted) return emptyResult();
 
       // Bounded, high-precision registry-level fallback (decided across ALL enabled packs):
       // - For 2-3 tokens: try n-1 subsets (at most 3 queries per pack).
@@ -552,10 +558,12 @@ export class FoodSourceRegistry {
       }
     }
 
+    if (signal?.aborted) return emptyResult();
     const results = [...userResults, ...packResults];
     const databaseFoods = results.filter((candidate) => candidate.bucket === 'database').map((candidate) => candidate.food);
     const dbKeys = databaseFoods.map((food) => foodKey(food));
     const unitsByKey = await this.library.listUserFoodUnitsForKeys(dbKeys);
+    if (signal?.aborted) return emptyResult();
 
     const merged = results.map((candidate) => {
       if (candidate.bucket === 'yours') return candidate;
@@ -630,6 +638,51 @@ export class FoodSourceRegistry {
       }
     }
     return null;
+  }
+
+  /** Resolve the resting Library in display order with one batched lookup per pack.
+   * Prefer live records, retaining frozen pins/history when a source disappears. */
+  async resolveLibraryFoods(
+    custom: readonly FoodRecord[], meals: readonly MealTemplate[],
+    pinned: readonly FoodRecord[], recent: readonly FoodRecord[],
+  ): Promise<FoodRecord[]> {
+    const local = new Map(custom.map(food => [food.id, food]));
+    for (const meal of meals) {
+      try { local.set('meal:' + meal.id, this.userLibrary.loggable(meal)); }
+      catch { /* Keep other valid foods available if a recipe cannot be converted. */ }
+    }
+    const ordered = new Map<string, FoodRecord>();
+    const byPack = new Map<string, string[]>();
+    const add = (food: FoodRecord) => {
+      const key = foodKey(food);
+      if (ordered.has(key)) return;
+      ordered.set(key, food);
+      if (food.source_pack_id) {
+        const ids = byPack.get(food.source_pack_id) ?? [];
+        ids.push(food.id);
+        byPack.set(food.source_pack_id, ids);
+      }
+    };
+    pinned.forEach(add);
+    for (const meal of meals) {
+      const food = local.get('meal:' + meal.id);
+      if (food) add(food);
+    }
+    custom.forEach(add);
+    recent.forEach(add);
+    const live = new Map<string, FoodRecord>();
+    const [personal] = await Promise.all([
+      this.library.listUserFoodUnitsForKeys([...ordered.keys()]),
+      ...[...byPack].map(async ([id, ids]) => {
+        const pack = this.packs.get(id);
+        if (!pack?.enabled) return;
+        for (const food of await pack.adapter.getByIds(ids).catch(() => [])) live.set(foodKey(food), food);
+      }),
+    ]);
+    return [...ordered].map(([key, fallback]) => {
+      const food = fallback.source_pack_id ? live.get(key) : local.get(fallback.id);
+      return this.userLibrary.mergePersonalUnits(food ?? fallback, personal.get(key) ?? []);
+    });
   }
 
   async getById(packId: string | null, foodId: string): Promise<FoodRecord | null> {

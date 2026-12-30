@@ -6,6 +6,7 @@ import {
   computeBucketDisclosureSlice,
   createInitialDisclosureState,
   createPaginatedSearchState,
+  createSingleFlightCoalescer,
   DEFAULT_DATABASE_INITIAL_CAP,
   DEFAULT_DATABASE_STEP,
   DEFAULT_SEARCH_FETCH_STEP,
@@ -16,7 +17,10 @@ import {
   isStaleQueryResults,
   makeSearchScopeKey,
   parsePinIdList,
+  patchHoistedPortionDraft,
   planShowMoreTransition,
+  readHoistedPortionDraft,
+  reconcileCompositeMealPreview,
   reconcileExpandedFoodKey,
   reconcilePortionChoiceScope,
   resolveDisclosureState,
@@ -485,5 +489,98 @@ describe('foodSearchState helpers', () => {
     expect(committed.pendingRequest).toBeNull();
     expect(committed.disclosure.databaseLimit).toBe(55);
     expect(committed.disclosure.fetchLimit).toBe(100);
+  });
+
+  it('reconcileCompositeMealPreview blocks stale meal previews and updates when template version advances', () => {
+    const baseNutrients = {
+      kcal: 100, protein_g: 5, carbs_g: 10, fat_g: 4,
+      fiber_g: null, sugar_g: null, sat_fat_g: null, sodium_mg: null, calcium_mg: null, iron_mg: null, potassium_mg: null,
+    };
+    const ordinaryFood = {
+      id: 'food-1', name: 'Oats', brand: null, category: null, prep_state: 'raw' as const,
+      basis: 'per_100g' as const, serving_g: 100, serving_ml: null, nutrients: baseNutrients,
+      units: [], provenance_kind: 'user' as const, source_pack_id: null, source_id: null, source_version: null,
+    };
+    expect(reconcileCompositeMealPreview(ordinaryFood, { loading: true, value: undefined }, () => ordinaryFood))
+      .toEqual({ food: ordinaryFood, ready: true });
+
+    const staleMealFood = {
+      ...ordinaryFood,
+      id: 'meal:11111111-1111-4111-8111-111111111111',
+      basis: 'per_serving' as const,
+      source_version: '1',
+    };
+    const updatedMealFood = { ...staleMealFood, nutrients: { ...baseNutrients, kcal: 300 }, source_version: '2' };
+    const updatedTemplate = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'Saved Bowl',
+      version: 2,
+      ingredients: [{ food: ordinaryFood, quantity: { amount: 300, unit: 'g' } }],
+      cooked_weight_g: null,
+      servings_count: 1,
+      notes: null,
+      pinned: false,
+      use_count: 0,
+      last_used_at: null,
+    };
+
+    expect(reconcileCompositeMealPreview(staleMealFood, { loading: true, value: updatedTemplate }, () => updatedMealFood))
+      .toEqual({ food: staleMealFood, ready: false });
+    expect(reconcileCompositeMealPreview(staleMealFood, { loading: false, value: null }, () => updatedMealFood))
+      .toEqual({ food: staleMealFood, ready: false });
+    expect(reconcileCompositeMealPreview(staleMealFood, { loading: false, value: updatedTemplate }, () => updatedMealFood))
+      .toEqual({ food: updatedMealFood, ready: true });
+    expect(reconcileCompositeMealPreview(updatedMealFood, { loading: false, value: updatedTemplate }, () => staleMealFood))
+      .toEqual({ food: updatedMealFood, ready: true });
+  });
+
+  it('hoisted portion draft preserves edits across scroll-away remount and resets on scope change', () => {
+    const scope = 'user:oats:Breakfast:2026-11-23:usual:';
+    let hoisted = patchHoistedPortionDraft(null, scope, { quantity: { amount: 80, unit: 'g' } });
+    hoisted = patchHoistedPortionDraft(hoisted, scope, { typedState: { unit: 'g', value: '125' } });
+    hoisted = patchHoistedPortionDraft(hoisted, scope, { selectedMeals: ['Breakfast', 'Snack'], addingUnit: true });
+
+    // Remounting the row within the same food/date/meal scope restores every unfinished edit.
+    expect(readHoistedPortionDraft(hoisted, scope)).toEqual({
+      scope,
+      quantity: { amount: 80, unit: 'g' },
+      typedState: { unit: 'g', value: '125' },
+      selectedMeals: ['Breakfast', 'Snack'],
+      addingUnit: true,
+    });
+    // Changing date or destination meal isolates the old draft.
+    expect(readHoistedPortionDraft(hoisted, 'user:oats:Lunch:2026-11-23:usual:')).toBeNull();
+    expect(readHoistedPortionDraft(hoisted, 'user:oats:Breakfast:2026-11-24:usual:')).toBeNull();
+  });
+
+  it('createSingleFlightCoalescer runs the first query immediately, aborts superseded work and coalesces rapid typing', async () => {
+    const executed: string[] = [];
+    const signals: AbortSignal[] = [];
+    const resolvers: (() => void)[] = [];
+    const coalescer = createSingleFlightCoalescer<string>(
+      (query, signal) => new Promise<void>(resolve => {
+        executed.push(query);
+        signals.push(signal);
+        resolvers.push(resolve);
+      }),
+    );
+
+    // Rapid typing: first keystroke starts immediately, intermediate ones coalesce to only the latest.
+    coalescer.schedule('c');
+    coalescer.schedule('ch');
+    coalescer.schedule('chi');
+    coalescer.schedule('chicken');
+    expect(executed).toEqual(['c']);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Completing the aborted first query launches only 'chicken' (skipping 'ch' and 'chi').
+    resolvers[0]!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(executed).toEqual(['c', 'chicken']);
+    expect(signals[1]?.aborted).toBe(false);
+
+    coalescer.dispose();
+    expect(signals[1]?.aborted).toBe(true);
   });
 });

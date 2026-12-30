@@ -26,13 +26,20 @@ export function sumNutrients(entries: readonly (NutrientProfile | DiaryEntrySnap
   if (profiles.length === 0) return { nutrients: null, unknownCount, entryCount: 0 };
   const values: Record<string, number | null> = {};
   for (const key of nutrientKeys) {
+    // Use Kahan-Babuška-Neumaier compensated summation to match SQLite's SUM()
+    // at fractional display-rounding boundaries.
     let total = 0;
+    let compensation = 0;
     for (const profile of profiles) {
       const value = profile.nutrients[key];
       unknownCount[key] += Math.max(value === null ? 1 : 0, profile.unknownCount?.[key] ?? 0);
-      if (value !== null) total += value;
+      if (value !== null) {
+        const next = total + value;
+        compensation += Math.abs(total) >= Math.abs(value) ? (total - next) + value : (value - next) + total;
+        total = next;
+      }
     }
-    values[key] = profiles.every((profile) => profile.nutrients[key] === null) ? null : total;
+    values[key] = profiles.every((profile) => profile.nutrients[key] === null) ? null : total + compensation;
   }
   return { nutrients: nutrientProfileSchema.parse(values), unknownCount, entryCount: profiles.length };
 }

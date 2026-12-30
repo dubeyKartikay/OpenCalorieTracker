@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
@@ -82,6 +82,53 @@ export interface CalorieBarChartProps {
 
 interface TargetChange { index: number; from: number; to: number; date: string; x: number; y: number }
 
+// One path per color keeps the native view count constant for a full year.
+// The selection overlay changes independently of these bar geometries.
+const CalorieBars = memo(function CalorieBars({ days, slot, barWidth, max }: {
+  days: CalorieBarChartDay[]; slot: number; barWidth: number; max: number;
+}) {
+  const id = 'bars' + useId().replace(/[^a-zA-Z0-9]/g, '');
+  const paths = { fat: '', carbs: '', protein: '', fallback: '' };
+  let clip = '';
+  const bottom = CALORIE_PLOT_HEIGHT;
+  days.forEach((day, index) => {
+    if (day.completeness === 'none' || !positive(day.kcal)) return;
+    const left = index * slot + (slot - barWidth) / 2;
+    const right = left + barWidth;
+    const height = day.kcal / max * bottom;
+    const top = bottom - height;
+    const p = positive(day.proteinG) * 4;
+    const c = positive(day.carbsG) * 4;
+    const f = positive(day.fatG) * 9;
+    const total = p + c + f;
+    const rect = (y: number, end: number) => `M${left},${y}H${right}V${end}H${left}Z`;
+    if (!total || day.proteinG == null || day.carbsG == null || day.fatG == null) {
+      paths.fallback += rect(top, bottom);
+      return;
+    }
+    const fatY = bottom - f / total * height;
+    const carbY = top + p / total * height;
+    if (f) paths.fat += rect(fatY, bottom);
+    if (c) paths.carbs += rect(carbY, fatY);
+    if (p) paths.protein += rect(top, carbY);
+    if (barWidth >= 4) {
+      const r = Math.min(2, height / 2);
+      clip += `M${left + r},${top}H${right - r}Q${right},${top} ${right},${top + r}`
+        + `V${bottom - r}Q${right},${bottom} ${right - r},${bottom}H${left + r}`
+        + `Q${left},${bottom} ${left},${bottom - r}V${top + r}Q${left},${top} ${left + r},${top}Z`;
+    }
+  });
+  return <>
+    {clip ? <Defs><ClipPath id={id}><Path d={clip} /></ClipPath></Defs> : null}
+    <G clipPath={clip ? `url(#${id})` : undefined}>
+      {paths.fat ? <Path d={paths.fat} fill={macroColors.fat} /> : null}
+      {paths.carbs ? <Path d={paths.carbs} fill={macroColors.carbs} /> : null}
+      {paths.protein ? <Path d={paths.protein} fill={macroColors.protein} /> : null}
+    </G>
+    {paths.fallback ? <Path d={paths.fallback} fill={colors.accent} /> : null}
+  </>;
+});
+
 /** Real stacked SVG bars for logged days; unlogged days remain gaps. */
 export function CalorieBarChart({ days, energyUnit = 'kcal', selectedDate, onSelectDay, onOpenHistory, style }: CalorieBarChartProps) {
   const [width, setWidth] = useState(0);
@@ -91,7 +138,6 @@ export function CalorieBarChart({ days, energyUnit = 'kcal', selectedDate, onSel
   const [targetChange, setTargetChange] = useState<TargetChange | null>(null);
   const plotRef = useRef<ComponentRef<typeof View>>(null);
   const targetRefs = useRef<Record<string, ComponentRef<typeof View> | null>>({});
-  const id = useId().replace(/[^a-zA-Z0-9]/g, '');
   const selected = selectedDate === undefined ? localSelection : selectedDate;
   const selectedIndex = days.findIndex(day => day.date === selected);
   const selectedDay = days[selectedIndex];
@@ -148,27 +194,7 @@ export function CalorieBarChart({ days, energyUnit = 'kcal', selectedDate, onSel
   return <View style={[styles.chart, style]}>
     <View ref={plotRef} onLayout={event => setWidth(event.nativeEvent.layout.width)} style={{ height: CALORIE_PLOT_HEIGHT, width: '100%' }}>
       {width > 0 ? <Svg width={width} height={CALORIE_PLOT_HEIGHT} viewBox={`0 0 ${width} ${CALORIE_PLOT_HEIGHT}`} accessible={false}>
-        <Defs>
-          {days.map((day, index) => day.completeness === 'complete' ? <ClipPath id={`bar${id}${index}`} key={day.date}><Rect x={index * slot + (slot - barWidth) / 2} y={y(positive(day.kcal))} width={barWidth} height={CALORIE_PLOT_HEIGHT - y(positive(day.kcal))} rx={2} /></ClipPath> : null)}
-        </Defs>
-        {days.map((day, index) => {
-          if (day.completeness === 'none') return null;
-          const x = index * slot + (slot - barWidth) / 2;
-          const height = CALORIE_PLOT_HEIGHT - y(positive(day.kcal));
-          const p = positive(day.proteinG) * 4;
-          const c = positive(day.carbsG) * 4;
-          const f = positive(day.fatG) * 9;
-          const total = p + c + f;
-          if (!total || day.proteinG == null || day.carbsG == null || day.fatG == null) return <Rect key={day.date} x={x} y={y(positive(day.kcal))} width={barWidth} height={height} rx={2} fill={colors.accent} />;
-          const fatHeight = f / total * height;
-          const carbHeight = c / total * height;
-          const proteinHeight = p / total * height;
-          return <G key={day.date} clipPath={`url(#bar${id}${index})`}>
-            <Rect x={x} y={CALORIE_PLOT_HEIGHT - fatHeight} width={barWidth} height={fatHeight} fill={macroColors.fat} />
-            <Rect x={x} y={CALORIE_PLOT_HEIGHT - fatHeight - carbHeight} width={barWidth} height={carbHeight} fill={macroColors.carbs} />
-            <Rect x={x} y={y(positive(day.kcal))} width={barWidth} height={proteinHeight} fill={macroColors.protein} />
-          </G>;
-        })}
+        <CalorieBars days={days} slot={slot} barWidth={barWidth} max={max} />
         {selectedIndex >= 0 && selectedDay?.completeness !== 'none' ? <Rect x={selectedIndex * slot} y={0} width={Math.max(3, slot)} height={CALORIE_PLOT_HEIGHT} fill={colors.accent} opacity={0.18} /> : null}
         <Path d={targetPath} fill="none" stroke={colors.muted} strokeWidth={1} strokeDasharray="3 4" strokeOpacity={0.7} />
         {changes.map(change => <Polygon key={change.date} points={`${change.x},${change.y - 5} ${change.x + 5},${change.y} ${change.x},${change.y + 5} ${change.x - 5},${change.y}`} fill={colors.ground} stroke={colors.muted} strokeWidth={1} />)}
@@ -309,7 +335,9 @@ export function WeightTrendChart({ points, unit, startDate, endDate, showInfo, o
         })}
         <Path d={area} fill="rgba(122,162,247,0.12)" />
         <Path d={path} fill="none" stroke={colors.accent} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-        {valid.map((p, i) => <Circle key={`${p.date}-${i}`} cx={x(p.date)} cy={y(p.rawKg)} r={2.5} fill={i === valid.length - 1 ? colors.ink : colors.muted} opacity={i === valid.length - 1 ? 1 : 0.6} />)}
+        {valid.length > 1 ? <Path d={valid.slice(0, -1).map(p =>
+          `M${x(p.date) - 2.5},${y(p.rawKg)}a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0Z`).join('')} fill={colors.muted} opacity={0.6} /> : null}
+        <Circle cx={x(valid[valid.length - 1]!.date)} cy={y(valid[valid.length - 1]!.rawKg)} r={2.5} fill={colors.ink} />
       </Svg> : <View style={styles.empty}><Text style={styles.emptyText}>Log a weigh-in to see your trend</Text></View>}
     </View>
     <View style={styles.axis}>{start && end && middleDate ? [start, middleDate, end].map((date, i) => <Text key={i} style={[styles.axisText, { textAlign: i === 0 ? 'left' : i === 2 ? 'right' : 'center' }]}>{shortDate(date)}</Text>) : null}</View>

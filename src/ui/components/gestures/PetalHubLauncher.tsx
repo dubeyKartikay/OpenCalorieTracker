@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMealTiming } from '../../MealProfiler';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -241,7 +242,20 @@ const captures = [
   { action: 'voice', label: 'Voice', glyph: 'mic', x: 78, y: 22 },
 ] as const;
 
-export function PetalHubLauncher({ suggestions, onTapAddMeal, onSelectCapture, onCommitSuggestion, onOpenChange }: PetalHubLauncherProps) {
+export function PetalHubLauncher(props: PetalHubLauncherProps) {
+  const handlers = useRef(props);
+  useLayoutEffect(() => { handlers.current = props; }, [props]);
+  const actions = useMemo(() => ({
+    onTapAddMeal: () => handlers.current.onTapAddMeal(),
+    onSelectCapture: (action: CaptureAction) => handlers.current.onSelectCapture(action),
+    onCommitSuggestion: (pick: HubSuggestion) => handlers.current.onCommitSuggestion(pick),
+    onOpenChange: (open: boolean) => handlers.current.onOpenChange?.(open),
+  }), []);
+  return <Launcher suggestions={props.suggestions} {...actions} />;
+}
+
+const Launcher = memo(function Launcher({ suggestions, onTapAddMeal, onSelectCapture, onCommitSuggestion, onOpenChange }: PetalHubLauncherProps) {
+  const timeMeal = useMealTiming();
   const picks = suggestions.slice(0, 3);
   const [hubWidth, setHubWidth] = useState(0);
   const {
@@ -334,7 +348,7 @@ export function PetalHubLauncher({ suggestions, onTapAddMeal, onSelectCapture, o
           <Pressable accessibilityRole="button" accessibilityLabel="Add meal" accessibilityHint="Tap to search, or hold and slide to choose"
             accessibilityActions={[{ name: 'activate', label: 'Add meal' }, { name: 'longpress', label: 'Show capture options' }]}
             onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') show(); else if (event.nativeEvent.actionName === 'activate') tap(onTapAddMeal); }}
-            onAccessibilityEscape={close} onPress={() => tap(onTapAddMeal)} style={[styles.handle, open && styles.handleOpen]}>
+            onAccessibilityEscape={close} onPress={event => tap(() => { timeMeal?.(event.nativeEvent.timestamp); onTapAddMeal(); })} style={[styles.handle, open && styles.handleOpen]}>
             <View style={open ? styles.handleIconOpen : undefined}>
               <DoopIcon name="plus" size={22} color={open ? colors.accent : colors.onAccent} />
             </View>
@@ -360,7 +374,7 @@ export function PetalHubLauncher({ suggestions, onTapAddMeal, onSelectCapture, o
       })}
     </View>
   </View>;
-}
+});
 
 const styles = StyleSheet.create({
   hub: { height: 222, marginTop: 14, overflow: 'visible', zIndex: 10 },

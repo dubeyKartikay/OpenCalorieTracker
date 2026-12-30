@@ -2,7 +2,7 @@ import { parseCalorieQuery, type EnergyUnit } from '../../catalog/calorieQuery';
 import { parseNutrientIntentQuery } from '../../catalog/intentQuery';
 import { resolveRequestedPortionForFood } from '../../catalog/quantityQuery';
 import type { SearchKind } from '../../catalog/types';
-import type { Quantity } from '../../domain';
+import type { FoodRecord, MealTemplate, Quantity } from '../../domain';
 
 export { resolveRequestedPortionForFood };
 
@@ -481,4 +481,108 @@ export function failShowMore(
 export function clearPendingShowMore(state: PaginatedSearchState): PaginatedSearchState {
   if (!state.pendingRequest) return state;
   return { ...state, pendingRequest: null };
+}
+
+/**
+ * Reconciles a composite saved meal's displayed FoodRecord against its live SQLite
+ * template version so synchronous previews never diverge from what confirmation logs.
+ * Ordinary (non-composite) foods remain synchronous and immediately ready.
+ */
+export function reconcileCompositeMealPreview(
+  food: FoodRecord,
+  recipe: { loading: boolean; value?: MealTemplate | null | undefined },
+  buildLiveFood: (template: MealTemplate, existing: FoodRecord) => FoodRecord,
+): { food: FoodRecord; ready: boolean } {
+  if (food.source_pack_id || !food.id.startsWith('meal:')) {
+    return { food, ready: true };
+  }
+  if (recipe.loading || !recipe.value) {
+    return { food, ready: false };
+  }
+  if (String(recipe.value.version) !== food.source_version) {
+    return { food: buildLiveFood(recipe.value, food), ready: true };
+  }
+  return { food, ready: true };
+}
+
+/**
+ * Hoisted inline editor draft for virtualized lists (e.g. Library FlatList) so
+ * scrolling an expanded row out of the render window and back preserves edits.
+ */
+export interface HoistedPortionDraft {
+  scope: string;
+  quantity?: Quantity;
+  typedState?: { unit: string; value: string } | null;
+  selectedMeals?: string[];
+  addingUnit?: boolean;
+}
+
+export function readHoistedPortionDraft(
+  draft: HoistedPortionDraft | null | undefined,
+  scope: string | undefined,
+): HoistedPortionDraft | null {
+  if (!draft || !scope || draft.scope !== scope) return null;
+  return draft;
+}
+
+export function patchHoistedPortionDraft(
+  previous: HoistedPortionDraft | null | undefined,
+  scope: string,
+  patch: Partial<Omit<HoistedPortionDraft, 'scope'>>,
+): HoistedPortionDraft {
+  const base = previous && previous.scope === scope ? previous : { scope };
+  return { ...base, ...patch, scope };
+}
+
+/**
+ * Leading-edge single-flight coalescer with cooperative AbortController cancellation.
+ * Runs the first request immediately (0 ms delay); if newer requests arrive while one
+ * is in flight, cancels the old signal and coalesces all intermediate updates so only
+ * the latest waiting request runs next.
+ */
+export function createSingleFlightCoalescer<TReq>(
+  execute: (request: TReq, signal: AbortSignal) => Promise<void>,
+) {
+  let inFlight = false;
+  let aborted = false;
+  let pending: TReq | null = null;
+  let controller: AbortController | null = null;
+
+  const launch = (request: TReq) => {
+    inFlight = true;
+    const ac = new AbortController();
+    controller = ac;
+    execute(request, ac.signal).finally(() => {
+      inFlight = false;
+      if (controller === ac) controller = null;
+      if (aborted) return;
+      const next = pending;
+      pending = null;
+      if (next !== null) launch(next);
+    });
+  };
+
+  return {
+    schedule(request: TReq) {
+      aborted = false;
+      controller?.abort();
+      if (inFlight) {
+        pending = request;
+      } else {
+        pending = null;
+        launch(request);
+      }
+    },
+    cancel() {
+      pending = null;
+      controller?.abort();
+      controller = null;
+    },
+    dispose() {
+      aborted = true;
+      pending = null;
+      controller?.abort();
+      controller = null;
+    },
+  };
 }

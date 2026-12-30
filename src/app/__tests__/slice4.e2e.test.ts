@@ -191,6 +191,178 @@ describe('Slice 4 against real Node SQLite', () => {
     expect(app.getRevision()).toBe(afterImport);
   });
 
+  it('returns a saved Breakfast while Health is pending and queues Undo behind the write', async () => {
+    const { port, records } = memoryHealth();
+    const write = port.writeNutrition;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    port.writeNutrition = vi.fn(async payload => {
+      await pending;
+      return write(payload);
+    });
+    const app = await open({ healthPort: port });
+    await enableHealth(app);
+    let saved = false;
+    const beforeAddRev = app.getResourceRevision('diary', 'goals');
+    const beforeAddDay = await app.day(DATE);
+    const confirmation = app.confirmToMeals({
+      food, quantity: { amount: 100, unit: 'g' }, meals: ['Breakfast'], date: DATE,
+    }).then(() => { saved = true; });
+    try {
+      await vi.waitFor(() => expect(port.writeNutrition).toHaveBeenCalledOnce());
+      expect(saved).toBe(true);
+      expect((await app.day(DATE)).totals.entryCount).toBe(1);
+      expect(app.undoAction?.label).toBe('Added to Breakfast');
+      expect(app.dayAfterAdd(DATE, beforeAddRev, beforeAddDay)?.totals.entryCount).toBe(1);
+      const afterAddRev = app.getResourceRevision('diary', 'goals');
+      const undo = app.undo();
+      await vi.waitFor(async () => expect((await app.day(DATE)).totals.entryCount).toBe(0));
+      // Resource revision and optimistic cache must invalidate immediately on local Undo commit,
+      // even while Health deletion is still queued behind the slow Health write.
+      expect(app.getResourceRevision('diary', 'goals')).toBeGreaterThan(afterAddRev);
+      expect(app.dayAfterAdd(DATE, beforeAddRev, beforeAddDay)).toBeUndefined();
+      expect(port.deleteNutrition).not.toHaveBeenCalled();
+      release();
+      await undo;
+      expect(port.deleteNutrition).toHaveBeenCalledOnce();
+      expect(records.size).toBe(0);
+    } finally {
+      release();
+      await confirmation;
+    }
+  });
+
+  it('prevents stale in-flight confirmations from repopulating Health records after replace or close', async () => {
+    const { port, records } = memoryHealth();
+    const write = port.writeNutrition;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    port.writeNutrition = vi.fn(async payload => {
+      await gate;
+      return write(payload);
+    });
+    const app = await open({ healthPort: port });
+    await enableHealth(app);
+    const emptyBackup = JSON.stringify({
+      schema_version: 2,
+      exported_at: new Date().toISOString(),
+      diary_days: [],
+      custom_foods: [],
+      meals: [],
+      recipe_batches: [],
+      goal_periods: [],
+      weigh_ins: [],
+      packs: [],
+      water_logs: [],
+      user_food_units: [],
+      custom_food_barcodes: [],
+      learned_portions: [],
+    });
+
+    const confirmation = app.confirmToMeals({
+      food, quantity: { amount: 100, unit: 'g' }, meals: ['Breakfast'], date: DATE,
+    });
+    const replacing = app.restoreJson(emptyBackup, 'replace');
+    try {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      release();
+      await Promise.all([confirmation, replacing]);
+      expect((await app.day(DATE)).totals.entryCount).toBe(0);
+      expect(await app.deps.userDb.getAllAsync('SELECT * FROM health_sync_records')).toEqual([]);
+      expect(records.size).toBeLessThanOrEqual(1);
+    } finally {
+      release();
+      await Promise.allSettled([confirmation, replacing]);
+    }
+  });
+
+  it('ignores Undo and Dismiss calls carrying a stale action identity after a newer action replaces Undo', async () => {
+    const app = await open();
+    await app.addWater(250, DATE);
+    const waterUndo = app.undoAction!;
+    expect(waterUndo.label).toBe('Added 250 ml water');
+    await app.confirmToMeals({ food, quantity: { amount: 100, unit: 'g' }, meals: ['Breakfast'], date: DATE });
+    const mealUndo = app.undoAction!;
+    expect(mealUndo.label).toBe('Added to Breakfast');
+
+    // A toast still showing the previous water label cannot undo or dismiss Breakfast.
+    await app.undo(waterUndo);
+    expect((await app.day(DATE)).totals.entryCount).toBe(1);
+    expect(app.undoAction).toBe(mealUndo);
+    app.dismissUndo(waterUndo);
+    expect(app.undoAction).toBe(mealUndo);
+
+    // Passing the current action identity undoes Breakfast cleanly while keeping water intact.
+    await app.undo(mealUndo);
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    expect((await app.getDailyWater(DATE)).totalMl).toBe(250);
+  });
+
+  it('deletes Health records on expired-receipt Undo and ignores expired receipts from before replace', async () => {
+    const { port, records } = memoryHealth();
+    const app = await open({ healthPort: port });
+    await enableHealth(app);
+    await confirm(app);
+    const receiptUndo = app.undoAction!;
+    expect(records.size).toBe(1);
+
+    // Simulate the 8-second toast expiry clearing controller.undoAction before the user taps Undo on a receipt.
+    app.dismissUndo();
+    expect(app.undoAction).toBeNull();
+    await app.undo(receiptUndo, { allowExpired: true });
+    expect((await app.day(DATE)).totals.entryCount).toBe(0);
+    expect(records.size).toBe(0);
+    expect(await app.deps.userDb.getAllAsync('SELECT * FROM health_sync_records')).toEqual([]);
+
+    // An expired receipt captured before restoreJson('replace') must become a safe no-op.
+    const second = await confirm(app);
+    const staleReceiptUndo = app.undoAction!;
+    const emptyBackup = JSON.stringify({
+      schema_version: 2, exported_at: new Date().toISOString(),
+      diary_days: [], custom_foods: [], meals: [], recipe_batches: [],
+      goal_periods: [], weigh_ins: [], packs: [], water_logs: [],
+      user_food_units: [], custom_food_barcodes: [], learned_portions: [],
+    });
+    await app.restoreJson(emptyBackup, 'replace');
+    await confirm(app);
+    await app.undo(staleReceiptUndo, { allowExpired: true });
+    expect((await app.day(DATE)).totals.entryCount).toBe(1);
+    expect(await app.deps.diary.getEntry(second.id)).toBeNull();
+  });
+
+  it('prevents concurrent logMealTemplate from repopulating Health records after replace', async () => {
+    const { port } = memoryHealth();
+    const write = port.writeNutrition;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    port.writeNutrition = vi.fn(async payload => {
+      await gate;
+      return write(payload);
+    });
+    const app = await open({ healthPort: port });
+    await enableHealth(app);
+    const meal = await app.saveMealTemplate({ name: 'Quick Oats', ingredients: [{ food, quantity: { amount: 100, unit: 'g' } }] });
+    const emptyBackup = JSON.stringify({
+      schema_version: 2, exported_at: new Date().toISOString(),
+      diary_days: [], custom_foods: [], meals: [], recipe_batches: [],
+      goal_periods: [], weigh_ins: [], packs: [], water_logs: [],
+      user_food_units: [], custom_food_barcodes: [], learned_portions: [],
+    });
+
+    const logging = app.logMealTemplate(meal.id, 'Breakfast', DATE, 'meal-replace-race');
+    const replacing = app.restoreJson(emptyBackup, 'replace');
+    try {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      release();
+      await Promise.all([logging, replacing]);
+      expect((await app.day(DATE)).totals.entryCount).toBe(0);
+      expect(await app.deps.userDb.getAllAsync('SELECT * FROM health_sync_records')).toEqual([]);
+    } finally {
+      release();
+      await Promise.allSettled([logging, replacing]);
+    }
+  });
+
   it('propagates saved meals, batches, copies, moves and draft confirmations with their Undo actions', async () => {
     const { port, records } = memoryHealth();
     const app = await open({ healthPort: port, aiProviderFactory: () => ({ completeJson: async () => extraction }) });

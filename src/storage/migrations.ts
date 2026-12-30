@@ -1,9 +1,39 @@
 import { generateId } from '../domain';
 import type { SqlDatabase } from './driver';
 
-export const USER_SCHEMA_VERSION = 4;
+export const USER_SCHEMA_VERSION = 5;
 
 type MigrationStep = string | ((tx: SqlDatabase) => Promise<void>);
+
+// Frozen v5 nutrient list. Rebuild only affected days from their snapshots to
+// avoid accumulating rounding errors across edits, moves, restores and Undo.
+// Guard json_extract with json_valid and cast to REAL so malformed historical
+// snapshots or huge integer values cannot abort startup migrations or triggers.
+const v5RequiredKeys = ['kcal', 'protein_g', 'carbs_g', 'fat_g'];
+const v5Keys = [...v5RequiredKeys, 'fiber_g', 'sugar_g', 'sat_fat_g',
+  'sodium_mg', 'calcium_mg', 'iron_mg', 'potassium_mg'];
+const v5RawAmount = (key: string) => `json_extract(snapshot_json, '$.nutrients.${key}')`;
+const v5Amount = (key: string) =>
+  `CASE WHEN json_valid(snapshot_json) AND typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0 AND CAST(${v5RawAmount(key)} AS REAL) < 1e308 THEN CAST(${v5RawAmount(key)} AS REAL) END`;
+const v5ValidSnapshot = [
+  'json_valid(snapshot_json)',
+  ...v5RequiredKeys.map(key => `typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0 AND CAST(${v5RawAmount(key)} AS REAL) < 1e308`),
+].join(' AND ');
+const v5Nutrients = v5Keys.map(key => `'${key}', SUM(${v5Amount(key)})`).join(',');
+const v5Unknown = v5Keys.map(key => {
+  const rawMissing = `json_extract(snapshot_json, '$.unknown_nutrient_counts.${key}')`;
+  const missing = `CASE WHEN json_valid(snapshot_json) AND typeof(${rawMissing}) IN ('integer','real') THEN MIN(9007199254740991.0, MAX(0.0, CAST(${rawMissing} AS REAL))) ELSE 0.0 END`;
+  return `'${key}', CAST(MIN(9007199254740991.0, SUM(MAX(CASE WHEN ${v5Amount(key)} IS NULL THEN 1.0 ELSE 0.0 END, ${missing}))) AS INTEGER)`;
+}).join(',');
+function refreshDays(condition: string) {
+  return `
+    DELETE FROM diary_daily_totals WHERE ${condition};
+    INSERT INTO diary_daily_totals(date, totals_json)
+    SELECT date, json_object('entryCount', COUNT(*), 'nutrients', json_object(${v5Nutrients}),
+      'unknownCount', json_object(${v5Unknown}))
+    FROM diary_entries WHERE draft_state='confirmed' AND ${v5ValidSnapshot} AND ${condition} GROUP BY date;
+  `;
+}
 
 const migrations: MigrationStep[] = [String.raw`
 CREATE TABLE diary_days (date TEXT PRIMARY KEY, completeness TEXT NOT NULL CHECK(completeness IN ('complete','partial','none')), updated_at TEXT NOT NULL);
@@ -124,7 +154,20 @@ CREATE UNIQUE INDEX goal_periods_date ON goal_periods(effective_from_date);
     WHERE food_key LIKE 'recipe:%';
     DELETE FROM learned_portions WHERE food_key LIKE 'recipe:%';
   `);
-}];
+}, String.raw`
+CREATE INDEX diary_entries_recent ON diary_entries(occurred_at DESC) WHERE draft_state='confirmed';
+CREATE INDEX diary_entries_by_day ON diary_entries(date, occurred_at, id);
+DROP INDEX IF EXISTS diary_entries_draft_state;
+CREATE TABLE diary_daily_totals (date TEXT PRIMARY KEY, totals_json TEXT NOT NULL);
+${refreshDays('1')}
+CREATE TRIGGER diary_totals_insert AFTER INSERT ON diary_entries WHEN NEW.draft_state='confirmed'
+BEGIN ${refreshDays('date=NEW.date')} END;
+CREATE TRIGGER diary_totals_delete AFTER DELETE ON diary_entries WHEN OLD.draft_state='confirmed'
+BEGIN ${refreshDays('date=OLD.date')} END;
+CREATE TRIGGER diary_totals_update AFTER UPDATE ON diary_entries
+WHEN NEW.draft_state='confirmed' OR OLD.draft_state='confirmed'
+BEGIN ${refreshDays('date IN (OLD.date, NEW.date)')} END;
+`];
 
 export async function migrateDatabase(db: SqlDatabase): Promise<void> {
   await db.execAsync('PRAGMA foreign_keys = ON');

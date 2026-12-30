@@ -1,7 +1,12 @@
-import { diaryEntrySnapshotSchema, isoDateSchema } from '../../domain';
+import { diaryEntrySnapshotSchema, isoDateSchema, nutrientAggregateSchema } from '../../domain';
 import type { DiaryDay, DiaryEntrySnapshot } from '../../domain';
 import type { SqlDatabase } from '../driver';
 import { foodKey, nowIso, parseJson } from './shared';
+
+const insertEntry = 'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING';
+const markDayComplete = "INSERT INTO diary_days VALUES(?,'complete',?) ON CONFLICT(date) DO UPDATE SET completeness='complete',updated_at=excluded.updated_at";
+const learnPortion = `INSERT INTO learned_portions(food_key,unit,amount,last_used_at) VALUES(?,?,?,?)
+  ON CONFLICT(food_key,unit,amount) DO UPDATE SET use_count=use_count+1,last_used_at=excluded.last_used_at`;
 
 export class DiaryRepo {
   constructor(private readonly db: SqlDatabase) {}
@@ -16,14 +21,20 @@ export class DiaryRepo {
   }
   /** Internal snapshot writer; does not learn portions or reinterpret nutrition. */
   async writeSnapshot(input: DiaryEntrySnapshot): Promise<void> {
-    const entry = diaryEntrySnapshotSchema.parse(input);
+    await this.writeValidated(diaryEntrySnapshotSchema.parse(input), false);
+  }
+  /** Prepare only the SQL, without taking a write lock or binding any food data. */
+  prepareConfirmation() {
+    return this.db.prepareWritesAsync?.([insertEntry, markDayComplete, learnPortion]);
+  }
+  private writeValidated(entry: DiaryEntrySnapshot, insertOnly: boolean) {
     const now = nowIso();
-    await this.db.runAsync(`INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET idempotency_key=excluded.idempotency_key,date=excluded.date,
+    const sql = insertOnly ? insertEntry : `INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET idempotency_key=excluded.idempotency_key,date=excluded.date,
       occurred_at=excluded.occurred_at,time_zone=excluded.time_zone,meal=excluded.meal,
-      draft_state=excluded.draft_state,snapshot_json=excluded.snapshot_json,updated_at=excluded.updated_at`,
-    entry.id, entry.idempotency_key, entry.date, entry.occurred_at, entry.time_zone, entry.meal,
-    entry.draft_state, JSON.stringify(entry), now, now);
+      draft_state=excluded.draft_state,snapshot_json=excluded.snapshot_json,updated_at=excluded.updated_at`;
+    return this.db.runAsync(sql,
+      entry.id, entry.idempotency_key, entry.date, entry.occurred_at, entry.time_zone, entry.meal,
+      entry.draft_state, JSON.stringify(entry), now, now);
   }
   private async syncDayCompleteness(date: string): Promise<void> {
     const row = await this.db.getFirstAsync<{ count: number }>(
@@ -51,25 +62,28 @@ export class DiaryRepo {
     });
   }
   async confirmEntryWithStatus(input: DiaryEntrySnapshot | string): Promise<{ entry: DiaryEntrySnapshot; changed: boolean }> {
-    return this.db.withTransactionAsync(async (tx) => {
-      const repo = new DiaryRepo(tx);
-      const candidate = typeof input === 'string' ? await repo.getEntry(input) : input;
-      if (!candidate) throw new Error('Diary draft not found');
-      const parsed = diaryEntrySnapshotSchema.parse(candidate);
-      const byKey = await repo.findKey(parsed.idempotency_key);
-      if (byKey?.draft_state === 'confirmed') {
-        return { entry: byKey, changed: false };
-      }
-      const byId = await repo.getEntry(parsed.id);
-      if (byId && byId.idempotency_key !== parsed.idempotency_key) throw new Error('Diary id already belongs to a different operation');
-      const entry = { ...parsed, id: byKey?.id ?? parsed.id, draft_state: 'confirmed' as const };
-      await repo.writeSnapshot(entry);
-      await repo.syncDayCompleteness(entry.date);
-      await tx.runAsync(`INSERT INTO learned_portions(food_key,unit,amount,last_used_at) VALUES(?,?,?,?)
-        ON CONFLICT(food_key,unit,amount) DO UPDATE SET use_count=use_count+1,last_used_at=excluded.last_used_at`,
-      foodKey(entry.food), entry.quantity.unit, entry.quantity.amount, nowIso());
-      return { entry, changed: true };
-    });
+    return this.db.withTransactionAsync(tx => new DiaryRepo(tx).confirmInTransaction(input));
+  }
+  /** Caller must hold the transaction covering the entry, day and learned portion. */
+  async confirmInTransaction(input: DiaryEntrySnapshot | string): Promise<{ entry: DiaryEntrySnapshot; changed: boolean }> {
+    const candidate = typeof input === 'string' ? await this.getEntry(input) : input;
+    if (!candidate) throw new Error('Diary draft not found');
+    const parsed = diaryEntrySnapshotSchema.parse(candidate);
+    const entry = { ...parsed, draft_state: 'confirmed' as const };
+    // New entries need no preliminary reads. Only reconcile retries, drafts
+    // and conflicting IDs if a uniqueness constraint prevented the insert.
+    if ((await this.writeValidated(entry, true)).changes === 0) {
+      const byKey = await this.findKey(entry.idempotency_key);
+      if (byKey?.draft_state === 'confirmed') return { entry: byKey, changed: false };
+      const byId = await this.getEntry(entry.id);
+      if (byId && byId.idempotency_key !== entry.idempotency_key) throw new Error('Diary id already belongs to a different operation');
+      if (byKey) entry.id = byKey.id;
+      await this.writeValidated(entry, false);
+    }
+    // The row just written is confirmed, so this day cannot be empty.
+    await this.db.runAsync(markDayComplete, entry.date, nowIso());
+    await this.db.runAsync(learnPortion, foodKey(entry.food), entry.quantity.unit, entry.quantity.amount, nowIso());
+    return { entry, changed: true };
   }
   async confirmEntry(input: DiaryEntrySnapshot | string): Promise<DiaryEntrySnapshot> {
     return (await this.confirmEntryWithStatus(input)).entry;
@@ -125,15 +139,33 @@ export class DiaryRepo {
   }
   async getDiaryDay(date: string): Promise<DiaryDay | null> {
     isoDateSchema.parse(date);
-    return this.db.withTransactionAsync(async (tx) => {
-      const row = await tx.getFirstAsync<{ completeness: DiaryDay['completeness'] }>('SELECT completeness FROM diary_days WHERE date=?', date);
-      if (!row) return null;
-      const entries = (await tx.getAllAsync<{ snapshot_json: string }>('SELECT snapshot_json FROM diary_entries WHERE date=? ORDER BY occurred_at,id', date))
-        .map((item) => parseJson(item.snapshot_json, diaryEntrySnapshotSchema));
-      const completeness: DiaryDay['completeness'] = entries.some((entry) => entry.draft_state === 'confirmed') ? 'complete' : 'none';
-      return { date, completeness, entries };
-    });
+    // One statement gives a consistent snapshot, including an explicitly stored empty day.
+    const rows = await this.db.getAllAsync<{ snapshot_json: string | null }>(
+      `SELECT e.snapshot_json FROM diary_days d LEFT JOIN diary_entries e ON e.date=d.date
+       WHERE d.date=? ORDER BY e.occurred_at,e.id`, date);
+    if (!rows.length) return null;
+    const entries = rows.flatMap(row => row.snapshot_json === null ? [] : [parseJson(row.snapshot_json, diaryEntrySnapshotSchema)]);
+    const completeness = entries.some(entry => entry.draft_state === 'confirmed') ? 'complete' : 'none';
+    return { date, completeness, entries };
   }
+
+  async listDailyTotals(from: string, to: string) {
+    isoDateSchema.parse(from);
+    isoDateSchema.parse(to);
+    const rows = await this.db.getAllAsync<{ date: string; totals_json: string }>(
+      'SELECT date, totals_json FROM diary_daily_totals WHERE date BETWEEN ? AND ? ORDER BY date', from, to);
+    const totals: (ReturnType<typeof nutrientAggregateSchema.parse> & { date: string })[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = nutrientAggregateSchema.safeParse(JSON.parse(row.totals_json));
+        if (parsed.success) totals.push({ date: row.date, ...parsed.data });
+      } catch {
+        // Isolate malformed aggregate rows so valid history remains readable.
+      }
+    }
+    return totals;
+  }
+
   async listDiaryDays(from?: string, to?: string): Promise<DiaryDay[]> {
     if (from) isoDateSchema.parse(from);
     if (to) isoDateSchema.parse(to);

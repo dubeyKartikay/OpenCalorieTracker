@@ -70,6 +70,12 @@ export function useKeyboardHeight(): number {
   return keyboardHeight;
 }
 
+// The full-screen meal stage owns input and accessibility while open.
+// Retain the covered diary until it can show the latest props on dismissal.
+const PageBody = React.memo(function PageBody({ children }: React.PropsWithChildren<{ covered: boolean }>) {
+  return <>{children}</>;
+}, (_previous, next) => next.covered);
+
 export function Page({
   title,
   action,
@@ -106,6 +112,7 @@ export function Page({
       <ScrollView
         ref={scrollRef}
         scrollEnabled={scrollEnabled}
+        style={contentHidden ? { opacity: 0 } : undefined}
         pointerEvents={contentPointerEvents}
         importantForAccessibility={contentHidden ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={contentHidden}
@@ -131,7 +138,7 @@ export function Page({
             {action}
           </View>
         )}
-        {children}
+        <PageBody covered={contentHidden && Boolean(stage)}>{children}</PageBody>
       </ScrollView>
       {footer && (
         <View

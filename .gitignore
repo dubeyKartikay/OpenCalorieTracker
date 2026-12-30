@@ -10,6 +10,8 @@ node_modules/
 /ios
 modules/*/android/build/
 modules/*/android/.cxx/
+tools/perf-modules/*/android/build/
+tools/perf-modules/*/android/.cxx/
 dist/
 web-build/
 coverage/

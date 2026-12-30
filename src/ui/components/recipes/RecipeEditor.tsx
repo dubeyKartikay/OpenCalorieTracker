@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { packPrompt } from '../../foodLabels';
-import { useAppRuntime, useAsyncResource, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
+import { useAppRuntime, useResourceRevision, useAsyncResource, useCatalogSearch, usePreferences } from '../../../app/AppRuntimeContext';
 import { scaleNutrients, type NutrientAggregate, type RecipeIngredient } from '../../../domain';
 import { GLOBAL_FOOD_UNITS_KEY } from '../../../storage';
 import { hapticLight, hapticSelection } from '../../haptics';
@@ -203,7 +203,7 @@ function IngredientSearch({
   energyUnit: 'kcal' | 'kJ';
 }) {
   const { controller } = useAppRuntime();
-  const revision = controller.getRevision();
+  const revision = useResourceRevision('library', 'packs');
   const [query, setQuery] = useState('');
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);

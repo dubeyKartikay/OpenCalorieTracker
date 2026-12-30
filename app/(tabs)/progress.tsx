@@ -1,3 +1,4 @@
+import { useCommitTimer } from '../../src/ui/useCommitTimer';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -55,6 +56,7 @@ export default function Progress() {
   const result = useProgressData(range, end);
   const loadCalendar = useDateRangeCalendarLoader();
   const value = result.value;
+  const markRange = useCommitTimer('progress', value ? String(range) : null);
   const dailyDays = value?.daily ?? [];
   const targetGoal = value?.targetGoal ?? null;
   const unit = preferences.value?.weightUnit ?? 'kg';
@@ -113,7 +115,7 @@ export default function Progress() {
   return <Page><View>
     <View style={styles.header}>
       <Pressable ref={rangeRef} accessibilityRole="button" accessibilityLabel="Choose date range" accessibilityState={{ expanded: !!calendarAnchor }} onPress={() => { closeWeighIn(); measurePopoverAnchor(rangeRef.current, setCalendarAnchor); }} style={styles.rangeButton}><Text numberOfLines={1} style={styles.rangeLabel}>{`${shortRailDate(start)} – ${shortRailDate(end)}`}</Text><DoopIcon name="chevronDown" size={14} color={colors.muted} /></Pressable>
-      <View accessibilityLabel="Chart range" style={styles.rangeTrack}>{RANGES.map(item => <Pressable key={item.days} accessibilityRole="button" accessibilityLabel={item.days === 7 ? 'Week' : item.days === 30 ? 'Month' : item.days === 90 ? 'Three months' : 'Year'} accessibilityState={{ selected: range === item.days }} onPress={() => { if (range !== item.days) hapticSelection(); setRange(item.days); setSelectedDay(null); closeWeighIn(); }} style={[styles.rangeSegment, range === item.days && styles.rangeActive]}><Text style={[styles.rangeSegmentText, range === item.days && styles.rangeActiveText]}>{item.label}</Text></Pressable>)}</View>
+      <View accessibilityLabel="Chart range" style={styles.rangeTrack}>{RANGES.map(item => <Pressable key={item.days} accessibilityRole="button" accessibilityLabel={item.days === 7 ? 'Week' : item.days === 30 ? 'Month' : item.days === 90 ? 'Three months' : 'Year'} accessibilityState={{ selected: range === item.days }} onPress={() => { if (range !== item.days) { markRange(String(item.days)); hapticSelection(); } setRange(item.days); setSelectedDay(null); closeWeighIn(); }} style={[styles.rangeSegment, range === item.days && styles.rangeActive]}><Text style={[styles.rangeSegmentText, range === item.days && styles.rangeActiveText]}>{item.label}</Text></Pressable>)}</View>
     </View>
     {error ? <View style={{ marginVertical: 8 }}><ErrorMessage message={error} /></View> : null}
     <TwoPane gap={30} primary={<View>

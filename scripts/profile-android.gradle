@@ -1,0 +1,5 @@
+allprojects { project ->
+  project.plugins.withId("com.android.application") {
+    project.android.buildTypes.release.applicationIdSuffix = ".perftest"
+  }
+}

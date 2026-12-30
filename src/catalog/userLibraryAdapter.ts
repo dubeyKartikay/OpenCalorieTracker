@@ -10,6 +10,9 @@ import { parseQuantityQuery } from './quantityQuery';
 import { appendFallbackFoodUnits, matchClassToTier, matchTier, mergeFoodUnits, preferredPreparation } from './ranker';
 import type { FoodSourceAdapter, SearchCandidate, SearchMatchClass, SearchMatchedVia, SearchOptions } from './types';
 
+// Reuse the same locale rules across all comparisons in a result set.
+const searchCollator = new Intl.Collator();
+
 function scoreUserFood(
   food: FoodRecord,
   needle: string,
@@ -57,6 +60,8 @@ function scoreUserFood(
         bestEdit = res.editDistance;
         bestVia = res.via;
         isWholeWord = whole;
+        // No following word can improve an exact whole-word match.
+        if (whole && bestEdit === 0) break;
       }
     }
 
@@ -138,7 +143,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
   async getMeta(): Promise<PackMeta> {
     return { pack_id: 'user', name: 'Yours', version: '1', kind: 'custom', region: null, license: 'Private', attribution_text: 'Your library', attribution_url: null, schema_version: 2 };
   }
-  private mergePersonalUnits(food: FoodRecord, personal: FoodUnit[]): FoodRecord {
+  mergePersonalUnits(food: FoodRecord, personal: FoodUnit[]): FoodRecord {
     const hasDerivedPortion = !food.source_pack_id && food.id.startsWith('meal:') && food.units.some((unit) => unit.label === 'portion');
     const filteredPersonal = hasDerivedPortion ? personal.filter((unit) => unit.label !== 'portion') : personal;
     return filteredPersonal.length > 0 ? { ...food, units: mergeFoodUnits(food.units, filteredPersonal) } : food;
@@ -146,7 +151,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
   private async personalUnits(food: FoodRecord): Promise<FoodRecord> {
     return this.mergePersonalUnits(food, await this.library.listUserFoodUnits(foodKey(food)));
   }
-  private loggable(meal: MealTemplate, total = calculateRecipeTotal(meal.ingredients)): FoodRecord {
+  loggable(meal: MealTemplate, total = calculateRecipeTotal(meal.ingredients)): FoodRecord {
     const id = 'meal:' + meal.id;
     const servings = meal.servings_count ?? 1;
     const servingGrams = meal.cooked_weight_g === null ? null : meal.cooked_weight_g / servings;
@@ -186,8 +191,8 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
         })
         .sort((a, b) =>
           compareCalorieFoods(a, b, calorieQuery) ||
-          normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)) ||
-          a.id.localeCompare(b.id),
+          searchCollator.compare(normalizeSearchText(a.name), normalizeSearchText(b.name)) ||
+          searchCollator.compare(a.id, b.id),
         )
         .slice(0, limit);
       const unitsByKey = await this.library.listUserFoodUnitsForKeys(matching.map((food) => foodKey(food)));
@@ -218,7 +223,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       ]);
       const foods = [...custom, ...meals.map((meal) => this.loggable(meal))]
         .filter((food) => matchesNutrientIntent(food, intent))
-        .sort((a, b) => compareByNutrientIntent(a, b, intent.sortBy) || normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name)))
+        .sort((a, b) => compareByNutrientIntent(a, b, intent.sortBy) || searchCollator.compare(normalizeSearchText(a.name), normalizeSearchText(b.name)))
         .slice(0, limit);
       const unitsByKey = await this.library.listUserFoodUnitsForKeys(foods.map((food) => foodKey(food)));
       return foods.map((food, index) => ({
@@ -267,6 +272,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
     const scored: {
       food: FoodRecord;
       evalFood: FoodRecord;
+      normalizedName: string;
       matchClass: SearchMatchClass;
       editDistance: number;
       matchedVia: SearchMatchedVia;
@@ -284,6 +290,7 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
       scored.push({
         food,
         evalFood,
+        normalizedName: normalizeSearchText(food.name),
         matchClass: res.matchClass,
         editDistance: res.editDistance,
         matchedVia: res.matchedVia,
@@ -298,8 +305,8 @@ export class UserLibraryAdapter implements FoodSourceAdapter {
         Number(b.prepStateMatch) - Number(a.prepStateMatch) ||
         (intent ? compareByNutrientIntent(a.evalFood, b.evalFood, intent.sortBy, requestedQuantity) : 0) ||
         b.score - a.score ||
-        normalizeSearchText(a.food.name).localeCompare(normalizeSearchText(b.food.name)) ||
-        a.food.id.localeCompare(b.food.id),
+        searchCollator.compare(a.normalizedName, b.normalizedName) ||
+        searchCollator.compare(a.food.id, b.food.id),
     );
 
     const top = scored.slice(0, limit);

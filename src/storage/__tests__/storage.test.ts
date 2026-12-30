@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { calculateBatchServing, generateId, nutrientKeys } from '../../domain';
+import { calculateBatchServing, generateId, nutrientKeys, sumNutrients } from '../../domain';
+import { number } from '../../ui/format';
 import type { HealthSyncRecord, OfflinePhotoDraft, MealTemplate, WaterLog } from '../../domain';
 import { exportBundle, restoreBundle } from '../exportImport';
 import { migrateDatabase, USER_SCHEMA_VERSION } from '../migrations';
@@ -45,7 +46,7 @@ describe('real user SQLite migrations and transaction isolation', () => {
     await expect(migrateDatabase(db)).rejects.toThrow('Unsupported');
     expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: future });
   });
-  it('upgrades a persisted v1 database to v2 while preserving historical data', async () => {
+  it('upgrades a persisted v1 database to v5 while preserving historical data', async () => {
     const path = join(await scope.directory(), 'user.db');
     const v1 = scope.open(path);
     // Run only the frozen first migration to build a real pre-upgrade user.db.
@@ -63,6 +64,8 @@ describe('real user SQLite migrations and transaction isolation', () => {
     await migrateDatabase(upgraded);
     expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
     expect(await new DiaryRepo(upgraded).getEntry(snapshot.id)).toEqual(snapshot);
+    expect(await new DiaryRepo(upgraded).listDailyTotals(snapshot.date, snapshot.date))
+      .toEqual([{ date: snapshot.date, ...sumNutrients([snapshot]) }]);
     expect(await new LibraryRepo(upgraded).getCustomFood('v1-custom')).toEqual(food({ id: 'v1-custom' }));
     expect(await upgraded.getFirstAsync('SELECT value_json FROM preferences WHERE key=?', 'theme')).toEqual({ value_json: '"dark"' });
     const log = water();
@@ -72,6 +75,123 @@ describe('real user SQLite migrations and transaction isolation', () => {
     expect(await new PhotoDraftRepo(upgraded).listDrafts()).toEqual([]);
     expect(await upgraded.getAllAsync("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('water_logs_date','offline_photo_drafts_created') ORDER BY name"))
       .toEqual([{ name: 'offline_photo_drafts_created' }, { name: 'water_logs_date' }]);
+  });
+  it('keeps daily totals consistent through partial recipes, drafts, moves, rollback and replace', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const start = '2026-11-23';
+    const end = '2026-11-24';
+    const read = () => diary.listDailyTotals(start, end);
+    const draft = await diary.upsertDraft(entry());
+    expect(await read()).toEqual([]);
+    const first = await diary.confirmEntry(draft.id);
+    const second = await diary.confirmEntry(entry({
+      nutrients: { ...first.nutrients, fiber_g: 2 },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 3, sugar_g: 2 },
+    }));
+    const original = [{ date: start, ...sumNutrients([first, second]) }];
+    expect(await read()).toEqual(original);
+    const backup = await exportBundle(db);
+    await diary.moveEntry(first.id, end);
+    expect(await read()).toEqual([{ date: start, ...sumNutrients([second]) }, { date: end, ...sumNutrients([first]) }]);
+    await expect(db.withTransactionAsync(async tx => {
+      await new DiaryRepo(tx).deleteEntry(second.id);
+      throw new Error('cancel');
+    })).rejects.toThrow('cancel');
+    expect(await read()).toHaveLength(2);
+    await diary.deleteEntry(second.id);
+    expect(await read()).toEqual([{ date: end, ...sumNutrients([first]) }]);
+    await restoreBundle(db, backup, { mode: 'replace' });
+    expect(await read()).toEqual(original);
+  });
+  it('upgrades v4 databases containing malformed snapshots or huge kcal integers without blocking startup', async () => {
+    const path = join(await scope.directory(), 'v4-edge.db');
+    const v4 = scope.open(path);
+    const migrationsSource = readFileSync('src/storage/migrations.ts', 'utf8');
+    const rawBlocks = [...migrationsSource.matchAll(/String\.raw`([\s\S]*?)`/g)].map(m => m[1]!);
+    await v4.execAsync(rawBlocks[0]!);
+    await v4.execAsync(rawBlocks[1]!);
+    await v4.execAsync(rawBlocks[2]!);
+    await v4.execAsync(
+      'CREATE TABLE IF NOT EXISTS meal_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, meal_json TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, use_count INTEGER NOT NULL DEFAULT 0, last_used_at TEXT)',
+    );
+    await v4.execAsync('PRAGMA user_version=4');
+    const malformedId = generateId();
+    const malformedDate = '2026-11-20';
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      malformedId, 'bad-key', malformedDate, `${malformedDate}T12:00:00Z`, 'UTC', 'Lunch', 'confirmed', '{bad json', at, at,
+    );
+    const hugeDate = '2026-11-21';
+    const hugeA = entry({ date: hugeDate, nutrients: { ...entry().nutrients, kcal: 4.7e18 } });
+    const hugeB = entry({ date: hugeDate, nutrients: { ...entry().nutrients, kcal: 4.7e18 } });
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      hugeA.id, hugeA.idempotency_key, hugeDate, hugeA.occurred_at, 'UTC', 'Lunch', 'confirmed', JSON.stringify(hugeA), at, at,
+    );
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      hugeB.id, hugeB.idempotency_key, hugeDate, hugeB.occurred_at, 'UTC', 'Dinner', 'confirmed', JSON.stringify(hugeB), at, at,
+    );
+    await v4.closeAsync();
+
+    const upgraded = scope.open(path);
+    await migrateDatabase(upgraded);
+    expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
+    // Problematic snapshot is preserved untouched in diary_entries for recovery.
+    expect(await upgraded.getFirstAsync<{ snapshot_json: string }>('SELECT snapshot_json FROM diary_entries WHERE id=?', malformedId))
+      .toEqual({ snapshot_json: '{bad json' });
+    const totals = await new DiaryRepo(upgraded).listDailyTotals(malformedDate, hugeDate);
+    expect(totals).toHaveLength(1);
+    expect(totals[0]?.date).toBe(hugeDate);
+    expect(totals[0]?.nutrients?.kcal).toBe(sumNutrients([hugeA, hugeB]).nutrients?.kcal);
+    // Corrupt aggregate row in diary_daily_totals is isolated instead of crashing readers.
+    await upgraded.runAsync('INSERT INTO diary_daily_totals VALUES(?,?)', '2026-11-22', '{corrupt');
+    expect((await new DiaryRepo(upgraded).listDailyTotals(malformedDate, '2026-11-22')).map(item => item.date)).toEqual([hugeDate]);
+
+    // Huge unknown_nutrient_counts (>= 1e20) must clamp instead of overflowing int64,
+    // and negative optional nutrients must count as unknown instead of dropping the day.
+    const edgeDate = '2026-11-23';
+    const hugeUnknownA = entry({
+      date: edgeDate,
+      nutrients: { ...entry().nutrients, fiber_g: null },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 1e20 },
+    });
+    const hugeUnknownB = entry({
+      date: edgeDate,
+      nutrients: { ...entry().nutrients, fiber_g: null },
+      unknown_nutrient_counts: { ...sumNutrients([]).unknownCount, fiber_g: 1e20 },
+    });
+    const negativeOptional = {
+      ...entry({ date: edgeDate }),
+      nutrients: { ...entry().nutrients, fiber_g: -1 },
+    };
+    for (const row of [hugeUnknownA, hugeUnknownB, negativeOptional]) {
+      await upgraded.runAsync(
+        'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+        row.id, row.idempotency_key, edgeDate, row.occurred_at, 'UTC', 'Lunch', 'confirmed', JSON.stringify(row), at, at,
+      );
+    }
+    const [edgeTotals] = await new DiaryRepo(upgraded).listDailyTotals(edgeDate, edgeDate);
+    expect(edgeTotals?.entryCount).toBe(3);
+    expect(edgeTotals?.nutrients?.kcal).toBeCloseTo(390, 5);
+    expect(edgeTotals?.nutrients?.fiber_g).toBeNull();
+    expect(edgeTotals?.unknownCount.fiber_g).toBe(Number.MAX_SAFE_INTEGER);
+  });
+  it('matches Today JS totals and Progress SQLite totals at fractional display rounding boundaries', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const date = '2026-11-25';
+    const kcals = [135.7, 120.6, 174.2];
+    const entries = [];
+    for (const kcal of kcals) {
+      entries.push(await diary.confirmEntry(entry({ date, nutrients: { ...entry().nutrients, kcal } })));
+    }
+    const jsTotals = sumNutrients(entries);
+    const [sqlTotals] = await diary.listDailyTotals(date, date);
+    expect(jsTotals.nutrients?.kcal).toBe(430.5);
+    expect(sqlTotals?.nutrients?.kcal).toBe(430.5);
+    expect(number(jsTotals.nutrients?.kcal)).toBe(number(sqlTotals?.nutrients?.kcal));
   });
   it('rolls back nested work and queues external writes outside a failed transaction', async () => {
     const db = await scope.user();
@@ -101,6 +221,18 @@ describe('diary commits, Undo and immutable snapshots', () => {
     expect((await new LibraryRepo(db).listLearnedPortions('usda:rice'))[0]?.use_count).toBe(1);
     expect(await diary.upsertDraft({ ...draft, meal: 'Edited draft retry' })).toEqual(results[0]);
     expect(await diary.confirmEntry({ ...draft, meal: 'Edited confirm retry' })).toEqual(results[0]);
+  });
+  it('rejects a conflicting operation ID and reconciles a retry of a draft under a new ID', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const saved = await diary.confirmEntry(entry());
+    const draft = await diary.upsertDraft(entry({ draft_state: 'draft' }));
+    await expect(diary.confirmEntry({ ...draft, id: saved.id })).rejects.toThrow('different operation');
+    expect(await diary.getEntry(saved.id)).toEqual(saved);
+    expect(await diary.getEntry(draft.id)).toEqual(draft);
+    const result = await diary.confirmEntryWithStatus({ ...draft, id: generateId() });
+    expect(result).toEqual({ changed: true, entry: { ...draft, draft_state: 'confirmed' } });
+    expect((await new LibraryRepo(db).listLearnedPortions('usda:rice'))[0]?.use_count).toBe(2);
   });
   it('marks any day with confirmed entries complete and reverts to none when emptied', async () => {
     const db = await scope.user();

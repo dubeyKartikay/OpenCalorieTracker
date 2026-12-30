@@ -7,7 +7,6 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -40,7 +39,7 @@ export function RevealPanel({ visible, direction = 'down', style, children }: Re
       if (reducedMotion) {
         progress.set(1);
       } else {
-        progress.set(withSpring(1, { damping: 24, stiffness: 320, mass: 0.78 }));
+        progress.set(withTiming(1, { duration: 75, easing: Easing.out(Easing.cubic) }));
       }
       return;
     }
@@ -53,7 +52,7 @@ export function RevealPanel({ visible, direction = 'down', style, children }: Re
     progress.set(
       withTiming(
         0,
-        { duration: 145, easing: Easing.out(Easing.cubic) },
+        { duration: 75, easing: Easing.out(Easing.cubic) },
         finished => {
           if (finished) scheduleOnRN(setMounted, false);
         },

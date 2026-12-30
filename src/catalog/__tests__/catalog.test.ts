@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { calculateNutrition, generateId, nutrientKeys, sumNutrients } from '../../domain';
 import { at, buildFixturePack, entry, food, meta, resources } from '../../storage/__tests__/fixtures';
 import { exportBundle, restoreBundle } from '../../storage/exportImport';
@@ -16,6 +16,27 @@ const scope = resources();
 const candidate = (overrides: Partial<SearchCandidate> = {}): SearchCandidate => ({ food: food(), bucket: 'database', sourceLabel: 'USDA', packPriority: 100, matchTier: 0, prepStateMatch: false, withinPackRank: 0, matchedAlias: null, ...overrides });
 
 describe('Slice 1 backend using real read-only pack files and persistent user.db', () => {
+  it('batches Library reads by pack while keeping live units, pin order and missing-pack snapshots', async () => {
+    const user = await scope.user();
+    const pack = scope.open();
+    const catalog = new FoodSourceRegistry(user);
+    const foods = Array.from({ length: 24 }, (_, i) => food({ id: String(i), source_id: String(i), name: 'Rice ' + i }));
+    await buildFixturePack(pack, meta(), foods.map(record => ({ food: record })));
+    await catalog.mountPack('usda', pack);
+    const cup = { label: 'cup', grams: 180, ml: null };
+    await new LibraryRepo(user).upsertUserFoodUnit('usda:3', cup);
+    const packReads = vi.spyOn(pack, 'getAllAsync');
+    const userReads = vi.spyOn(user, 'getAllAsync');
+    const pin = { ...foods[3]!, name: 'Outdated name' };
+    const missing = food({ source_pack_id: 'removed' });
+    const results = await catalog.resolveLibraryFoods([], [], [pin], [...foods, missing]);
+    expect(results).toHaveLength(25);
+    expect(results[0]).toEqual({ ...foods[3], units: [cup] });
+    expect(results.at(-1)).toEqual(missing);
+    expect(packReads).toHaveBeenCalledTimes(2);
+    expect(userReads).toHaveBeenCalledTimes(1);
+  });
+
   it('searches, portions, confirms once, reopens, exports/restores, imports another pack and preserves history', async () => {
     const directory = await scope.directory();
     const pack1Path = join(directory, 'usda.octpack.sqlite');
@@ -553,5 +574,33 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     expect(first7.hasMoreDatabase).toBe(true);
     expect(first7.database.slice(0, 4).map((item) => `${item.food.source_pack_id}:${item.food.id}`))
       .toEqual(first4.database.map((item) => `${item.food.source_pack_id}:${item.food.id}`));
+  });
+
+  it('merges personal units into missing-pack fallback snapshots in resolveLibraryFoods', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    const missingPackFood = food({
+      id: 'missing-1',
+      source_id: 'missing-1',
+      name: 'Archived Lentils',
+      source_pack_id: 'uninstalled-pack',
+      provenance_kind: 'database',
+    });
+    await new LibraryRepo(user).upsertUserFoodUnit('uninstalled-pack:missing-1', { label: 'katori', grams: 150, ml: null });
+
+    const resolved = await registry.resolveLibraryFoods([], [], [missingPackFood], []);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.units.some(unit => unit.label === 'katori' && unit.grams === 150)).toBe(true);
+  });
+
+  it('short-circuits search immediately when the AbortSignal is already aborted', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await new LibraryRepo(user).upsertCustomFood(food({ id: 'custom-oats', name: 'Rolled Oats' }));
+    const ac = new AbortController();
+    ac.abort();
+
+    const result = await registry.search('oats', { limit: 10, signal: ac.signal });
+    expect(result).toEqual({ yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false });
   });
 });
