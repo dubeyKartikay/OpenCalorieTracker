@@ -30,6 +30,7 @@ it.runIf(process.env.OCT_BENCH === '1')('local controller interactions finish wi
   });
   expect((await app.progress(365, end)).completeDays).toBe(365);
   expect((await app.search('rice', { limit: 16 })).yours).toHaveLength(16);
+  let flipUnit = false;
   const cases = {
     day: () => app.day(end),
     week: () => app.getWeekSummary(end),
@@ -38,7 +39,7 @@ it.runIf(process.env.OCT_BENCH === '1')('local controller interactions finish wi
     year: () => app.progress(365, end),
     search: () => app.search('oats', { limit: 16 }),
     broadSearch: () => app.search('rice', { limit: 16 }),
-    preferences: () => app.updatePreferences({ weightUnit: 'kg' }),
+    preferences: () => app.updatePreferences({ weightUnit: (flipUnit = !flipUnit) ? 'lb' : 'kg' }),
     water: async () => { await app.addWater(250, end); await app.getDailyWater(end); await app.undo(); },
     breakfast: async () => {
       await app.confirmToMeals({ food: entry().food, quantity: { unit: 'g', amount: 100 },
@@ -61,7 +62,8 @@ it.runIf(process.env.OCT_BENCH === '1')('local controller interactions finish wi
       times.push(performance.now() - start);
     }
     times.sort((a, b) => a - b);
-    console.log(name, 'ms median', times[9]!.toFixed(2), 'p95', times[18]!.toFixed(2), 'max', times[19]!.toFixed(2));
+    const median = (times[9]! + times[10]!) / 2;
+    console.log(name, 'ms median', median.toFixed(2), 'p95', times[18]!.toFixed(2), 'max', times[19]!.toFixed(2));
     expect.soft(times[19], name).toBeLessThan(name === 'breakfast' ? 50 : 100);
   }
   await app.close();

@@ -31,6 +31,8 @@ export interface SearchOptions {
   kind?: SearchKind;
   /** Disable typo/phonetic expansion (e.g. "Search instead for ..." escape hatch). */
   disableTypoCorrection?: boolean;
+  /** Cooperative cancellation for superseded rapid-typing searches. */
+  signal?: AbortSignal;
 }
 
 export interface SearchCandidate {

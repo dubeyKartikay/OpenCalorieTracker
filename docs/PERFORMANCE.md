@@ -14,7 +14,9 @@ The benchmark uses in-memory SQLite, 365 days with 12 confirmed entries each, 12
 
 ## Android release check
 
-Use a hardware-accelerated Android 10 or newer device. The profiling build uses its own application ID and data directory. From the Android directory, build a local test APK with the following command.
+Use a hardware-accelerated Android 10 or newer device. On a clean checkout (or after changing Expo plugins), generate the native Android project first with `npx expo prebuild --platform android`. The optional `oct-frame-probe` native module lives in `tools/perf-modules/oct-frame-probe` and is autolinked via `plugins/withFrameProbe.js` only when `EXPO_PUBLIC_PROFILE_INTERACTIONS=1`, so normal production builds omit it completely.
+
+The profiling build uses its own application ID and data directory. From the `android` directory, build a local test APK with the following command.
 
 ```sh
 NODE_ENV=production EXPO_PUBLIC_PROFILE_INTERACTIONS=1 OCT_ALLOW_DEBUG_RELEASE_SIGNING=true \

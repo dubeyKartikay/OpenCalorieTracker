@@ -50,20 +50,23 @@ function nutritionPayload(entry: DiaryEntrySnapshot): ExternalNutritionPayload {
 export class HealthSyncEngine {
   constructor(private readonly options: HealthSyncEngineOptions) {}
 
-  async syncEntryConfirmed(entry: DiaryEntrySnapshot): Promise<HealthSyncResult> {
+  async syncEntryConfirmed(entry: DiaryEntrySnapshot, canCommit: () => boolean = () => true): Promise<HealthSyncResult> {
     try {
+      if (!canCommit()) return { synced: false };
       const { port, records, isNutritionWriteEnabled } = this.options;
       const { available, platform } = port.getCapability();
       if (entry.draft_state !== 'confirmed' || !available || platform === null || !await isNutritionWriteEnabled()) {
         return { synced: false };
       }
-      if (!(await port.getPermissions()).nutritionWrite) return { synced: false };
+      if (!canCommit() || !(await port.getPermissions()).nutritionWrite) return { synced: false };
       const record = await records.getRecord(entry.id);
       if (record && record.platform !== platform) {
         return { synced: false, error: 'This entry is linked to a different health platform.' };
       }
+      if (!canCommit()) return { synced: false };
       const existingExternalId = record?.status === 'synced' ? record.external_record_id : undefined;
       const { externalRecordId } = await port.writeNutrition(nutritionPayload(entry), existingExternalId);
+      if (!canCommit()) return { synced: false };
       await records.upsertRecord({
         entry_id: entry.id, platform, external_record_id: externalRecordId,
         synced_at: new Date().toISOString(), status: 'synced',
@@ -74,11 +77,12 @@ export class HealthSyncEngine {
     }
   }
 
-  async syncEntryDeleted(entryId: string): Promise<HealthSyncResult> {
+  async syncEntryDeleted(entryId: string, canCommit: () => boolean = () => true): Promise<HealthSyncResult> {
     try {
+      if (!canCommit()) return { synced: false };
       const { port, records, isNutritionWriteEnabled } = this.options;
       const record = await records.getRecord(entryId);
-      if (!record) return { synced: false };
+      if (!record || !canCommit()) return { synced: false };
       if (record.status !== 'deleted') {
         await records.upsertRecord({ ...record, status: 'deleted' }).catch(() => undefined);
       }
@@ -86,7 +90,7 @@ export class HealthSyncEngine {
       if (!available || platform !== record.platform || !await isNutritionWriteEnabled()) {
         return { synced: false };
       }
-      if (!(await port.getPermissions()).nutritionWrite) {
+      if (!canCommit() || !(await port.getPermissions()).nutritionWrite) {
         return { synced: false };
       }
       try {
@@ -94,6 +98,7 @@ export class HealthSyncEngine {
       } catch (error) {
         return { synced: false, error: errorMessage(error) };
       }
+      if (!canCommit()) return { synced: false };
       await records.deleteRecord(entryId);
       return { synced: true };
     } catch (error) {

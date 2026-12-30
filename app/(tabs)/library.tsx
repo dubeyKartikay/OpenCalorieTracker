@@ -11,15 +11,15 @@ import { foodRecordSchema, type FoodRecord } from '../../src/domain';
 import { foodKey } from '../../src/storage';
 import type { SearchCandidate } from '../../src/catalog';
 import { UndoToast } from '../../src/ui/components/Diary';
-import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext, usePaginatedFoodSearch } from '../../src/ui/components/FoodSearch';
+import { FoodRow, FoodSearchSections, FoodSectionLabel, kindOf, NewCustomFood, useLibrarySharedContext, usePaginatedFoodSearch, type FoodAddSubmission } from '../../src/ui/components/FoodSearch';
 import { packPrompt } from '../../src/ui/foodLabels';
-import { isCalorieSearchQuery, isStaleQueryResults, parsePinIdList, reconcileExpandedFoodKey } from '../../src/ui/components/foodSearchState';
+import { isCalorieSearchQuery, isStaleQueryResults, parsePinIdList, reconcileExpandedFoodKey, type HoistedPortionDraft, type SessionGuardedAddResult } from '../../src/ui/components/foodSearchState';
 import { DoopIcon, mealDaypartGlyph } from '../../src/ui/components/DoopIcons';
 import { AnchoredPopover, measurePopoverAnchor, type PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import { setPendingMealInput, SparklePromptRow, useScrollAboveKeyboard, useVoiceDictation, VoiceDock, VoiceMicRing } from '../../src/ui/components/capture';
 import { ErrorMessage, Muted, NoticePill, useKeyboardHeight, useTimedNotice } from '../../src/ui/components/primitives';
 import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
-import { hapticSelection } from '../../src/ui/haptics';
+import { hapticSelection, hapticSuccess } from '../../src/ui/haptics';
 import { colors, fontFace, radius, SCREEN_GUTTER, useLayoutClass } from '../../src/ui/tokens';
 
 export default function Library() {
@@ -54,6 +54,9 @@ export default function Library() {
   }
   const [chooserAnchor, setChooserAnchor] = useState<PopoverAnchor | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [editorDraft, setEditorDraft] = useState<HoistedPortionDraft | null>(null);
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const submittingRef = useRef(false);
   const [customFoodOpen, setCustomFoodOpen] = useState(false);
   const [notice, setNotice] = useTimedNotice();
   const input = useRef<ComponentRef<typeof TextInput>>(null);
@@ -180,6 +183,7 @@ export default function Library() {
   }
   const dismissInline = () => {
     setExpanded(null);
+    setEditorDraft(null);
     setCustomFoodOpen(false);
     Keyboard.dismiss();
   };
@@ -188,13 +192,34 @@ export default function Library() {
     if (typing && staleQuery) return;
     Keyboard.dismiss();
     setCustomFoodOpen(false);
+    setEditorDraft(null);
     setExpanded(old => (old === key ? null : key));
   }, [staleQuery, typing]);
   const closeRowKey = useCallback((key: string) => {
+    setEditorDraft(null);
     setExpanded(old => (old === key ? null : old));
   }, []);
+  const submitRestingAdd = useCallback(async (payload: FoodAddSubmission): Promise<SessionGuardedAddResult> => {
+    if (submittingRef.current) return { committed: false, error: null };
+    const key = foodKey(payload.food);
+    submittingRef.current = true;
+    setSubmittingKey(key);
+    try {
+      await controller.confirmToMeals(payload);
+      hapticSuccess();
+      setEditorDraft(null);
+      setExpanded(old => (old === key ? null : old));
+      return { committed: true, error: null };
+    } catch (reason) {
+      return { committed: false, error: reason instanceof Error ? reason.message : String(reason) };
+    } finally {
+      submittingRef.current = false;
+      setSubmittingKey(null);
+    }
+  }, [controller]);
   const renderRow = (candidate: SearchCandidate) => {
     const key = foodKey(candidate.food);
+    const isRowExpanded = expanded === key;
     return (
       <FoodRow
         key={key}
@@ -204,7 +229,11 @@ export default function Library() {
         searchResult={typing}
         shared={sharedContext}
         allowSwipeToPin
-        expanded={expanded === key}
+        expanded={isRowExpanded}
+        disabled={submittingKey === key}
+        hoistedDraft={isRowExpanded ? editorDraft : undefined}
+        onHoistedDraftChange={isRowExpanded ? setEditorDraft : undefined}
+        onSubmitAdd={submitRestingAdd}
         onEnsureVisible={ensureVisible}
         onClose={closeRowKey}
         onToggle={toggleRowKey}

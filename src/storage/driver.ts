@@ -77,24 +77,34 @@ export function createExpoSqliteDriver(db: SQLiteDatabase): SqlDatabase {
       const statement = idle.get(sql);
       if (!statement) return db.runAsync(sql, ...params);
       idle.delete(sql);
+      let threw = false;
       try {
         const { changes, lastInsertRowId } = await statement.executeAsync(...params);
         idle.set(sql, statement);
         return { changes, lastInsertRowId };
+      } catch (error) {
+        threw = true;
+        throw error;
       } finally {
-        if (idle.get(sql) !== statement) await statement.finalizeAsync();
+        if (idle.get(sql) !== statement) {
+          try {
+            await statement.finalizeAsync();
+          } catch (finalizeError) {
+            if (!threw) throw finalizeError;
+          }
+        }
       }
     },
     execAsync: (sql) => db.execAsync(sql),
     getFirstAsync: <T>(sql: string, ...params: SqlValue[]) => db.getFirstAsync<T>(sql, ...params),
     getAllAsync: <T>(sql: string, ...params: SqlValue[]) => db.getAllAsync<T>(sql, ...params),
     async closeAsync() {
-      try {
-        await Promise.all([...idle.values()].map(statement => statement.finalizeAsync()));
-      } finally {
-        idle.clear();
-        await db.closeAsync();
-      }
+      const statements = [...idle.values()];
+      idle.clear();
+      const settled = await Promise.allSettled(statements.map(statement => statement.finalizeAsync()));
+      await db.closeAsync();
+      const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failed) throw failed.reason;
     },
   });
 }

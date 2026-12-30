@@ -38,17 +38,22 @@ import {
   commitShowMore,
   computeBucketDisclosureSlice,
   createPaginatedSearchState,
+  createSingleFlightCoalescer,
   failShowMore,
   makeSearchScopeKey,
   normalizeSearchDisclosureConfig,
   parsePinIdList,
+  patchHoistedPortionDraft,
   planShowMoreTransition,
+  readHoistedPortionDraft,
+  reconcileCompositeMealPreview,
   reconcilePortionChoiceScope,
   resolveDisclosureState,
   resolveRequestedPortionForFood,
   resolveRowInitialPortion,
   syncPaginatedSearchScope,
   type FailedPageRequest,
+  type HoistedPortionDraft,
   type PaginatedSearchState,
   type SearchBucket,
   type SearchDisclosureConfig,
@@ -298,13 +303,16 @@ interface PortionEditorProps {
   energyUnit: 'kcal' | 'kJ';
   mealSections: string[];
   learned: Quantity[] | undefined;
+  hoistedScope?: string | undefined;
+  hoistedDraft?: HoistedPortionDraft | null | undefined;
+  onHoistedDraftChange?: ((updater: (previous: HoistedPortionDraft | null) => HoistedPortionDraft | null) => void) | undefined;
   onClose?: () => void;
   onAdded?: (meals: string[]) => void;
   onSubmitAdd?: ((input: FoodAddSubmission) => Promise<SessionGuardedAddResult>) | undefined;
   onDetailHoldStart?: () => void; onDetailHoldEnd?: () => void; onDetailHoldOpen?: () => void;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
 }
-export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], disabled = false, energyUnit, mealSections, learned, onAdded, onSubmitAdd, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
+export function PortionEditor({ food: original, meal, date, quantity, onQuantityChange, onFoodChange, onPreviewChange, entries = [], disabled = false, energyUnit, mealSections, learned, hoistedScope, hoistedDraft, onHoistedDraftChange, onAdded, onSubmitAdd, onDetailHoldStart, onDetailHoldEnd, onDetailHoldOpen, onEnsureVisible }: PortionEditorProps) {
   const { controller } = useAppRuntime();
   useEffect(() => {
     // A preparation failure falls back to the ordinary write on submission.
@@ -314,7 +322,23 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   const originalKey = foodKey(original);
   const [ownQuantity, setOwnQuantity] = useState(() => usualQuantity(original));
   const [customFoodOverride, setCustomFoodOverride] = useState<{ base: FoodRecord; food: FoodRecord } | null>(null);
-  const food = customFoodOverride?.base === original ? customFoodOverride.food : original;
+  const baseFood = customFoodOverride?.base === original ? customFoodOverride.food : original;
+  const libraryRevision = useResourceRevision('library');
+  const recipeId = kindOf(baseFood) === 'meal' ? baseFood.id.slice(5) : '';
+  const recipe = useAsyncResource(useCallback(() => {
+    void libraryRevision;
+    return controller.getMealTemplate(recipeId);
+  }, [controller, recipeId, libraryRevision]), recipeId, Boolean(recipeId));
+  const reconciled = useMemo(
+    () => reconcileCompositeMealPreview(baseFood, recipe, (template, prev) =>
+      controller.deps.catalog.userLibrary.mergePersonalUnits(
+        controller.deps.catalog.userLibrary.loggable(template),
+        prev.units,
+      )),
+    [baseFood, controller, recipe],
+  );
+  const food = reconciled.food;
+  const activeDraft = readHoistedPortionDraft(hoistedDraft, hoistedScope);
   const [mealSelection, setMealSelection] = useState<{ defaultMeal: string; foodId: string; meals: string[] }>(() => ({
     defaultMeal: meal,
     foodId: originalKey,
@@ -322,11 +346,12 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   }));
   const rawSelectedMeals = useMemo(
     () => (
-      mealSelection.defaultMeal === meal && mealSelection.foodId === originalKey
-        ? mealSelection.meals
-        : [meal]
+      activeDraft?.selectedMeals
+        ?? (mealSelection.defaultMeal === meal && mealSelection.foodId === originalKey
+          ? mealSelection.meals
+          : [meal])
     ),
-    [meal, mealSelection, originalKey],
+    [activeDraft?.selectedMeals, meal, mealSelection, originalKey],
   );
   const orderedSelectedMeals = useMemo(
     () => orderSelectedMeals(rawSelectedMeals, meals),
@@ -338,34 +363,58 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     () => (validUnits.includes(rawSelected.unit) ? rawSelected : usualQuantity(food)),
     [food, rawSelected, validUnits],
   );
-  const [typedState, setTypedState] = useState<{ unit: string; value: string } | null>(null);
+  const [localTypedState, setLocalTypedState] = useState<{ unit: string; value: string } | null>(null);
+  const typedState = hoistedScope && onHoistedDraftChange
+    ? (activeDraft?.typedState ?? null)
+    : localTypedState;
+  const setTypedState = useCallback((
+    next: { unit: string; value: string } | null | ((old: { unit: string; value: string } | null) => { unit: string; value: string } | null),
+  ) => {
+    if (hoistedScope && onHoistedDraftChange) {
+      onHoistedDraftChange(prev => {
+        const currentTyped = readHoistedPortionDraft(prev, hoistedScope)?.typedState ?? null;
+        const resolved = typeof next === 'function' ? next(currentTyped) : next;
+        return patchHoistedPortionDraft(prev, hoistedScope, { typedState: resolved });
+      });
+    } else {
+      setLocalTypedState(next);
+    }
+  }, [hoistedScope, onHoistedDraftChange]);
   const typed = typedState && validUnits.includes(typedState.unit) ? typedState.value : null;
   const hasTyped = typed != null && typed.trim() !== '';
   const current = useMemo(
     () => (hasTyped ? { amount: Number(typed), unit: selected.unit } : selected),
     [hasTyped, selected, typed],
   );
-  const [addingUnit, setAddingUnit] = useState(false);
+  const [localAddingUnit, setLocalAddingUnit] = useState(false);
+  const addingUnit = hoistedScope && onHoistedDraftChange
+    ? Boolean(activeDraft?.addingUnit)
+    : localAddingUnit;
+  const setAddingUnit = useCallback((next: boolean | ((old: boolean) => boolean)) => {
+    if (hoistedScope && onHoistedDraftChange) {
+      onHoistedDraftChange(prev => {
+        const currentAdding = Boolean(readHoistedPortionDraft(prev, hoistedScope)?.addingUnit);
+        const resolved = typeof next === 'function' ? next(currentAdding) : next;
+        return patchHoistedPortionDraft(prev, hoistedScope, { addingUnit: resolved });
+      });
+    } else {
+      setLocalAddingUnit(next);
+    }
+  }, [hoistedScope, onHoistedDraftChange]);
   const canAddCustomUnit = useMemo(() => supportedBaseUnits(food).length > 0, [food]);
   const action = useAction();
   const mountedRef = useRef(true);
   useEffect(() => () => { mountedRef.current = false; }, []);
   const valid = Number.isFinite(current.amount) && current.amount > 0;
   const change = (next: Quantity) => { setOwnQuantity(next); onQuantityChange?.(next); };
-  const libraryRevision = useResourceRevision('library');
-  const recipeId = kindOf(food) === 'meal' ? food.id.slice(5) : '';
-  const recipe = useAsyncResource(useCallback(() => {
-    void libraryRevision;
-    return controller.getMealTemplate(recipeId);
-  }, [controller, recipeId, libraryRevision]), recipeId, Boolean(recipeId));
   const basePortions = useMemo(() => {
     const unique = buildPortionCandidates(food, usualQuantity(food), validUnits, learned?.slice(0, 3));
     return pricePortionCandidates(food, unique);
   }, [food, learned, validUnits]);
   const nutrients = useMemo(() => {
-    if (!valid) return undefined;
+    if (!valid || !reconciled.ready) return undefined;
     try { return calculateNutrition(food, current); } catch { return undefined; }
-  }, [current, food, valid]);
+  }, [current, food, reconciled.ready, valid]);
 
   useEffect(() => {
     onPreviewChange?.(valid ? { quantity: current, nutrients } : null);
@@ -384,15 +433,20 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
     change({ amount: nextAmount, unit });
   };
   const toggleSelectedMeal = (destination: string) => {
-    setMealSelection({
-      defaultMeal: meal,
-      foodId: originalKey,
-      meals: toggleMealSelection(rawSelectedMeals, destination),
-    });
+    const nextMeals = toggleMealSelection(rawSelectedMeals, destination);
+    if (hoistedScope && onHoistedDraftChange) {
+      onHoistedDraftChange(prev => patchHoistedPortionDraft(prev, hoistedScope, { selectedMeals: nextMeals }));
+    } else {
+      setMealSelection({
+        defaultMeal: meal,
+        foodId: originalKey,
+        meals: nextMeals,
+      });
+    }
   };
   const timeMeal = useMealTiming();
   const submitAdd = (up: number) => void action.run(async () => {
-    if (disabled) return;
+    if (disabled || !reconciled.ready) return;
     if (!valid) throw new Error('Enter an amount greater than zero.');
     if (orderedSelectedMeals.length === 0) throw new Error('Select at least one meal.');
     const payload: FoodAddSubmission = {
@@ -424,7 +478,7 @@ export function PortionEditor({ food: original, meal, date, quantity, onQuantity
   const energyText = nutrients ? energy(nutrients.kcal, energyUnit) : null;
   const addButtonLabel = formatAddToMealsLabel(orderedSelectedMeals, energyText);
   const editorLocked = disabled || action.busy;
-  const addDisabled = editorLocked || !valid || orderedSelectedMeals.length === 0 || addingUnit || !nutrients;
+  const addDisabled = editorLocked || !reconciled.ready || !valid || orderedSelectedMeals.length === 0 || addingUnit || !nutrients;
 
   return <View style={styles.expanded}>
     <LearnedPortionChips
@@ -864,6 +918,17 @@ export function usePaginatedFoodSearch(
   const loadMoreRunIdRef = useRef(0);
   const inFlightLoadMoreRef = useRef(false);
   const mountedRef = useRef(true);
+  type MainSearchRequest = {
+    controller: ReturnType<typeof useAppRuntime>['controller'];
+    runId: number;
+    debounced: string;
+    debouncedScopeKey: string;
+    revision: number;
+    fetchLimit: number;
+    kind: SearchKind;
+    disableTypoCorrection: boolean;
+  };
+  const coalescerRef = useRef<ReturnType<typeof createSingleFlightCoalescer<MainSearchRequest>> | null>(null);
 
   useLayoutEffect(() => {
     paginationRef.current = syncedPagination;
@@ -876,27 +941,55 @@ export function usePaginatedFoodSearch(
 
   useEffect(() => {
     mountedRef.current = true;
+    const coalescer = createSingleFlightCoalescer<MainSearchRequest>((req, signal) =>
+      req.controller
+        .search(req.debounced, {
+          limit: req.fetchLimit,
+          ...(req.kind !== 'all' ? { kind: req.kind } : {}),
+          ...(req.disableTypoCorrection ? { disableTypoCorrection: true } : {}),
+          signal,
+        })
+        .then(result => {
+          if (signal.aborted || !mountedRef.current || mainRunIdRef.current !== req.runId) return;
+          committedLimitRef.current = { scopeKey: req.debouncedScopeKey, limit: req.fetchLimit };
+          setSearchState({ scopeKey: req.debouncedScopeKey, revision: req.revision, value: result, error: null, loading: false });
+        })
+        .catch(reason => {
+          if (signal.aborted || !mountedRef.current || mainRunIdRef.current !== req.runId) return;
+          setSearchState(prev => ({
+            scopeKey: req.debouncedScopeKey,
+            revision: req.revision,
+            value: prev.scopeKey === req.debouncedScopeKey ? prev.value : undefined,
+            error: reason instanceof Error ? reason.message : String(reason),
+            loading: false,
+          }));
+        }),
+    );
+    coalescerRef.current = coalescer;
     return () => {
       mountedRef.current = false;
       mainRunIdRef.current += 1;
       loadMoreRunIdRef.current += 1;
       inFlightLoadMoreRef.current = false;
+      coalescer.dispose();
+      coalescerRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    let active = true;
     const runId = ++mainRunIdRef.current;
     loadMoreRunIdRef.current += 1;
     inFlightLoadMoreRef.current = false;
 
     if (paused) {
-      return () => { active = false; };
+      coalescerRef.current?.cancel();
+      return;
     }
 
     if (!debounced) {
       committedLimitRef.current = { scopeKey: '', limit: config.fetchStep };
-      return () => { active = false; };
+      coalescerRef.current?.cancel();
+      return;
     }
 
     const fetchLimit = committedLimitRef.current.scopeKey === debouncedScopeKey
@@ -906,29 +999,16 @@ export function usePaginatedFoodSearch(
       committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: config.fetchStep };
     }
 
-    controller
-      .search(debounced, {
-        limit: fetchLimit,
-        ...(kind !== 'all' ? { kind } : {}),
-        ...(disableTypoCorrection ? { disableTypoCorrection: true } : {}),
-      })
-      .then(result => {
-        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
-        committedLimitRef.current = { scopeKey: debouncedScopeKey, limit: fetchLimit };
-        setSearchState({ scopeKey: debouncedScopeKey, revision, value: result, error: null, loading: false });
-      })
-      .catch(reason => {
-        if (!active || !mountedRef.current || mainRunIdRef.current !== runId) return;
-        setSearchState(prev => ({
-          scopeKey: debouncedScopeKey,
-          revision,
-          value: prev.scopeKey === debouncedScopeKey ? prev.value : undefined,
-          error: reason instanceof Error ? reason.message : String(reason),
-          loading: false,
-        }));
-      });
-
-    return () => { active = false; };
+    coalescerRef.current?.schedule({
+      controller,
+      runId,
+      debounced,
+      debouncedScopeKey,
+      revision,
+      fetchLimit,
+      kind,
+      disableTypoCorrection,
+    });
   }, [config.fetchStep, controller, debounced, debouncedScopeKey, disableTypoCorrection, kind, paused, revision]);
 
   const resolvedEmpty = !debounced;
@@ -1071,6 +1151,8 @@ export const FoodRow = memo(function FoodRow({
   date,
   searchResult = false,
   shared,
+  hoistedDraft,
+  onHoistedDraftChange,
   onEnsureVisible,
 }: {
   candidate: SearchCandidate;
@@ -1089,6 +1171,8 @@ export const FoodRow = memo(function FoodRow({
   date?: string;
   searchResult?: boolean;
   shared: LibrarySharedContext;
+  hoistedDraft?: HoistedPortionDraft | null | undefined;
+  onHoistedDraftChange?: ((updater: (previous: HoistedPortionDraft | null) => HoistedPortionDraft | null) => void) | undefined;
   onEnsureVisible?: ((node: ComponentRef<typeof View> | null) => void) | undefined;
 }) {
   const { food: candidateFood } = candidate;
@@ -1119,10 +1203,15 @@ export const FoodRow = memo(function FoodRow({
       setChosenState(null);
     }
   }
-  const chosen = chosenState?.scope === portionScope ? chosenState.quantity : null;
+  const hoistedScope = `${key}:${portionScope}`;
+  const activeHoistedDraft = readHoistedPortionDraft(hoistedDraft, hoistedScope);
+  const chosen = activeHoistedDraft?.quantity ?? (chosenState?.scope === portionScope ? chosenState.quantity : null);
   const setChosen = useCallback((next: Quantity) => {
     setChosenState({ scope: portionScope, quantity: next });
-  }, [portionScope]);
+    if (onHoistedDraftChange) {
+      onHoistedDraftChange(prev => patchHoistedPortionDraft(prev, hoistedScope, { quantity: next }));
+    }
+  }, [hoistedScope, onHoistedDraftChange, portionScope]);
   const action = useAction();
   const food = useMemo(
     () => (globalUnits && globalUnits.length > 0 ? withUnits(original, globalUnits) : original),
@@ -1325,6 +1414,9 @@ export const FoodRow = memo(function FoodRow({
         disabled={disabled}
         energyUnit={energyUnit}
         mealSections={mealSections}
+        hoistedScope={onHoistedDraftChange ? hoistedScope : undefined}
+        hoistedDraft={hoistedDraft}
+        onHoistedDraftChange={onHoistedDraftChange}
         onClose={() => (onClose ?? onToggle)(key)}
         onSubmitAdd={onSubmitAdd}
         onAdded={addedMeals => {

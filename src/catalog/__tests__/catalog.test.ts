@@ -575,4 +575,32 @@ describe('registry barcode tiers, pack controls and personal units', () => {
     expect(first7.database.slice(0, 4).map((item) => `${item.food.source_pack_id}:${item.food.id}`))
       .toEqual(first4.database.map((item) => `${item.food.source_pack_id}:${item.food.id}`));
   });
+
+  it('merges personal units into missing-pack fallback snapshots in resolveLibraryFoods', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    const missingPackFood = food({
+      id: 'missing-1',
+      source_id: 'missing-1',
+      name: 'Archived Lentils',
+      source_pack_id: 'uninstalled-pack',
+      provenance_kind: 'database',
+    });
+    await new LibraryRepo(user).upsertUserFoodUnit('uninstalled-pack:missing-1', { label: 'katori', grams: 150, ml: null });
+
+    const resolved = await registry.resolveLibraryFoods([], [], [missingPackFood], []);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.units.some(unit => unit.label === 'katori' && unit.grams === 150)).toBe(true);
+  });
+
+  it('short-circuits search immediately when the AbortSignal is already aborted', async () => {
+    const user = await scope.user();
+    const registry = new FoodSourceRegistry(user);
+    await new LibraryRepo(user).upsertCustomFood(food({ id: 'custom-oats', name: 'Rolled Oats' }));
+    const ac = new AbortController();
+    ac.abort();
+
+    const result = await registry.search('oats', { limit: 10, signal: ac.signal });
+    expect(result).toEqual({ yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false });
+  });
 });

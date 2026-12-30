@@ -298,6 +298,9 @@ export class FoodSourceRegistry {
   async search(query: string, options: SearchOptions = {}): Promise<CatalogSearchResult> {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Search limit must be a positive integer');
+    const signal = options.signal;
+    const emptyResult = (): CatalogSearchResult => ({ yours: [], database: [], hasMoreYours: false, hasMoreDatabase: false });
+    if (signal?.aborted) return emptyResult();
     const probeLimit = limit + 1;
     const probeOptions: SearchOptions = { ...options, limit: probeLimit };
     const enabledPacks = options.kind === 'meal'
@@ -352,6 +355,7 @@ export class FoodSourceRegistry {
       const vocab = enabledPacks.length > 0 && !isShortPrefix
         ? await this.getMergedVocab(enabledPacks)
         : new MergedVocabIndex([], this.vocabVersion);
+      if (signal?.aborted) return emptyResult();
 
       const { expanded: rawExpanded, alternateExpandedSets, correctedBase } = isShortPrefix
         ? {
@@ -399,6 +403,7 @@ export class FoodSourceRegistry {
           ? this.library.listAllUserFoodUnits().catch(() => new Map<string, FoodUnit[]>())
           : Promise.resolve(new Map<string, FoodUnit[]>()),
       ]);
+      if (signal?.aborted) return emptyResult();
 
       if (correctedBase) {
         correctedQueryCandidate = formatCorrectedQuery(correctedBase, quantityQuery, intentQuery);
@@ -507,6 +512,7 @@ export class FoodSourceRegistry {
 
       userResults = yoursOut;
       packResults = primaryPackResults;
+      if (signal?.aborted) return emptyResult();
 
       // Bounded, high-precision registry-level fallback (decided across ALL enabled packs):
       // - For 2-3 tokens: try n-1 subsets (at most 3 queries per pack).
@@ -552,6 +558,7 @@ export class FoodSourceRegistry {
       }
     }
 
+    if (signal?.aborted) return emptyResult();
     const results = [...userResults, ...packResults];
     const databaseFoods = results.filter((candidate) => candidate.bucket === 'database').map((candidate) => candidate.food);
     const dbKeys = databaseFoods.map((food) => foodKey(food));
@@ -673,7 +680,7 @@ export class FoodSourceRegistry {
     ]);
     return [...ordered].map(([key, fallback]) => {
       const food = fallback.source_pack_id ? live.get(key) : local.get(fallback.id);
-      return food ? this.userLibrary.mergePersonalUnits(food, personal.get(key) ?? []) : fallback;
+      return this.userLibrary.mergePersonalUnits(food ?? fallback, personal.get(key) ?? []);
     });
   }
 

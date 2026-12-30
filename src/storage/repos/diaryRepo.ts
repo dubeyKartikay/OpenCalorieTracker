@@ -154,7 +154,16 @@ export class DiaryRepo {
     isoDateSchema.parse(to);
     const rows = await this.db.getAllAsync<{ date: string; totals_json: string }>(
       'SELECT date, totals_json FROM diary_daily_totals WHERE date BETWEEN ? AND ? ORDER BY date', from, to);
-    return rows.map(row => ({ date: row.date, ...parseJson(row.totals_json, nutrientAggregateSchema) }));
+    const totals: (ReturnType<typeof nutrientAggregateSchema.parse> & { date: string })[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = nutrientAggregateSchema.safeParse(JSON.parse(row.totals_json));
+        if (parsed.success) totals.push({ date: row.date, ...parsed.data });
+      } catch {
+        // Isolate malformed aggregate rows so valid history remains readable.
+      }
+    }
+    return totals;
   }
 
   async listDiaryDays(from?: string, to?: string): Promise<DiaryDay[]> {

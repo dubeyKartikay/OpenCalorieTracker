@@ -54,6 +54,7 @@
       "./plugins/withWindowsCmake.js",
       "./plugins/withDisableAndroidBackup.js",
       "./plugins/withReleaseSigning.js",
+      "./plugins/withFrameProbe.js",
       "expo-status-bar",
       "expo-asset",
       "expo-secure-store",

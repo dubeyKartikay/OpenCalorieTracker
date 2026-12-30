@@ -7,13 +7,23 @@ type MigrationStep = string | ((tx: SqlDatabase) => Promise<void>);
 
 // Frozen v5 nutrient list. Rebuild only affected days from their snapshots to
 // avoid accumulating rounding errors across edits, moves, restores and Undo.
-const v5Keys = ['kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'sat_fat_g',
+// Guard json_extract with json_valid and cast to REAL so malformed historical
+// snapshots or huge integer values cannot abort startup migrations or triggers.
+const v5RequiredKeys = ['kcal', 'protein_g', 'carbs_g', 'fat_g'];
+const v5Keys = [...v5RequiredKeys, 'fiber_g', 'sugar_g', 'sat_fat_g',
   'sodium_mg', 'calcium_mg', 'iron_mg', 'potassium_mg'];
-const v5Amount = (key: string) => `json_extract(snapshot_json, '$.nutrients.${key}')`;
+const v5RawAmount = (key: string) => `json_extract(snapshot_json, '$.nutrients.${key}')`;
+const v5Amount = (key: string) =>
+  `CASE WHEN json_valid(snapshot_json) AND typeof(${v5RawAmount(key)}) IN ('integer','real') THEN CAST(${v5RawAmount(key)} AS REAL) END`;
+const v5ValidSnapshot = [
+  'json_valid(snapshot_json)',
+  ...v5RequiredKeys.map(key => `typeof(${v5RawAmount(key)}) IN ('integer','real') AND CAST(${v5RawAmount(key)} AS REAL) >= 0`),
+].join(' AND ');
 const v5Nutrients = v5Keys.map(key => `'${key}', SUM(${v5Amount(key)})`).join(',');
 const v5Unknown = v5Keys.map(key => {
-  const missing = `json_extract(snapshot_json, '$.unknown_nutrient_counts.${key}')`;
-  return `'${key}', SUM(MAX(${v5Amount(key)} IS NULL, COALESCE(${missing}, 0)))`;
+  const rawMissing = `json_extract(snapshot_json, '$.unknown_nutrient_counts.${key}')`;
+  const missing = `CASE WHEN json_valid(snapshot_json) AND typeof(${rawMissing}) IN ('integer','real') THEN MAX(0, CAST(${rawMissing} AS INTEGER)) ELSE 0 END`;
+  return `'${key}', SUM(MAX(${v5Amount(key)} IS NULL, ${missing}))`;
 }).join(',');
 function refreshDays(condition: string) {
   return `
@@ -21,7 +31,7 @@ function refreshDays(condition: string) {
     INSERT INTO diary_daily_totals(date, totals_json)
     SELECT date, json_object('entryCount', COUNT(*), 'nutrients', json_object(${v5Nutrients}),
       'unknownCount', json_object(${v5Unknown}))
-    FROM diary_entries WHERE draft_state='confirmed' AND ${condition} GROUP BY date;
+    FROM diary_entries WHERE draft_state='confirmed' AND ${v5ValidSnapshot} AND ${condition} GROUP BY date;
   `;
 }
 

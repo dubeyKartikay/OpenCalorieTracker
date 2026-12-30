@@ -317,11 +317,79 @@ export function useCatalogSearch(query: string, debounceMs = 0) {
   const revision = useResourceRevision('library', 'packs', 'preferences');
   const normalized = query.trim();
   const debounced = useDebouncedValue(normalized, debounceMs);
-  const resource = useAsyncResource(
-    useCallback(() => { void revision; return controller.search(debounced); }, [controller, debounced, revision]),
-    debounced,
-  );
-  return { ...resource, debouncing: normalized !== debounced };
+  const [state, setState] = useState<{
+    key: string;
+    revision: number;
+    value?: Awaited<ReturnType<AppController['search']>>;
+    error: string | null;
+    loading: boolean;
+  }>({ key: '', revision, error: null, loading: false });
+  const mountedRef = useRef(true);
+  const runIdRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const pendingRef = useRef<{ runId: number; query: string; revision: number } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      pendingRef.current = null;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const runId = ++runIdRef.current;
+    abortRef.current?.abort();
+    const launch = (req: { runId: number; query: string; revision: number }) => {
+      inFlightRef.current = true;
+      const ac = new AbortController();
+      abortRef.current = ac;
+      controller.search(req.query, { signal: ac.signal })
+        .then(value => {
+          if (!mountedRef.current || runIdRef.current !== req.runId) return;
+          setState({ key: req.query, revision: req.revision, value, error: null, loading: false });
+        })
+        .catch(reason => {
+          if (!mountedRef.current || runIdRef.current !== req.runId) return;
+          setState(prev => ({
+            key: req.query,
+            revision: req.revision,
+            ...(prev.key === req.query ? { value: prev.value } : {}),
+            error: reason instanceof Error ? reason.message : String(reason),
+            loading: false,
+          }));
+        })
+        .finally(() => {
+          inFlightRef.current = false;
+          if (abortRef.current === ac) abortRef.current = null;
+          if (!mountedRef.current) return;
+          const next = pendingRef.current;
+          pendingRef.current = null;
+          if (next && runIdRef.current === next.runId) launch(next);
+        });
+    };
+    const request = { runId, query: debounced, revision };
+    if (inFlightRef.current) {
+      pendingRef.current = request;
+    } else {
+      pendingRef.current = null;
+      launch(request);
+    }
+  }, [controller, debounced, revision]);
+
+  const stale = state.key !== debounced;
+  const loading = stale || state.revision !== revision || state.loading;
+  return {
+    key: debounced,
+    value: stale ? undefined : state.value,
+    error: stale ? null : state.error,
+    loading,
+    debouncing: normalized !== debounced,
+  };
 }
 export function usePacksManager() {
   const runtime = useAppRuntime();

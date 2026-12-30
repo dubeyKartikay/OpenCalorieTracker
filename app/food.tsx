@@ -243,11 +243,13 @@ function FoodDetail({
   initialQuantity,
   targetMeal,
   targetDate,
+  refreshing = false,
 }: {
   data: ResolvedFoodData;
   initialQuantity: Quantity;
   targetMeal: string;
   targetDate: string;
+  refreshing?: boolean;
 }) {
   const { controller } = useAppRuntime();
   const insets = useSafeAreaInsets();
@@ -491,6 +493,7 @@ function FoodDetail({
     return mergeSelectedPortion(filtered, food, activeSelected);
   }, [activeSelected, data.portions, food, validUnits]);
   const toggleMeal = (destination: string) => void action.run(async () => {
+    if (refreshing) return;
     disarm();
     const logged = data.entries.filter(entry => entry.meal === destination);
     if (logged.length) {
@@ -898,7 +901,7 @@ function FoodDetail({
           selectedMeals={loggedMeals}
           suggestedMeal={targetMeal}
           mode="toggle"
-          disabled={!valid || action.busy || !baseNutrients || addingInlineUnit || isEditMode}
+          disabled={refreshing || !valid || action.busy || !baseNutrients || addingInlineUnit || isEditMode}
           onPress={toggleMeal}
         />
       </View>
@@ -1321,6 +1324,7 @@ export default function FoodDetailScreen() {
         initialQuantity={initialQuantity}
         targetMeal={targetMeal}
         targetDate={targetDate}
+        refreshing={resource.loading && kindOf(food) === 'meal'}
       />
     );
   }

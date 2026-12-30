@@ -351,15 +351,26 @@ function DraftReceipt({ logged, meal }: { logged: DiaryEntrySnapshot[]; meal: st
 
 export function UndoToast() {
   const { controller } = useAppRuntime();
-  const action = useAction();
+  const [busyFor, setBusyFor] = useState<object | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const undo = useUndoAction();
   const logged = undo?.draftEntries;
+  const busy = undo !== null && busyFor === undo;
+  const handleUndo = () => {
+    if (!undo || busyFor === undo) return;
+    hapticLight();
+    setBusyFor(undo);
+    setError(null);
+    void controller.undo(undo)
+      .catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
+      .finally(() => setBusyFor(current => (current === undo ? null : current)));
+  };
   return <RevealPanel visible={!!undo} direction="up">
     {undo ? <View style={[styles.undo, logged && styles.receipt]}><View accessibilityLiveRegion="polite" style={styles.undoLine}>
       {logged ? <DraftReceipt logged={logged} meal={undo.meal} /> : <Text numberOfLines={1} style={[styles.entryName, { flex: 1 }]}>{undo.label}</Text>}
-      <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${undo.label}`} disabled={action.busy} onPress={() => { hapticLight(); void action.run(() => controller.undo()); }} style={styles.iconButton}><DoopIcon name="undo" color={colors.accent} size={17} /></Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss undo" onPress={controller.dismissUndo} style={styles.iconButton}><DoopIcon name="close" color={colors.muted} size={15} /></Pressable>
-    </View><ErrorMessage message={action.error} /></View> : null}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${undo.label}`} disabled={busy} onPress={handleUndo} style={styles.iconButton}><DoopIcon name="undo" color={colors.accent} size={17} /></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss undo" onPress={() => controller.dismissUndo(undo)} style={styles.iconButton}><DoopIcon name="close" color={colors.muted} size={15} /></Pressable>
+    </View><ErrorMessage message={error} /></View> : null}
   </RevealPanel>;
 }
 

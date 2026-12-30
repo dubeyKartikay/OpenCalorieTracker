@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { calculateBatchServing, generateId, nutrientKeys, sumNutrients } from '../../domain';
+import { number } from '../../ui/format';
 import type { HealthSyncRecord, OfflinePhotoDraft, MealTemplate, WaterLog } from '../../domain';
 import { exportBundle, restoreBundle } from '../exportImport';
 import { migrateDatabase, USER_SCHEMA_VERSION } from '../migrations';
@@ -45,7 +46,7 @@ describe('real user SQLite migrations and transaction isolation', () => {
     await expect(migrateDatabase(db)).rejects.toThrow('Unsupported');
     expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: future });
   });
-  it('upgrades a persisted v1 database to v2 while preserving historical data', async () => {
+  it('upgrades a persisted v1 database to v5 while preserving historical data', async () => {
     const path = join(await scope.directory(), 'user.db');
     const v1 = scope.open(path);
     // Run only the frozen first migration to build a real pre-upgrade user.db.
@@ -102,6 +103,66 @@ describe('real user SQLite migrations and transaction isolation', () => {
     expect(await read()).toEqual([{ date: end, ...sumNutrients([first]) }]);
     await restoreBundle(db, backup, { mode: 'replace' });
     expect(await read()).toEqual(original);
+  });
+  it('upgrades v4 databases containing malformed snapshots or huge kcal integers without blocking startup', async () => {
+    const path = join(await scope.directory(), 'v4-edge.db');
+    const v4 = scope.open(path);
+    const migrationsSource = readFileSync('src/storage/migrations.ts', 'utf8');
+    const rawBlocks = [...migrationsSource.matchAll(/String\.raw`([\s\S]*?)`/g)].map(m => m[1]!);
+    await v4.execAsync(rawBlocks[0]!);
+    await v4.execAsync(rawBlocks[1]!);
+    await v4.execAsync(rawBlocks[2]!);
+    await v4.execAsync(
+      'CREATE TABLE IF NOT EXISTS meal_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, meal_json TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, use_count INTEGER NOT NULL DEFAULT 0, last_used_at TEXT)',
+    );
+    await v4.execAsync('PRAGMA user_version=4');
+    const malformedId = generateId();
+    const malformedDate = '2026-11-20';
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      malformedId, 'bad-key', malformedDate, `${malformedDate}T12:00:00Z`, 'UTC', 'Lunch', 'confirmed', '{bad json', at, at,
+    );
+    const hugeDate = '2026-11-21';
+    const hugeA = entry({ date: hugeDate, nutrients: { ...entry().nutrients, kcal: 4.7e18 } });
+    const hugeB = entry({ date: hugeDate, nutrients: { ...entry().nutrients, kcal: 4.7e18 } });
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      hugeA.id, hugeA.idempotency_key, hugeDate, hugeA.occurred_at, 'UTC', 'Lunch', 'confirmed', JSON.stringify(hugeA), at, at,
+    );
+    await v4.runAsync(
+      'INSERT INTO diary_entries VALUES (?,?,?,?,?,?,?,?,?,?)',
+      hugeB.id, hugeB.idempotency_key, hugeDate, hugeB.occurred_at, 'UTC', 'Dinner', 'confirmed', JSON.stringify(hugeB), at, at,
+    );
+    await v4.closeAsync();
+
+    const upgraded = scope.open(path);
+    await migrateDatabase(upgraded);
+    expect(await upgraded.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: USER_SCHEMA_VERSION });
+    // Problematic snapshot is preserved untouched in diary_entries for recovery.
+    expect(await upgraded.getFirstAsync<{ snapshot_json: string }>('SELECT snapshot_json FROM diary_entries WHERE id=?', malformedId))
+      .toEqual({ snapshot_json: '{bad json' });
+    const totals = await new DiaryRepo(upgraded).listDailyTotals(malformedDate, hugeDate);
+    expect(totals).toHaveLength(1);
+    expect(totals[0]?.date).toBe(hugeDate);
+    expect(totals[0]?.nutrients?.kcal).toBe(sumNutrients([hugeA, hugeB]).nutrients?.kcal);
+    // Corrupt aggregate row in diary_daily_totals is isolated instead of crashing readers.
+    await upgraded.runAsync('INSERT INTO diary_daily_totals VALUES(?,?)', '2026-11-22', '{corrupt');
+    expect((await new DiaryRepo(upgraded).listDailyTotals(malformedDate, '2026-11-22')).map(item => item.date)).toEqual([hugeDate]);
+  });
+  it('matches Today JS totals and Progress SQLite totals at fractional display rounding boundaries', async () => {
+    const db = await scope.user();
+    const diary = new DiaryRepo(db);
+    const date = '2026-11-25';
+    const kcals = [135.7, 120.6, 174.2];
+    const entries = [];
+    for (const kcal of kcals) {
+      entries.push(await diary.confirmEntry(entry({ date, nutrients: { ...entry().nutrients, kcal } })));
+    }
+    const jsTotals = sumNutrients(entries);
+    const [sqlTotals] = await diary.listDailyTotals(date, date);
+    expect(jsTotals.nutrients?.kcal).toBe(430.5);
+    expect(sqlTotals?.nutrients?.kcal).toBe(430.5);
+    expect(number(jsTotals.nutrients?.kcal)).toBe(number(sqlTotals?.nutrients?.kcal));
   });
   it('rolls back nested work and queues external writes outside a failed transaction', async () => {
     const db = await scope.user();
