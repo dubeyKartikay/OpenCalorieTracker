@@ -14,19 +14,20 @@ export default function TabLayout() {
   const preferences = usePreferences();
   const bottomInset = Math.max(insets.bottom, 6);
   const needsOnboarding = preferences.value ? !preferences.value.onboardingCompleted : false;
+  const ready = Boolean(preferences.value) && !needsOnboarding;
   // Let the initial tab paint first, then prepare the other tabs before the first tap.
   const [warm, setWarm] = useState(false);
   useEffect(() => {
-    if (needsOnboarding) return;
+    if (!ready) return;
     if (typeof requestIdleCallback !== 'function') {
       const frame = requestAnimationFrame(() => setWarm(true));
       return () => cancelAnimationFrame(frame);
     }
     const idle = requestIdleCallback(() => setWarm(true));
     return () => cancelIdleCallback(idle);
-  }, [needsOnboarding]);
+  }, [ready]);
   useLaunchBrand(needsOnboarding);
-  useReleaseLaunchBrandHandoff(Boolean(preferences.value) && !needsOnboarding);
+  useReleaseLaunchBrandHandoff(ready);
 
   if (!preferences.value) {
     return <View style={{ flex: 1, backgroundColor: colors.ground }} />;

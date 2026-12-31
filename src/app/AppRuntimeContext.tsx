@@ -6,6 +6,7 @@ import { bootstrap } from './bootstrap';
 import type { AppRuntime } from './runtime';
 import { localDate } from './controller';
 import type { AppController, AppPreferences, DraftCaptureInput, ResourceScope } from './controller';
+import { resolveDayBridge, resolveHistoryWeekBridge, type BridgedDay, type BridgedWeek } from './diaryBridge';
 import { AIError } from '../ai';
 import type { AIErrorCode, DraftActivity, MealCaptureStage } from '../ai';
 import type { MealTemplate, Quantity } from '../domain';
@@ -254,10 +255,18 @@ export function useTodayDiary() {
   const revision = useResourceRevision('diary', 'goals');
   const resource = useSharedRead(`day:${date}`, revision,
     useCallback(async app => ({ revision, data: await app.day(date) }), [date, revision]));
-  const prior = resource.value;
-  const updated = useMemo(() => prior && prior.revision !== revision
-    ? controller.dayAfterAdd(date, prior.revision, prior.data) : undefined, [controller, date, prior, revision]);
-  return { ...resource, revision, value: updated ?? prior?.data };
+  type DayData = Awaited<ReturnType<AppController['day']>>;
+  const [bridged, setBridged] = useState<BridgedDay<DayData> | null>(null);
+  const { resolvedRevision, value, nextBridged } = useMemo(() => resolveDayBridge({
+    controller,
+    date,
+    revision,
+    loaded: resource.value,
+    bridged,
+    bridge: (targetDate, fromRevision, previous) => controller.dayAfterAdd(targetDate, fromRevision, previous),
+  }), [bridged, controller, date, resource.value, revision]);
+  if (nextBridged !== bridged) setBridged(nextBridged);
+  return { ...resource, revision: resolvedRevision, value };
 }
 
 export function useTodayWater(date = localDate()) {
@@ -294,21 +303,38 @@ export function useRecipeBatches(recipeId: string) {
 export function useHistoryWeek(requestedDate: string, end: string) {
   const { controller } = useAppRuntime();
   const revision = useResourceRevision('diary', 'goals');
-  const resource = useAsyncResource(useCallback(async () => ({
-    end, revision, days: await controller.historyWeek(end),
-  }), [controller, end, revision]));
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(count => count + 1), []);
+  const resource = useAsyncResource(useCallback(async () => {
+    void attempt;
+    return { end, revision, days: await controller.historyWeek(end) };
+  }, [attempt, controller, end, revision]));
   const week = resource.value;
   const [lastDate, setLastDate] = useState(requestedDate);
   const date = week && week.end !== end ? lastDate : requestedDate;
   if (date !== lastDate) setLastDate(date);
-  const days = useMemo(() => {
-    if (!week || week.revision === revision) return week?.days;
-    return week.days.map(day => {
-      const updated = controller.dayAfterAdd(day.date, week.revision, day);
-      return updated ? { date: day.date, ...updated } : day;
-    });
-  }, [controller, revision, week]);
-  return { date, end: week?.end ?? end, days, revision, error: resource.error, pending: resource.loading && date !== requestedDate };
+  type WeekDay = Awaited<ReturnType<AppController['historyWeek']>>[number];
+  const [bridged, setBridged] = useState<BridgedWeek<WeekDay> | null>(null);
+  const { resolvedRevision, days, nextBridged } = useMemo(() => resolveHistoryWeekBridge({
+    controller,
+    revision,
+    loaded: week,
+    bridged,
+    bridgeDay: (day, fromRevision) => {
+      const updated = controller.dayAfterAdd(day.date, fromRevision, day);
+      return updated ? { date: day.date, ...updated } : undefined;
+    },
+  }), [bridged, controller, revision, week]);
+  if (nextBridged !== bridged) setBridged(nextBridged);
+  return {
+    date,
+    end: week?.end ?? end,
+    days,
+    revision: resolvedRevision,
+    error: resource.error,
+    pending: resource.loading && date !== requestedDate,
+    retry,
+  };
 }
 export function useProgressData(range: number, end: string) {
   const { controller } = useAppRuntime();

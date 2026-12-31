@@ -38,7 +38,7 @@ export default function History() {
   const params = useLocalSearchParams<{ date?: string; selection?: string }>();
   const [requestedDate, setRequestedDate] = useState(() => parseRouteDate(params.date) ?? localDate());
   const result = useHistoryWeek(requestedDate, weekEndForDate(requestedDate));
-  const { date, end: weekEnd } = result;
+  const { date, end: weekEnd, error: weekError, retry: retryWeek } = result;
   const [expanded, setExpanded] = useState<string | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
@@ -77,13 +77,16 @@ export default function History() {
   const dayOfflinePhotos = (offlinePhotos.value ?? []).filter(photo => photo.date === date);
 
   const chooseDateRaw = useCallback((next: string) => {
+    if (weekError && weekEndForDate(next) === weekEndForDate(requestedDate)) {
+      retryWeek();
+    }
     setRequestedDate(next);
     setExpanded(null);
     setAnchor(null);
     setSelected([]);
     setSelecting(false);
     setMoving(false);
-  }, []);
+  }, [requestedDate, retryWeek, weekError]);
 
   // A chart selection changes the date without remounting the diary and its gestures.
   const [route, setRoute] = useState({ date: params.date, selection: params.selection });
@@ -354,7 +357,7 @@ function HistoryMacros({ totals }: { totals: NutrientAggregate['nutrients'] | un
     ['Protein', 'protein_g', macroColors.protein], ['Carbs', 'carbs_g', macroColors.carbs], ['Fat', 'fat_g', macroColors.fat],
   ] as const).map(([label, key, color], index) => <View key={key} style={styles.macro}>
     <Text style={[styles.macroLabel, { color }]}>{label}</Text>
-    <View style={styles.reading}>
+    <View accessible style={styles.reading}>
       <DiaryCounter value={totals?.[key]} previous={previous?.[key]} style={styles.macroValue} tint={color} delay={175 + index * 45} />
       <Text style={styles.macroUnit}>g</Text>
     </View>

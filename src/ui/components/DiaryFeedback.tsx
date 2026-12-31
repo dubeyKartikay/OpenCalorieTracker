@@ -10,6 +10,7 @@ import { useAppRuntime } from '../../app/AppRuntimeContext';
 import type { AppController } from '../../app/controller';
 import { colors } from '../tokens';
 import { number } from '../format';
+import { getCounterRollPlan, resolveDiaryFeedbackDecision } from './diaryFeedbackState';
 import { HoldCompletionRing } from './gestures/HoldCompletionRing';
 
 type Day = Awaited<ReturnType<AppController['day']>>;
@@ -39,13 +40,22 @@ export function DiaryFeedback({ date, revision, day, children }: PropsWithChildr
   // Inside PageBody so a covered diary only starts its clock on composer dismissal.
   const changed = prior.revision !== revision || prior.date !== date;
   if (changed || prior.day !== day) setPrior({ date, revision, day });
-  if (changed) {
-    const added = controller.additionsSince(date, prior.revision);
-    setFeedback(focused && !reduced && day && prior.day && prior.date === date && added &&
-      !presented.has(added) && controller.undoAction?.kind === 'add'
-      ? { added, previous: prior.day, meals: new Set(added.map(entry => entry.meal)), clock }
-      : null);
-  } else if (feedback && (!focused || reduced)) {
+  const added = changed ? controller.additionsSince(date, prior.revision) : undefined;
+  const decision = resolveDiaryFeedbackDecision({
+    focused,
+    reduced,
+    date,
+    revision,
+    day,
+    prior,
+    added,
+    undoKind: controller.undoAction?.kind,
+    alreadyPresented: Boolean(added && presented.has(added)),
+    hasActiveFeedback: Boolean(feedback),
+  });
+  if (decision.kind === 'start') {
+    setFeedback({ added: decision.added, previous: decision.previous, meals: decision.meals, clock });
+  } else if (decision.kind === 'clear' && feedback !== null) {
     setFeedback(null);
   }
 
@@ -103,20 +113,20 @@ export function DiaryCounter({ value, previous, style, delay = 115, tint = color
   const from = feedback && number(previous);
   return <View style={styles.window}>
     {feedback && from && from !== to
-      ? <Roll clock={feedback.clock} from={from} to={to} direction={(value ?? 0) < (previous ?? 0) ? -1 : 1}
+      ? <Roll clock={feedback.clock} from={from} to={to} value={value} previous={previous}
           style={style} delay={delay} tint={tint} />
       : <Text style={style}>{to}</Text>}
   </View>;
 }
 
-function Roll({ clock, from, to, direction, delay, style, tint }: {
-  clock: SharedValue<number>; from: string; to: string; direction: number;
+function Roll({ clock, from, to, value, previous, delay, style, tint }: {
+  clock: SharedValue<number>; from: string; to: string; value: Reading; previous: Reading;
   delay: number; style: TextStyle; tint: string;
 }) {
-  // A first reading or a shorter string has no outgoing column to roll through.
-  const roll = from !== '—' && from.length <= to.length;
+  const { roll, direction, align } = getCounterRollPlan({ from, to, value, previous, textAlign: style.textAlign });
   const distance = (style.fontSize ?? 16) * direction;
   const restColor = String(style.color ?? colors.ink);
+  const oldAlignStyle = align === 'right' ? styles.oldRight : align === 'center' ? styles.oldCenter : styles.oldLeft;
   const outgoing = useAnimatedStyle(() => {
     const t = clock.value - delay;
     return {
@@ -138,7 +148,7 @@ function Roll({ clock, from, to, direction, delay, style, tint }: {
   return <>
     <Animated.Text style={[style, incoming]}>{to}</Animated.Text>
     {roll && <Animated.Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-      aria-hidden numberOfLines={1} style={[style, styles.old, outgoing]}>{from}</Animated.Text>}
+      aria-hidden numberOfLines={1} style={[style, styles.old, oldAlignStyle, outgoing]}>{from}</Animated.Text>}
   </>;
 }
 
@@ -149,5 +159,8 @@ const styles = StyleSheet.create({
   },
   ring: { position: 'absolute', width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
   window: { overflow: 'hidden', paddingHorizontal: 4, marginHorizontal: -4 },
-  old: { position: 'absolute', left: -64, right: 4, top: 0, textAlign: 'right' },
+  old: { position: 'absolute', top: 0 },
+  oldLeft: { left: 4, right: -64, textAlign: 'left' },
+  oldRight: { left: -64, right: 4, textAlign: 'right' },
+  oldCenter: { left: -32, right: -32, textAlign: 'center' },
 });

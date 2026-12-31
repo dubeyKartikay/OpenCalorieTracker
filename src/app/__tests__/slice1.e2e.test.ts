@@ -182,6 +182,15 @@ describe('Slice 1 against real SQLite and both compiled starter packs', () => {
     expect(app.additionsSince(DATE, after)).toBeUndefined();
     await app.moveEntry(logged, 'Dinner');
     expect(app.additionsSince(DATE, before)).toBeUndefined();
+
+    // Year-rollover week with future empty days after the last logged day
+    await app.confirm({ ...input, date: '2026-12-31', idempotencyKey: 'nye' });
+    const rollover = await app.historyWeek('2027-01-03');
+    expect(rollover.map(day => day.date)).toEqual([
+      '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03',
+    ]);
+    expect(rollover.map(day => day.totals.entryCount)).toEqual([0, 0, 0, 1, 0, 0, 0]);
+    expect(rollover.every(day => day.goal?.target_kcal === 2100)).toBe(true);
   });
 
   it('shows only committed additions on the matching diary revision until the next read', async () => {

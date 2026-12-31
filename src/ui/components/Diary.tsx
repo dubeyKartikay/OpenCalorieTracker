@@ -21,7 +21,7 @@ export function MacroRow({ totals, goal }: { totals: NutrientAggregate; goal?: G
     ['Fat', 'fat_g', macroColors.fat], ['Fiber', 'fiber_g', colors.muted],
   ] as const).map(([label, key, color], index) => <View key={key} style={styles.macro}>
     <View style={styles.macroHeading}><View style={[styles.dot, { backgroundColor: color }]} /><Text style={styles.macroLabel}>{label}</Text></View>
-    <View style={styles.reading}>
+    <View accessible style={styles.reading}>
       <DiaryCounter value={totals.nutrients?.[key]} previous={previous?.[key]} style={styles.macroValue} tint={color} delay={175 + index * 45} />
       <Text style={styles.macroTarget}>{goal?.[key] != null ? `/${number(goal[key])} g` : ' g'}</Text>
     </View>
@@ -64,7 +64,7 @@ export function Budget({ totals, goal, leadMetric = 'calories', waterMl = 0 }: {
         <DiaryCounter value={leadValue(totals.nutrients)} previous={leadValue(previous)} style={styles.hero} />
         <Text style={styles.budgetUnit}>{suffix}</Text>
       </View>
-      <View style={styles.reading}>
+      <View accessible style={styles.reading}>
         <DiaryCounter value={energyValue(totals.nutrients?.kcal, unit)} previous={energyValue(previous?.kcal, unit)} style={styles.budgetRatio} />
         <Text style={styles.budgetRatio}>{target != null ? ` / ${number(energyValue(target, unit))}` : ` ${unit} logged`}</Text>
       </View>
@@ -75,29 +75,61 @@ export function Budget({ totals, goal, leadMetric = 'calories', waterMl = 0 }: {
       </View>
     ) : (
       <View accessibilityRole="progressbar" accessibilityLabel={consumed > 0 ? 'Logged macro balance' : 'Daily energy progress'} accessibilityValue={{ min: 0, max: Math.max(1, Math.round(consumed)), now: Math.round(consumed) }} style={styles.track}>
-        <MacroBalance nutrients={totals.nutrients} />
+        <MacroBalance nutrients={totals.nutrients} reducedMotion={reducedMotion} />
       </View>
     )}
     <View style={styles.macroDivider}><MacroRow totals={totals} goal={goal} /></View>
   </View>;
 }
 
-function MacroBalance({ nutrients }: { nutrients: NutrientAggregate['nutrients'] }) {
+function MacroBalance({ nutrients, reducedMotion }: { nutrients: NutrientAggregate['nutrients']; reducedMotion: boolean }) {
   const protein = Math.max(0, nutrients?.protein_g ?? 0) * 4;
   const carbs = Math.max(0, nutrients?.carbs_g ?? 0) * 4;
   const fat = Math.max(0, nutrients?.fat_g ?? 0) * 9;
   const energy = protein + carbs + fat;
-  const motion = useAnimatedStyle(() => ({
-    transform: [{ scaleX: withTiming(energy ? 1 : 0, { duration: 440, easing: Easing.out(Easing.cubic) }) }],
-  }));
-  const proteinStyle = useAnimatedStyle(() => ({ flexGrow: withTiming(protein, { duration: 440 }) }));
-  const carbStyle = useAnimatedStyle(() => ({ flexGrow: withTiming(carbs, { duration: 440 }) }));
-  const fatStyle = useAnimatedStyle(() => ({ flexGrow: withTiming(fat, { duration: 440 }) }));
+  const hasEnergy = energy > 0;
+  const scale = useSharedValue(hasEnergy ? 1 : 0);
+  const proteinGrow = useSharedValue(protein);
+  const carbsGrow = useSharedValue(carbs);
+  const fatGrow = useSharedValue(fat);
+  const hadEnergy = useRef(hasEnergy);
+
+  useEffect(() => {
+    const easing = Easing.out(Easing.cubic);
+    if (reducedMotion) {
+      scale.set(hasEnergy ? 1 : 0);
+      proteinGrow.set(protein);
+      carbsGrow.set(carbs);
+      fatGrow.set(fat);
+    } else {
+      scale.set(withTiming(hasEnergy ? 1 : 0, { duration: 440, easing }));
+      if (hasEnergy) {
+        if (!hadEnergy.current) {
+          proteinGrow.set(protein);
+          carbsGrow.set(carbs);
+          fatGrow.set(fat);
+        } else {
+          proteinGrow.set(withTiming(protein, { duration: 440, easing }));
+          carbsGrow.set(withTiming(carbs, { duration: 440, easing }));
+          fatGrow.set(withTiming(fat, { duration: 440, easing }));
+        }
+      }
+    }
+    hadEnergy.current = hasEnergy;
+  }, [carbs, carbsGrow, fat, fatGrow, hasEnergy, protein, proteinGrow, reducedMotion, scale]);
+
+  const motion = useAnimatedStyle(() => ({ transform: [{ scaleX: scale.value }] }));
+  const proteinStyle = useAnimatedStyle(() => ({ flexGrow: proteinGrow.value }));
+  const carbStyle = useAnimatedStyle(() => ({ flexGrow: carbsGrow.value }));
+  const fatStyle = useAnimatedStyle(() => ({ flexGrow: fatGrow.value }));
+
   if (!energy && nutrients?.kcal) return <View style={[styles.fill, { width: '100%', backgroundColor: colors.accent }]} />;
+  const carbGap = carbs > 0 && protein > 0 ? 1.5 : 0;
+  const fatGap = fat > 0 && (protein > 0 || carbs > 0) ? 1.5 : 0;
   return <Animated.View style={[styles.balance, motion]}>
     <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.protein }, proteinStyle]} />
-    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.carbs }, carbStyle]} />
-    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.fat }, fatStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.carbs, marginLeft: carbGap }, carbStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.fat, marginLeft: fatGap }, fatStyle]} />
   </Animated.View>;
 }
 
@@ -393,6 +425,7 @@ export function UndoToast({ diaryDate }: { diaryDate?: string }) {
   // Let the ring finish before the toast covers the bottom meal on compact screens.
   const wait = !!diaryDate && action?.kind === 'add' && action.date === diaryDate;
   const reduced = useReducedMotion();
+  if (!wait && shown !== null) setShown(null);
   useEffect(() => {
     if (!wait || reduced) return;
     const timer = setTimeout(() => setShown(action), 450);
@@ -429,7 +462,7 @@ const styles = StyleSheet.create({
   budgetUnit: { ...fontFace('medium'), fontSize: 13, color: colors.muted },
   budgetRatio: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], fontSize: 13, color: colors.muted },
   track: { height: 8, borderRadius: radius.full, overflow: 'hidden', backgroundColor: colors.track, marginTop: 8 },
-  balance: { flex: 1, flexDirection: 'row', gap: 1.5, transformOrigin: 'left center' },
+  balance: { flex: 1, flexDirection: 'row', transformOrigin: 'left center' },
   macroSegment: { height: '100%' },
   fill: { height: '100%', borderRadius: radius.full },
   macroDivider: { marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.hairline },
