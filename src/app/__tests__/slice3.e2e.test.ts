@@ -867,12 +867,13 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect((await app.getAIStatus()).modelsState).toBe('idle');
 
     // Failed manifest fetch marks manifestNeedsRefresh so the next ordinary refresh retries the manifest
+    // (both on cold cache AND after a failed forced refresh while a prior manifest is still within TTL)
     let manifestAttempt = 0;
     const { app: retryApp, credentials: retryCreds } = await open({
       aiFetch,
       aiModelManifestFetch: vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
         manifestAttempt += 1;
-        if (manifestAttempt === 1) return new Response(null, { status: 503 });
+        if (manifestAttempt === 1 || manifestAttempt === 3) return new Response(null, { status: 503 });
         return Response.json({
           schema_version: 1,
           preferred_models: ['gpt-6.2-sol'],
@@ -895,6 +896,14 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     // Once manifest succeeded, subsequent ordinary refresh uses cache without re-fetching manifest
     await retryApp.refreshAvailableAIModels();
     expect(manifestAttempt).toBe(2);
+    // Forced refresh fails (attempt 3) while prior manifest is within TTL -> next ordinary refresh retries (attempt 4)
+    await retryApp.refreshAvailableAIModels({ force: true });
+    expect(manifestAttempt).toBe(3);
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(4);
+    // After recovery, subsequent ordinary refresh uses cache again
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(4);
 
     // Re-grant consent with valid token, verify picker loads cleanly, then verify Replace blocks inference mid-reset
     await credentials.setOAuthSession?.({

@@ -236,6 +236,7 @@ export class AppController {
   private modelsCatalogState: { gen: number; status: AIModelsCatalogState; error: string | null } | null = null;
   private fetchingModels: { gen: number; requestId: number; promise: Promise<AIModelOption[]> } | null = null;
   private aiModelManifestCache: { manifest: AIModelManifest; fetchedAtMs: number; expiresAtMs: number } | null = null;
+  private aiModelManifestDirty = false;
   private entryHealthChains = new Map<string, Promise<void>>();
   private activeDiaryOps = new Set<Promise<void>>();
   private closed = false;
@@ -1442,6 +1443,7 @@ export class AppController {
     }
     if (
       !context.force
+      && !this.aiModelManifestDirty
       && this.aiModelManifestCache
       && now < this.aiModelManifestCache.expiresAtMs
     ) {
@@ -1459,15 +1461,19 @@ export class AppController {
       const fetchedAtMs = Date.now();
       const expiresAtMs = fetchedAtMs + AppController.AI_MODEL_MANIFEST_TTL_MS;
       this.aiModelManifestCache = { manifest: fetched, fetchedAtMs, expiresAtMs };
+      this.aiModelManifestDirty = false;
       return { manifest: fetched, expiresAtMs, needsRefresh: false };
     }
-    // Manifest refresh failed: if a previously cached manifest is still unexpired, honor its
-    // original deadline; otherwise mark needsRefresh so the next ordinary refresh retries it.
+    // Manifest refresh failed: mark dirty so the next ordinary refresh retries fetching it
+    // instead of silently keeping stale policy until the 6-hour TTL expires.
+    if (this.isDiscoveryCurrent(context)) {
+      this.aiModelManifestDirty = true;
+    }
     if (this.aiModelManifestCache && Date.now() < this.aiModelManifestCache.expiresAtMs) {
       return {
         manifest: this.aiModelManifestCache.manifest,
         expiresAtMs: this.aiModelManifestCache.expiresAtMs,
-        needsRefresh: false,
+        needsRefresh: true,
       };
     }
     return {
