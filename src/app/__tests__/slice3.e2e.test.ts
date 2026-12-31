@@ -208,7 +208,9 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(answered.items).toHaveLength(3);
     expect(answered.items[2]!.food).toMatchObject({ id: 'usda-ghee', source_pack_id: 'usda-fdc-starter' });
     expect((await app.answerDraftQuestion('fat', 'ghee'))!.totals).toEqual(answered.totals);
+    const before = app.getResourceRevision('diary', 'goals');
     const entries = await app.confirmActiveDraft('meal-test');
+    expect(app.additionsSince(DATE, before)).toEqual(entries);
     expect(entries).toHaveLength(3); expect(app.getActiveDraft()).toBeNull(); expect(app.undoAction?.label).toContain('3 items');
     expect((await app.day(DATE)).totals.nutrients).toEqual(answered.totals.nutrients);
     expect(entries[1]).toMatchObject({ portion_certainty: 'estimated', estimate_range: expect.any(Object) });

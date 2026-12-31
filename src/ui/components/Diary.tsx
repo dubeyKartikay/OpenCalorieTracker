@@ -7,6 +7,7 @@ import { MEALS } from '../../app/controller';
 import { hapticLight, hapticSelection, hapticWarning } from '../haptics';
 import { colors, fontFace, macroColors, radius, tabularNums } from '../tokens';
 import { AnchoredPopover, EntryEditPopover, measurePopoverAnchor, type PopoverAnchor } from './doop/HistoryControls';
+import { DiaryCounter, MealConfirmation, MealLight, useDiaryFeedback } from './DiaryFeedback';
 import { RevealPanel } from './doop/Motion';
 import { DraggableEntryRow, MealDropBadge, MealDropHighlight, mealDropStyles, useMealEntryDrag } from './gestures';
 import { DoopIcon, mealDaypartGlyph } from './DoopIcons';
@@ -14,12 +15,16 @@ import { formatQuantityLabel } from './customUnitMath';
 import { energyValue, ErrorMessage, number } from './primitives';
 
 export function MacroRow({ totals, goal }: { totals: NutrientAggregate; goal?: GoalPeriod | null }) {
+  const previous = useDiaryFeedback()?.previous.totals.nutrients;
   return <View style={styles.macros}>{([
     ['Protein', 'protein_g', macroColors.protein], ['Carbs', 'carbs_g', macroColors.carbs],
     ['Fat', 'fat_g', macroColors.fat], ['Fiber', 'fiber_g', colors.muted],
-  ] as const).map(([label, key, color]) => <View key={key} style={styles.macro}>
+  ] as const).map(([label, key, color], index) => <View key={key} style={styles.macro}>
     <View style={styles.macroHeading}><View style={[styles.dot, { backgroundColor: color }]} /><Text style={styles.macroLabel}>{label}</Text></View>
-    <Text style={styles.macroValue}>{number(totals.nutrients?.[key])}<Text style={styles.macroTarget}>{goal?.[key] != null ? `/${number(goal[key])} g` : ' g'}</Text></Text>
+    <View accessible style={styles.reading}>
+      <DiaryCounter value={totals.nutrients?.[key]} previous={previous?.[key]} style={styles.macroValue} tint={color} delay={175 + index * 45} />
+      <Text style={styles.macroTarget}>{goal?.[key] != null ? `/${number(goal[key])} g` : ' g'}</Text>
+    </View>
     {key === 'fiber_g' && totals.unknownCount[key] > 0 && <Text style={styles.partial}>· partial</Text>}
   </View>)}</View>;
 }
@@ -31,9 +36,13 @@ export function Budget({ totals, goal, leadMetric = 'calories', waterMl = 0 }: {
   const reducedMotion = useReducedMotion();
   const target = goal?.target_kcal;
   const consumed = totals.nutrients?.kcal ?? 0;
-  const remaining = target != null ? target - consumed : totals.nutrients?.kcal;
-  const value = leadMetric === 'calories' ? energyValue(remaining, unit) : leadMetric === 'water' ? waterMl
-    : leadMetric === 'protein' ? totals.nutrients?.protein_g : totals.nutrients?.fiber_g;
+  const previous = useDiaryFeedback()?.previous.totals.nutrients;
+  const leadValue = (nutrients: NutrientAggregate['nutrients'] | undefined) => {
+    if (leadMetric === 'water') return waterMl;
+    if (leadMetric === 'protein') return nutrients?.protein_g;
+    if (leadMetric === 'fiber') return nutrients?.fiber_g;
+    return energyValue(target != null ? target - (nutrients?.kcal ?? 0) : nutrients?.kcal, unit);
+  };
   const suffix = leadMetric === 'calories' ? `${unit}${target != null ? ' left' : ''}` : leadMetric === 'water' ? 'ml water' : leadMetric === 'protein' ? 'g protein' : 'g fiber';
 
   const hasTarget = target != null && target > 0;
@@ -42,46 +51,97 @@ export function Budget({ totals, goal, leadMetric = 'calories', waterMl = 0 }: {
 
   useEffect(() => {
     if (reducedMotion) fillProgress.set(targetRatio);
-    else fillProgress.set(withTiming(targetRatio, { duration: 280, easing: Easing.out(Easing.cubic) }));
+    else fillProgress.set(withTiming(targetRatio, { duration: 480, easing: Easing.bezier(0.32, 0, 0.18, 1) }));
   }, [fillProgress, reducedMotion, targetRatio]);
 
   const fillStyle = useAnimatedStyle(() => ({
     width: `${fillProgress.value * 100}%`,
   }));
 
-  const pKcal = Math.max(0, totals.nutrients?.protein_g ?? 0) * 4;
-  const cKcal = Math.max(0, totals.nutrients?.carbs_g ?? 0) * 4;
-  const fKcal = Math.max(0, totals.nutrients?.fat_g ?? 0) * 9;
-  const macroKcalSum = pKcal + cKcal + fKcal;
-
   return <View style={styles.budget}>
     <View style={styles.budgetHeading}>
-      <View style={styles.budgetLeft}><Text style={styles.hero}>{number(value)}</Text><Text style={styles.budgetUnit}>{suffix}</Text></View>
-      <Text style={styles.budgetRatio}>{number(energyValue(totals.nutrients?.kcal, unit))}{target != null ? ` / ${number(energyValue(target, unit))}` : ` ${unit} logged`}</Text>
+      <View style={styles.budgetLeft}>
+        <DiaryCounter value={leadValue(totals.nutrients)} previous={leadValue(previous)} style={styles.hero} />
+        <Text style={styles.budgetUnit}>{suffix}</Text>
+      </View>
+      <View accessible style={styles.reading}>
+        <DiaryCounter value={energyValue(totals.nutrients?.kcal, unit)} previous={energyValue(previous?.kcal, unit)} style={styles.budgetRatio} />
+        <Text style={styles.budgetRatio}>{target != null ? ` / ${number(energyValue(target, unit))}` : ` ${unit} logged`}</Text>
+      </View>
     </View>
     {hasTarget ? (
       <View accessibilityRole="progressbar" accessibilityLabel="Daily energy" accessibilityValue={{ min: 0, max: target, now: consumed }} style={styles.track}>
         <Animated.View style={[styles.fill, { backgroundColor: consumed > target ? colors.warning : colors.accent }, fillStyle]} />
       </View>
     ) : (
-      <View accessibilityRole="progressbar" accessibilityLabel={consumed > 0 ? 'Logged macro balance' : 'Daily energy progress'} accessibilityValue={{ min: 0, max: Math.max(1, Math.round(consumed)), now: Math.round(consumed) }} style={[styles.track, styles.macroTrack]}>
-        {macroKcalSum > 0 ? <>
-          <View style={[styles.macroSegment, { flex: pKcal, backgroundColor: macroColors.protein }]} />
-          <View style={[styles.macroSegment, { flex: cKcal, backgroundColor: macroColors.carbs }]} />
-          <View style={[styles.macroSegment, { flex: fKcal, backgroundColor: macroColors.fat }]} />
-        </> : consumed > 0 ? (
-          <View style={[styles.fill, { width: '100%', backgroundColor: colors.accent }]} />
-        ) : null}
+      <View accessibilityRole="progressbar" accessibilityLabel={consumed > 0 ? 'Logged macro balance' : 'Daily energy progress'} accessibilityValue={{ min: 0, max: Math.max(1, Math.round(consumed)), now: Math.round(consumed) }} style={styles.track}>
+        <MacroBalance nutrients={totals.nutrients} reducedMotion={reducedMotion} />
       </View>
     )}
     <View style={styles.macroDivider}><MacroRow totals={totals} goal={goal} /></View>
   </View>;
 }
 
+function MacroBalance({ nutrients, reducedMotion }: { nutrients: NutrientAggregate['nutrients']; reducedMotion: boolean }) {
+  const protein = Math.max(0, nutrients?.protein_g ?? 0) * 4;
+  const carbs = Math.max(0, nutrients?.carbs_g ?? 0) * 4;
+  const fat = Math.max(0, nutrients?.fat_g ?? 0) * 9;
+  const energy = protein + carbs + fat;
+  const hasEnergy = energy > 0;
+  const scale = useSharedValue(hasEnergy ? 1 : 0);
+  const proteinGrow = useSharedValue(protein);
+  const carbsGrow = useSharedValue(carbs);
+  const fatGrow = useSharedValue(fat);
+  const hadEnergy = useRef(hasEnergy);
+
+  useEffect(() => {
+    const easing = Easing.out(Easing.cubic);
+    if (reducedMotion) {
+      scale.set(hasEnergy ? 1 : 0);
+      proteinGrow.set(protein);
+      carbsGrow.set(carbs);
+      fatGrow.set(fat);
+    } else {
+      scale.set(withTiming(hasEnergy ? 1 : 0, { duration: 440, easing }));
+      if (hasEnergy) {
+        if (!hadEnergy.current) {
+          proteinGrow.set(protein);
+          carbsGrow.set(carbs);
+          fatGrow.set(fat);
+        } else {
+          proteinGrow.set(withTiming(protein, { duration: 440, easing }));
+          carbsGrow.set(withTiming(carbs, { duration: 440, easing }));
+          fatGrow.set(withTiming(fat, { duration: 440, easing }));
+        }
+      }
+    }
+    hadEnergy.current = hasEnergy;
+  }, [carbs, carbsGrow, fat, fatGrow, hasEnergy, protein, proteinGrow, reducedMotion, scale]);
+
+  const motion = useAnimatedStyle(() => ({ transform: [{ scaleX: scale.value }] }));
+  const proteinStyle = useAnimatedStyle(() => ({ flexGrow: proteinGrow.value }));
+  const carbStyle = useAnimatedStyle(() => ({
+    flexGrow: carbsGrow.value,
+    marginLeft: carbsGrow.value > 0.01 && proteinGrow.value > 0.01 ? 1.5 : 0,
+  }));
+  const fatStyle = useAnimatedStyle(() => ({
+    flexGrow: fatGrow.value,
+    marginLeft: fatGrow.value > 0.01 && (proteinGrow.value > 0.01 || carbsGrow.value > 0.01) ? 1.5 : 0,
+  }));
+
+  if (!energy && nutrients?.kcal) return <View style={[styles.fill, { width: '100%', backgroundColor: colors.accent }]} />;
+  return <Animated.View style={[styles.balance, motion]}>
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.protein }, proteinStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.carbs }, carbStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.fat }, fatStyle]} />
+  </Animated.View>;
+}
+
 export interface MealRailShellProps {
   meal: string;
   logged: boolean;
-  totalText: string;
+  kcal: number;
+  unit: 'kcal' | 'kJ';
   hasNext: boolean;
   nextLogged: boolean;
   accessibilityLabel: string;
@@ -100,7 +160,8 @@ export interface MealRailShellProps {
 export function MealRailShell({
   meal,
   logged,
-  totalText,
+  kcal,
+  unit,
   hasNext,
   nextLogged,
   accessibilityLabel,
@@ -121,6 +182,11 @@ export function MealRailShell({
   const isLanded = drag?.recentlyDroppedMeal === meal;
   const dropState = isDropHovered ? 'hovered' : isDropEligible ? 'eligible' : isLanded ? 'landed' : 'none';
 
+  const feedback = useDiaryFeedback();
+  const updated = feedback && feedback.meals.has(meal);
+  const priorEntries = updated ? feedback.previous.day?.entries.filter(entry => entry.meal === meal && entry.draft_state === 'confirmed') : null;
+  const priorKcal = priorEntries?.length ? priorEntries.reduce((sum, entry) => sum + entry.nutrients.kcal, 0) : null;
+
   const headerBody = (
     <Pressable
       ref={headerRef}
@@ -135,14 +201,18 @@ export function MealRailShell({
       }}
       style={styles.mealBody}
     >
+      {updated && <MealLight clock={feedback.clock} />}
       <View style={[styles.node, !logged && styles.emptyNode, isDropHovered && mealDropStyles.iconWellHovered]}>
+        {updated && <MealConfirmation clock={feedback.clock} />}
         <DoopIcon name={mealDaypartGlyph(meal)} size={27} color={isDropHovered ? colors.accent : logged ? colors.ink : colors.muted} />
       </View>
       <View style={styles.mealCopy}>
         <Text numberOfLines={1} style={styles.mealName}>{meal}</Text>
         {subtitle}
       </View>
-      <Text style={[styles.mealKcal, !logged && { color: colors.muted }]}>{totalText}</Text>
+      {updated
+        ? <DiaryCounter value={energyValue(kcal, unit)} previous={energyValue(priorKcal, unit)} style={styles.mealKcal} delay={20} />
+        : <Text style={[styles.mealKcal, !logged && { color: colors.muted }]}>{logged ? number(energyValue(kcal, unit)) : '—'}</Text>}
     </Pressable>
   );
 
@@ -201,7 +271,7 @@ export function TodayMealRow({
     else setLocalExpanded(next);
   };
   const latest = entries[entries.length - 1];
-  const totalText = logged ? number(energyValue(entries.reduce((total, entry) => total + entry.nutrients.kcal, 0), unit)) : '—';
+  const kcal = entries.reduce((total, entry) => total + entry.nutrients.kcal, 0);
   const singleEntry = !expanded && entries.length === 1 ? entries[0] : null;
   const activeEntry = entries.find(item => item.id === editingEntryId) ?? null;
 
@@ -211,10 +281,11 @@ export function TodayMealRow({
     <MealRailShell
       meal={meal}
       logged={logged}
-      totalText={totalText}
+      kcal={kcal}
+      unit={unit}
       hasNext={hasNext}
       nextLogged={nextLogged}
-      accessibilityLabel={`${meal}, ${logged ? `${totalText} ${unit}, ${entries.length} entries. Show details` : 'no entries'}`}
+      accessibilityLabel={`${meal}, ${logged ? `${number(energyValue(kcal, unit))} ${unit}, ${entries.length} entries. Show details` : 'no entries'}`}
       accessibilityHint={singleEntry ? 'Tap to expand, or hold and drag to move to another meal' : logged ? 'Tap to expand entries' : undefined}
       accessibilityExpanded={expanded}
       subtitle={latest ? (
@@ -349,11 +420,22 @@ function DraftReceipt({ logged, meal }: { logged: DiaryEntrySnapshot[]; meal: st
   </>;
 }
 
-export function UndoToast() {
+export function UndoToast({ diaryDate }: { diaryDate?: string }) {
   const { controller } = useAppRuntime();
   const [busyFor, setBusyFor] = useState<object | null>(null);
   const [errorFor, setErrorFor] = useState<{ action: object; message: string } | null>(null);
-  const undo = useUndoAction();
+  const action = useUndoAction();
+  const [shown, setShown] = useState<typeof action>(null);
+  // Let the ring finish before the toast covers the bottom meal on compact screens.
+  const wait = !!diaryDate && action?.kind === 'add' && action.date === diaryDate;
+  const reduced = useReducedMotion();
+  if (!wait && shown !== null) setShown(null);
+  useEffect(() => {
+    if (!wait || reduced) return;
+    const timer = setTimeout(() => setShown(action), 450);
+    return () => clearTimeout(timer);
+  }, [action, reduced, wait]);
+  const undo = wait && !reduced && shown !== action ? null : action;
   const logged = undo?.draftEntries;
   const busy = undo !== null && busyFor === undo;
   const error = undo !== null && errorFor?.action === undo ? errorFor.message : null;
@@ -378,12 +460,13 @@ export function UndoToast() {
 const styles = StyleSheet.create({
   budget: { paddingTop: 4 },
   budgetHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  reading: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap' },
   budgetLeft: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
   hero: { ...fontFace('extrabold'), fontVariant: [...tabularNums.fontVariant], fontSize: 48, lineHeight: 58, letterSpacing: -1.5, color: colors.ink },
   budgetUnit: { ...fontFace('medium'), fontSize: 13, color: colors.muted },
   budgetRatio: { ...fontFace('semibold'), fontVariant: [...tabularNums.fontVariant], fontSize: 13, color: colors.muted },
   track: { height: 8, borderRadius: radius.full, overflow: 'hidden', backgroundColor: colors.track, marginTop: 8 },
-  macroTrack: { flexDirection: 'row', gap: 1.5 },
+  balance: { flex: 1, flexDirection: 'row', transformOrigin: 'left center' },
   macroSegment: { height: '100%' },
   fill: { height: '100%', borderRadius: radius.full },
   macroDivider: { marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.hairline },
@@ -399,7 +482,7 @@ const styles = StyleSheet.create({
   mealRow: { height: 66, flexDirection: 'row', alignItems: 'center', gap: 12 },
   mealBodyWrap: { flex: 1, minWidth: 0, height: '100%' },
   mealBody: { flex: 1, minWidth: 0, height: '100%', flexDirection: 'row', alignItems: 'center', gap: 12 },
-  node: { width: 40, height: 40, borderRadius: radius.r20, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.well, alignItems: 'center', justifyContent: 'center' },
+  node: { width: 40, height: 40, borderRadius: radius.r20, borderWidth: 1, borderStyle: 'solid', borderColor: colors.border, backgroundColor: colors.well, alignItems: 'center', justifyContent: 'center' },
   emptyNode: { backgroundColor: colors.ground, borderWidth: 1.5, borderStyle: 'dashed', borderColor: 'rgba(122,162,247,0.45)' },
   mealCopy: { flex: 1, minWidth: 0, gap: 1 },
   mealName: { ...fontFace('semibold'), fontSize: 16, lineHeight: 20, letterSpacing: -0.16, color: colors.ink },

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Redirect, Tabs } from 'expo-router';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,8 +14,20 @@ export default function TabLayout() {
   const preferences = usePreferences();
   const bottomInset = Math.max(insets.bottom, 6);
   const needsOnboarding = preferences.value ? !preferences.value.onboardingCompleted : false;
+  const ready = Boolean(preferences.value) && !needsOnboarding;
+  // Let the initial tab paint first, then prepare the other tabs before the first tap.
+  const [warm, setWarm] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    if (typeof requestIdleCallback !== 'function') {
+      const frame = requestAnimationFrame(() => setWarm(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    const idle = requestIdleCallback(() => setWarm(true));
+    return () => cancelIdleCallback(idle);
+  }, [ready]);
   useLaunchBrand(needsOnboarding);
-  useReleaseLaunchBrandHandoff(Boolean(preferences.value) && !needsOnboarding);
+  useReleaseLaunchBrandHandoff(ready);
 
   if (!preferences.value) {
     return <View style={{ flex: 1, backgroundColor: colors.ground }} />;
@@ -32,6 +45,7 @@ export default function TabLayout() {
         },
       }}
       screenOptions={{
+        lazy: !warm,
         headerShown: false,
         tabBarActiveTintColor: colors.ink,
         tabBarInactiveTintColor: colors.muted,

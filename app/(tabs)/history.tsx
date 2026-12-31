@@ -2,10 +2,11 @@ import { MealProfiler } from '../../src/ui/MealProfiler';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useAction, useActiveDraft, useAppRuntime, useDateRangeCalendarLoader, useHistoryDay, useOfflinePhotoDrafts, usePreferences, useTodaySuggestions, useWeekSummary } from '../../src/app/AppRuntimeContext';
+import { useAction, useActiveDraft, useAppRuntime, useDateRangeCalendarLoader, useHistoryWeek, useOfflinePhotoDrafts, usePreferences, useTodaySuggestions } from '../../src/app/AppRuntimeContext';
 import { defaultQuantity, localDate, MEALS, mealsForDay, parseRouteDate, shiftDate, type TodaySuggestion } from '../../src/app/controller';
-import { generateId, type DiaryEntrySnapshot } from '../../src/domain';
+import { generateId, type DiaryEntrySnapshot, type NutrientAggregate } from '../../src/domain';
 import { MealRailShell, UndoToast } from '../../src/ui/components/Diary';
+import { DiaryFeedback, DiaryCounter, useDiaryFeedback } from '../../src/ui/components/DiaryFeedback';
 import { EntryEditPopover, MultiSelectBar, RevealPanel, WeekDateRail } from '../../src/ui/components/doop';
 import { AnchoredPopover, measurePopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
 import type { PopoverAnchor } from '../../src/ui/components/doop/HistoryControls';
@@ -13,7 +14,7 @@ import { RailMonthSheet, railRangeLabel, shortRailDate, weekEndForDate } from '.
 import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useMealInlineComposer } from '../../src/ui/components/capture';
 import { DraggableEntryRow, MealEntryDragProvider, MealHoldFan, useMealEntryDrag } from '../../src/ui/components/gestures';
 import { DoopIcon } from '../../src/ui/components/DoopIcons';
-import { Button, energyValue, ErrorMessage, Muted, NoticePill, number, Page, ui, useTimedNotice } from '../../src/ui/components/primitives';
+import { Button, energyValue, ErrorMessage, NoticePill, number, Page, ui, useTimedNotice } from '../../src/ui/components/primitives';
 import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
 import { hapticLight, hapticSelection, hapticSuccess } from '../../src/ui/haptics';
 import { colors, fontFace, macroColors, radius, tabularNums, TwoPane } from '../../src/ui/tokens';
@@ -35,12 +36,9 @@ const entryTime = (entry: DiaryEntrySnapshot) => {
 
 export default function History() {
   const params = useLocalSearchParams<{ date?: string; selection?: string }>();
-  return <HistoryDay key={`${params.date ?? ''}-${params.selection ?? ''}`} initialDate={parseRouteDate(params.date) ?? localDate()} />;
-}
-
-function HistoryDay({ initialDate }: { initialDate: string }) {
-  const [date, setDate] = useState(initialDate);
-  const [weekEnd, setWeekEnd] = useState(() => weekEndForDate(initialDate));
+  const [requestedDate, setRequestedDate] = useState(() => parseRouteDate(params.date) ?? localDate());
+  const result = useHistoryWeek(requestedDate, weekEndForDate(requestedDate));
+  const { date, end: weekEnd, error: weekError, retry: retryWeek } = result;
   const [expanded, setExpanded] = useState<string | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
@@ -62,14 +60,13 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   const suggestions = useTodaySuggestions(3);
   const activeDraft = useActiveDraft();
   const offlinePhotos = useOfflinePhotoDrafts();
-  const result = useHistoryDay(date);
-  const week = useWeekSummary(weekEnd);
   const loadCalendar = useDateRangeCalendarLoader();
   const action = useAction();
 
   const today = localDate();
   const isToday = date === today;
-  const activeDay = result.value;
+  const navigationDate = result.pending ? requestedDate : date;
+  const activeDay = result.days?.find(day => day.date === date);
   const entries = useMemo(() =>
     activeDay?.day?.entries.filter(entry => entry.draft_state === 'confirmed') ?? [], [activeDay?.day?.entries]);
   const configuredMeals = preferences.value?.mealSections ?? [...MEALS];
@@ -80,17 +77,26 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   const dayOfflinePhotos = (offlinePhotos.value ?? []).filter(photo => photo.date === date);
 
   const chooseDateRaw = useCallback((next: string) => {
-    setDate(next);
-    setWeekEnd(weekEndForDate(next));
+    if (weekError && weekEndForDate(next) === weekEndForDate(requestedDate)) {
+      retryWeek();
+    }
+    setRequestedDate(next);
     setExpanded(null);
     setAnchor(null);
     setSelected([]);
     setSelecting(false);
     setMoving(false);
-  }, []);
+  }, [requestedDate, retryWeek, weekError]);
+
+  // A chart selection changes the date without remounting the diary and its gestures.
+  const [route, setRoute] = useState({ date: params.date, selection: params.selection });
+  if (route.date !== params.date || route.selection !== params.selection) {
+    setRoute({ date: params.date, selection: params.selection });
+    chooseDateRaw(parseRouteDate(params.date) ?? localDate());
+  }
 
   const composer = useMealInlineComposer({
-    date,
+    date: navigationDate,
     returnTab: 'history',
     defaultMeal: configuredMeals[0] ?? 'Breakfast',
     onNotice: setNotice,
@@ -105,7 +111,8 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   ]);
 
 
-  const blocked = action.busy || composer.blocked;
+  const navigationFailed = Boolean(weekError) && weekEndForDate(requestedDate) !== weekEnd;
+  const blocked = action.busy || composer.blocked || result.pending || navigationFailed || !activeDay;
 
   const clearSelection = () => { setSelected([]); setSelecting(false); setMoving(false); };
   const closeMenu = () => { setAnchor(null); };
@@ -154,6 +161,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   });
 
   const onPressEntry = useCallback((entry: DiaryEntrySnapshot, node: ComponentRef<typeof View> | null) => {
+    if (result.pending || navigationFailed) return;
     if (!selecting) {
       setExpanded(entry.id);
       openMenu('entry', node);
@@ -162,7 +170,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     const id = entry.id;
     hapticSelection();
     setSelected(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
-  }, [openMenu, selecting]);
+  }, [navigationFailed, openMenu, result.pending, selecting]);
   const activeEntry = entries.find(entry => entry.id === expanded);
   const activeMeal = menu?.startsWith('meal:') ? menu.slice(5) : null;
   const byMeal = useMemo(() => {
@@ -178,12 +186,11 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
     return groups;
   }, [entries]);
   const mealEntries = activeMeal ? entries.filter(entry => entry.meal === activeMeal) : [];
-  const totals = activeDay?.totals.nutrients;
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => {
     const value = shiftDate(weekEnd, index - 6);
-    const saved = week.value?.find(day => day.date === value);
-    return { date: value, weekdayInitial: weekday.format(new Date(`${value}T12:00:00`)), dayNumber: value.slice(8), completeness: saved?.completeness ?? 'none' as const, kcal: saved?.kcal ?? 0 };
-  }), [week.value, weekEnd]);
+    const saved = result.days?.[index];
+    return { date: value, weekdayInitial: weekday.format(new Date(`${value}T12:00:00`)), dayNumber: value.slice(8), completeness: saved?.totals.entryCount ? 'complete' as const : 'none' as const, kcal: saved?.totals.nutrients?.kcal ?? 0 };
+  }), [result.days, weekEnd]);
 
   const handleDragMoveEntry = (entry: DiaryEntrySnapshot, targetMeal: string) => {
     if (entry.meal === targetMeal) return;
@@ -221,36 +228,33 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
           />
         </RevealPanel>
       ) : null}
-      stage={<MealComposerStage composer={composer} entries={entries} subtitle={isToday ? undefined : shortRailDate(date)} />}
-      overlay={!selecting && !composer.fieldMeal ? <UndoToast /> : null}
+      stage={<MealComposerStage composer={composer} entries={result.pending ? [] : entries} subtitle={navigationDate === today ? undefined : shortRailDate(navigationDate)} />}
+      overlay={!selecting && !composer.fieldMeal ? <UndoToast diaryDate={date} /> : null}
     >
+      <DiaryFeedback day={activeDay} revision={result.revision} date={date}>
       <TwoPane gap={28} primary={<View>
         <WeekDateRail days={days} selectedDate={date} rangeLabel={railRangeLabel(shiftDate(weekEnd, -6), weekEnd)} energyUnit={unit} onSelectDate={chooseDate} maxDate={today}
           onOpenCalendar={node => { setCalendarIntent('navigate'); openMenu('calendar', node); }}
-          onPrevWeek={() => chooseDate(shiftDate(date, -7))}
-          onNextWeek={() => chooseDate(shiftDate(date, 7) > today ? today : shiftDate(date, 7))} disableNext={weekEnd >= weekEndForDate(today)}
+          onPrevWeek={() => chooseDate(shiftDate(navigationDate, -7))}
+          onNextWeek={() => chooseDate(shiftDate(navigationDate, 7) > today ? today : shiftDate(navigationDate, 7))} disableNext={weekEndForDate(navigationDate) >= weekEndForDate(today)}
           trailing={<Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => router.push('/settings')} style={styles.iconButton}><DoopIcon name="settings" size={20} color={colors.muted} /></Pressable>} />
         <View style={styles.summaryBlock}>
           <View style={styles.summaryTopRow}>
-            <Pressable ref={totalAnchor} accessibilityRole="button" accessibilityLabel={`Day actions, ${number(energyValue(totals?.kcal, unit))} ${unit}`} accessibilityState={{ expanded: Boolean(anchor) && menu === 'day' }}
-              onPress={() => openMenu('day', totalAnchor.current)} style={styles.summary}>
-              <View style={styles.totalRow}><Text style={styles.total}>{number(energyValue(totals?.kcal, unit))}</Text><Text style={styles.target}>{`/ ${number(energyValue(activeDay?.goal?.target_kcal, unit))} ${unit}`}</Text><DoopIcon name="chevronDown" size={14} color={colors.muted} /></View>
+            <Pressable ref={totalAnchor} accessibilityRole="button" accessibilityLabel={`Day actions, ${number(energyValue(activeDay?.totals.nutrients?.kcal, unit))} ${unit}`} accessibilityState={{ expanded: Boolean(anchor) && menu === 'day' }}
+              disabled={result.pending || navigationFailed} onPress={() => openMenu('day', totalAnchor.current)} style={styles.summary}>
+              <View style={styles.totalRow}><HistoryEnergy kcal={activeDay?.totals.nutrients?.kcal} unit={unit} /><Text style={styles.target}>{`/ ${number(energyValue(activeDay?.goal?.target_kcal, unit))} ${unit}`}</Text><DoopIcon name="chevronDown" size={14} color={colors.muted} /></View>
             </Pressable>
           </View>
-          <View style={styles.macros}>{([
-            ['Protein', 'protein_g', macroColors.protein], ['Carbs', 'carbs_g', macroColors.carbs], ['Fat', 'fat_g', macroColors.fat],
-          ] as const).map(([label, key, color]) => <View key={key} style={styles.macro}><Text style={[styles.macroLabel, { color }]}>{label}</Text><Text style={styles.macroValue}>{number(totals?.[key])}<Text style={styles.macroUnit}>g</Text></Text></View>)}</View>
+          <HistoryMacros totals={activeDay?.totals.nutrients} />
         </View>
-        <ErrorMessage message={action.error ?? composer.action.error ?? result.error ?? week.error ?? preferences.error ?? offlinePhotos.error} />
+        <ErrorMessage message={action.error ?? composer.action.error ?? result.error ?? preferences.error ?? offlinePhotos.error} />
         <NoticePill message={notice} onDismiss={() => setNotice('')} style={{ marginTop: 8 }} />
-        {result.loading && !activeDay ? <Muted>Loading saved day…</Muted> : null}
       </View>} secondary={<View style={{ zIndex: fanMeal ? 100 : 0 }}>
         <RevealPanel visible={moving} direction="down" style={styles.movePanel}>
           <Text style={styles.menuTitle}>Move selected entries</Text>
           <View style={ui.wrap}>{configuredMeals.map(meal => <Button key={meal} label={meal} disabled={action.busy} onPress={() => void action.run(async () => { await controller.moveEntries(selected, date, meal); clearSelection(); })} />)}</View>
         </RevealPanel>
-        {/* Mount the gesture handlers once with the saved rows, skipping the temporary empty meals. */}
-        {(!result.loading || activeDay) && meals.map((meal, index) => {
+        {meals.map((meal, index) => {
           const logged = byMeal.get(meal) ?? [];
           const nextMeal = meals[index + 1];
           const nextLogged = !!nextMeal && byMeal.has(nextMeal);
@@ -281,7 +285,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
                 selected={selected}
                 expandedEntryId={Boolean(anchor) && menu === 'entry' ? expanded : null}
                 blocked={blocked}
-                onOpenMealMenu={node => { setSavedMeal(null); openMenu(`meal:${meal}`, node); }}
+                onOpenMealMenu={node => { if (result.pending || navigationFailed) return; setSavedMeal(null); openMenu(`meal:${meal}`, node); }}
                 onPressEntry={onPressEntry}
                 ending={
                   <MealHoldFan
@@ -305,6 +309,7 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
           </View>;
         })}
       </View>} />
+      </DiaryFeedback>
       <AnchoredPopover anchor={menu ? anchor : null} onClose={closeMenu} width={menu === 'calendar' ? 350 : menu === 'entry' ? 304 : 214} label={menu === 'calendar' ? 'Choose date' : menu === 'entry' ? 'Edit entry' : menu === 'day' ? 'Day actions' : 'Meal actions'} surface={menu === 'calendar'}>
         {menu === 'calendar' ? <RailMonthSheet selectedDate={date} maxDate={today} days={days} loadMonth={loadCalendar} onSelectDate={calendarSelect} onClose={closeMenu} /> : null}
         {menu === 'day' ? <View style={styles.menu}>
@@ -342,6 +347,24 @@ function HistoryDay({ initialDate }: { initialDate: string }) {
   </MealProfiler>;
 }
 
+function HistoryEnergy({ kcal, unit }: { kcal: number | undefined; unit: 'kcal' | 'kJ' }) {
+  const previous = useDiaryFeedback()?.previous.totals.nutrients;
+  return <DiaryCounter value={energyValue(kcal, unit)} previous={energyValue(previous?.kcal, unit)} style={styles.total} />;
+}
+
+function HistoryMacros({ totals }: { totals: NutrientAggregate['nutrients'] | undefined }) {
+  const previous = useDiaryFeedback()?.previous.totals.nutrients;
+  return <View style={styles.macros}>{([
+    ['Protein', 'protein_g', macroColors.protein], ['Carbs', 'carbs_g', macroColors.carbs], ['Fat', 'fat_g', macroColors.fat],
+  ] as const).map(([label, key, color], index) => <View key={key} style={styles.macro}>
+    <Text style={[styles.macroLabel, { color }]}>{label}</Text>
+    <View accessible style={styles.reading}>
+      <DiaryCounter value={totals?.[key]} previous={previous?.[key]} style={styles.macroValue} tint={color} delay={175 + index * 45} />
+      <Text style={styles.macroUnit}>g</Text>
+    </View>
+  </View>)}</View>;
+}
+
 function HistoryMealSection({
   meal,
   logged,
@@ -375,7 +398,8 @@ function HistoryMealSection({
     <MealRailShell
       meal={meal}
       logged={logged.length > 0}
-      totalText={logged.length ? number(energyValue(kcal, unit)) : '—'}
+      kcal={kcal}
+      unit={unit}
       hasNext={hasNext}
       nextLogged={nextLogged}
       accessibilityLabel={`Actions for ${meal}`}
@@ -470,6 +494,7 @@ const styles = StyleSheet.create({
   macros: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 12 },
   macro: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
   macroLabel: { ...fontFace('semibold'), fontSize: 12 },
+  reading: { flexDirection: 'row', alignItems: 'baseline' },
   macroValue: { ...fontFace('bold'), ...tabularNums, fontSize: 16, color: colors.ink },
   macroUnit: { ...fontFace('medium'), fontSize: 12, color: colors.muted },
   meal: { position: 'relative' },

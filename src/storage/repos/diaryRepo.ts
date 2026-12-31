@@ -138,15 +138,32 @@ export class DiaryRepo {
     await this.db.runAsync('INSERT INTO diary_days VALUES(?,?,?) ON CONFLICT(date) DO UPDATE SET completeness=excluded.completeness,updated_at=excluded.updated_at', date, completeness, nowIso());
   }
   async getDiaryDay(date: string): Promise<DiaryDay | null> {
-    isoDateSchema.parse(date);
-    // One statement gives a consistent snapshot, including an explicitly stored empty day.
-    const rows = await this.db.getAllAsync<{ snapshot_json: string | null }>(
-      `SELECT e.snapshot_json FROM diary_days d LEFT JOIN diary_entries e ON e.date=d.date
-       WHERE d.date=? ORDER BY e.occurred_at,e.id`, date);
-    if (!rows.length) return null;
-    const entries = rows.flatMap(row => row.snapshot_json === null ? [] : [parseJson(row.snapshot_json, diaryEntrySnapshotSchema)]);
-    const completeness = entries.some(entry => entry.draft_state === 'confirmed') ? 'complete' : 'none';
-    return { date, completeness, entries };
+    return (await this.listDiaryDays(date, date))[0] ?? null;
+  }
+
+  /** One indexed read, including stored empty days, in diary display order. */
+  async listDiaryDays(from?: string, to?: string): Promise<DiaryDay[]> {
+    if (from !== undefined) isoDateSchema.parse(from);
+    if (to !== undefined) isoDateSchema.parse(to);
+    const bounds = [from !== undefined && 'd.date >= ?', to !== undefined && 'd.date <= ?'].filter(Boolean);
+    const where = bounds.length ? 'WHERE ' + bounds.join(' AND ') : '';
+    const rows = await this.db.getAllAsync<{ date: string; snapshot_json: string | null }>(
+      `SELECT d.date, e.snapshot_json FROM diary_days d LEFT JOIN diary_entries e ON e.date=d.date
+       ${where} ORDER BY d.date,e.occurred_at,e.id`, ...[from, to].filter(value => value !== undefined));
+    const days = new Map<string, DiaryDay>();
+    for (const row of rows) {
+      let day = days.get(row.date);
+      if (!day) {
+        day = { date: row.date, completeness: 'none', entries: [] };
+        days.set(row.date, day);
+      }
+      if (row.snapshot_json !== null) {
+        const entry = parseJson(row.snapshot_json, diaryEntrySnapshotSchema);
+        day.entries.push(entry);
+        if (entry.draft_state === 'confirmed') day.completeness = 'complete';
+      }
+    }
+    return [...days.values()];
   }
 
   async listDailyTotals(from: string, to: string) {
@@ -164,38 +181,6 @@ export class DiaryRepo {
       }
     }
     return totals;
-  }
-
-  async listDiaryDays(from?: string, to?: string): Promise<DiaryDay[]> {
-    if (from) isoDateSchema.parse(from);
-    if (to) isoDateSchema.parse(to);
-    return this.db.withTransactionAsync(async (tx) => {
-      const dayRows = await tx.getAllAsync<{ date: string; completeness: DiaryDay['completeness'] }>(
-        'SELECT date, completeness FROM diary_days WHERE (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date',
-        from ?? null, from ?? null, to ?? null, to ?? null,
-      );
-      if (dayRows.length === 0) return [];
-      const entryRows = await tx.getAllAsync<{ date: string; snapshot_json: string }>(
-        'SELECT date, snapshot_json FROM diary_entries WHERE (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date, occurred_at, id',
-        from ?? null, from ?? null, to ?? null, to ?? null,
-      );
-      const byDate = new Map<string, DiaryEntrySnapshot[]>();
-      for (const row of entryRows) {
-        const entry = parseJson(row.snapshot_json, diaryEntrySnapshotSchema);
-        const list = byDate.get(row.date);
-        if (list) list.push(entry);
-        else byDate.set(row.date, [entry]);
-      }
-      return dayRows.map((row) => {
-        const entries = byDate.get(row.date) ?? [];
-        const completeness: DiaryDay['completeness'] = entries.some((entry) => entry.draft_state === 'confirmed') ? 'complete' : 'none';
-        return {
-          date: row.date,
-          completeness,
-          entries,
-        };
-      });
-    });
   }
 }
 export const createDiaryRepo = (db: SqlDatabase) => new DiaryRepo(db);

@@ -268,6 +268,27 @@ describe('diary commits, Undo and immutable snapshots', () => {
     await expect(diary.confirmEntry(entry({ nutrients: { ...food().nutrients, kcal: -1 } }))).rejects.toThrow();
     expect(await diary.listDiaryDays()).toEqual([]);
   });
+  it('lists diary days across open/single-sided bounds, empty stored days, mixed draft/confirmed states and validates bounds', async () => {
+    const diary = new DiaryRepo(await scope.user());
+    await diary.setDayCompleteness('2026-11-20', 'none');
+    const draftOnly = await diary.upsertDraft(entry({ date: '2026-11-21', occurred_at: '2026-11-21T08:00:00Z', draft_state: 'draft' }));
+    const mixedDraft = await diary.upsertDraft(entry({ date: '2026-11-22', occurred_at: '2026-11-22T09:00:00Z', draft_state: 'draft' }));
+    const mixedConfirmed = await diary.confirmEntry(entry({ date: '2026-11-22', occurred_at: '2026-11-22T08:00:00Z' }));
+    const laterConfirmed = await diary.confirmEntry(entry({ date: '2026-11-24', occurred_at: '2026-11-24T12:00:00Z' }));
+
+    const all = await diary.listDiaryDays();
+    expect(all.map(day => ({ date: day.date, completeness: day.completeness, ids: day.entries.map(item => item.id) }))).toEqual([
+      { date: '2026-11-20', completeness: 'none', ids: [] },
+      { date: '2026-11-21', completeness: 'none', ids: [draftOnly.id] },
+      { date: '2026-11-22', completeness: 'complete', ids: [mixedConfirmed.id, mixedDraft.id] },
+      { date: '2026-11-24', completeness: 'complete', ids: [laterConfirmed.id] },
+    ]);
+
+    expect((await diary.listDiaryDays('2026-11-22')).map(day => day.date)).toEqual(['2026-11-22', '2026-11-24']);
+    expect((await diary.listDiaryDays(undefined, '2026-11-21')).map(day => day.date)).toEqual(['2026-11-20', '2026-11-21']);
+    await expect(diary.listDiaryDays('')).rejects.toThrow();
+    await expect(diary.listDiaryDays(undefined, '')).rejects.toThrow();
+  });
 });
 
 describe('library, recipes, goals and installed packs', () => {
