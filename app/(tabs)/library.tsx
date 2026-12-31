@@ -317,7 +317,7 @@ export default function Library() {
       }} />}
       <ErrorMessage message={submitError ?? search.error ?? resting.error ?? sharedError ?? preferences.error ?? ai.error ?? activeDraft.error} />
       {typing ? <>
-        {!initialSearchLoading && search.correctedQuery && !disableTypoCorrection && (
+        {!staleQuery && search.correctedQuery && !disableTypoCorrection && (
           <View style={styles.correctionRow}>
             <Text style={styles.correctionText} numberOfLines={1}>
               Showing results for <Text style={styles.correctionTerm}>{search.correctedQuery}</Text>
@@ -362,7 +362,7 @@ export default function Library() {
             onEnsureVisible={ensureVisible}
           />
         </View>
-        {initialSearchLoading && <Muted>Searching local foods…</Muted>}
+        {initialSearchLoading && !yours.length && !database.length && <Muted>Searching local foods…</Muted>}
         {!initialSearchLoading && !yours.length && !database.length && <View style={{ gap: 8 }}>
           <Muted>{filter === 'Meals' ? 'No matching meals.' : 'No matching foods.'}</Muted>
           {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
@@ -373,7 +373,7 @@ export default function Library() {
       </>}
       ListFooterComponent={<>
       {!typing && <>
-        {!resting.loading && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : prompt?.message ?? 'Search for a food or add your own.'}</Muted>}
+        {(resting.value || !resting.loading) && totalResting === 0 && <Muted style={styles.emptyNote}>{filter === 'Meals' ? 'No saved meals yet.' : prompt?.message ?? 'Search for a food or add your own.'}</Muted>}
         {prompt && filter !== 'Meals' && <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: '/settings', params: { section: 'databases' } })} style={styles.newMealLink}>
           <Text style={styles.linkText}>{prompt.action} →</Text>
         </Pressable>}

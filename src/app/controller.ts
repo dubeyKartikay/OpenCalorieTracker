@@ -476,7 +476,7 @@ export class AppController {
         await this.enqueueEntryHealthSync(entry.id, canCommit => this.healthEngine.syncEntryDeleted(entry.id, canCommit), expectedGen);
       },
     });
-    this.changed('diary', 'library');
+    this.publishAdd([entry]);
     await this.enqueueEntryHealthSync(entry.id, canCommit => this.healthEngine.syncEntryConfirmed(entry, canCommit), expectedGen);
     return entry;
   }
@@ -611,8 +611,7 @@ export class AppController {
         for (const entry of addedEntries) {
           void this.enqueueEntryHealthSync(entry.id, canCommit => this.healthEngine.syncEntryConfirmed(entry, canCommit), gen);
         }
-        this.latestAdd = { previousRevision: this.getResourceRevision('diary', 'goals'), entries: addedEntries };
-        this.publish(['diary', 'library'], true);
+        this.publishAdd(addedEntries, true);
       }
       return results.map(result => result.entry);
     });
@@ -1067,6 +1066,10 @@ export class AppController {
       return updated;
     });
   }
+  private publishAdd(entries: DiaryEntrySnapshot[], afterAction = false, extra: ResourceScope[] = []) {
+    this.latestAdd = entries.length ? { previousRevision: this.getResourceRevision('diary', 'goals'), entries } : null;
+    this.publish(['diary', 'library', ...extra], afterAction);
+  }
   /** Bridge the single render between a committed insert and the next SQLite read.
    * A missed change, a different day or a changed goal requires a fresh read. */
   additionsSince(date: string, revision: number) {
@@ -1088,6 +1091,16 @@ export class AppController {
   async day(date: string) {
     const [day, goals] = await Promise.all([this.deps.diary.getDiaryDay(date), this.deps.goals.listGoalPeriods()]);
     return { day, totals: sumNutrients(day?.entries ?? []), goal: getActiveGoalForDate(goals, date) };
+  }
+  async historyWeek(end: string) {
+    isoDateSchema.parse(end);
+    const start = shiftDate(end, -6);
+    const [days, goals] = await Promise.all([this.deps.diary.listDiaryDays(start, end), this.deps.goals.listGoalPeriods()]);
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = shiftDate(start, index);
+      const day = days.find(item => item.date === date) ?? null;
+      return { date, day, totals: sumNutrients(day?.entries ?? []), goal: getActiveGoalForDate(goals, date) };
+    });
   }
   private buildDailySeries(start: string, count: number, days: (NutrientAggregate & { date: string })[], goals: GoalPeriod[]) {
     const byDate = new Map(days.map(item => [item.date, item]));
@@ -2079,7 +2092,7 @@ export class AppController {
           },
         });
       }
-      this.changed('diary', 'library', 'photos');
+      this.publishAdd(newlyConfirmed, false, ['photos']);
       await Promise.all(
         newlyConfirmed.map(entry => this.enqueueEntryHealthSync(entry.id, canCommit => this.healthEngine.syncEntryConfirmed(entry, canCommit), confirmGen)),
       );

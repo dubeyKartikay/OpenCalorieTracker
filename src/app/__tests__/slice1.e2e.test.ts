@@ -155,6 +155,35 @@ describe('Slice 1 against real SQLite and both compiled starter packs', () => {
     expect((await app.day(DATE)).totals.entryCount).toBe(0);
   });
 
+  it('loads the seven selectable history dates with their own entries, totals and effective goals', async () => {
+    const app = await open(join(directory(), 'user.db'));
+    await pack(app);
+    const food = (await app.search('egg')).database[0]!.food;
+    const input = { food, quantity: { amount: 50, unit: 'g' }, meal: 'Lunch' };
+    const goals = { mode: 'maintain' as const, target_kcal: 2000, protein_g: 100, carbs_g: 250, fat_g: 60, fiber_g: 30 };
+    await app.saveGoal(goals, '2026-11-17');
+    await app.saveGoal({ ...goals, target_kcal: 2100 }, '2026-11-21');
+    for (const date of ['2026-11-16', '2026-11-17', '2026-11-19', DATE, '2026-11-24']) {
+      await app.confirm({ ...input, date, idempotencyKey: date });
+    }
+    const days = await app.historyWeek(DATE);
+    expect(days.map(day => day.date)).toEqual([
+      '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22', DATE,
+    ]);
+    expect(days.map(day => day.totals.entryCount)).toEqual([1, 0, 1, 0, 0, 0, 1]);
+    for (const { date, ...snapshot } of days) expect(snapshot).toEqual(await app.day(date));
+
+    const before = app.getResourceRevision('diary', 'goals');
+    const logged = await app.confirm({ ...input, date: DATE, idempotencyKey: 'usual' });
+    expect(app.additionsSince(DATE, before)).toEqual([logged]);
+    expect(app.dayAfterAdd(DATE, before, days[6]!)).toEqual(await app.day(DATE));
+    const after = app.getResourceRevision('diary', 'goals');
+    await app.confirm({ ...input, date: DATE, idempotencyKey: 'usual' });
+    expect(app.additionsSince(DATE, after)).toBeUndefined();
+    await app.moveEntry(logged, 'Dinner');
+    expect(app.additionsSince(DATE, before)).toBeUndefined();
+  });
+
   it('shows only committed additions on the matching diary revision until the next read', async () => {
     const app = await open(join(directory(), 'user.db'));
     await pack(app);

@@ -248,7 +248,8 @@ function useSharedRead<T>(resource: string, revision: number, load: (controller:
     return promise;
   }, [controller, load, resource, revision]), resource);
 }
-export function useHistoryDay(date: string) {
+export function useTodayDiary() {
+  const date = localDate();
   const { controller } = useAppRuntime();
   const revision = useResourceRevision('diary', 'goals');
   const resource = useSharedRead(`day:${date}`, revision,
@@ -256,9 +257,9 @@ export function useHistoryDay(date: string) {
   const prior = resource.value;
   const updated = useMemo(() => prior && prior.revision !== revision
     ? controller.dayAfterAdd(date, prior.revision, prior.data) : undefined, [controller, date, prior, revision]);
-  return { ...resource, value: updated ?? prior?.data };
+  return { ...resource, revision, value: updated ?? prior?.data };
 }
-export function useTodayDiary() { return useHistoryDay(localDate()); }
+
 export function useTodayWater(date = localDate()) {
   return useSharedRead(`water:${date}`, useResourceRevision('water'),
     useCallback(controller => controller.getDailyWater(date), [date]));
@@ -288,13 +289,34 @@ export function useRecipeBatches(recipeId: string) {
   return useSharedRead(`batches:${recipeId}`, useResourceRevision('batches'),
     useCallback(controller => controller.listBatches(recipeId), [recipeId]));
 }
-export function useWeekSummary(endDate = localDate()) {
-  return useSharedRead(`week:${endDate}`, useResourceRevision('diary', 'goals'),
-    useCallback(controller => controller.getWeekSummary(endDate), [endDate]));
+// Keep the last complete result (including its dates) while changing ranges.
+// The unkeyed resource cancels superseded reads without clearing the screen.
+export function useHistoryWeek(requestedDate: string, end: string) {
+  const { controller } = useAppRuntime();
+  const revision = useResourceRevision('diary', 'goals');
+  const resource = useAsyncResource(useCallback(async () => ({
+    end, revision, days: await controller.historyWeek(end),
+  }), [controller, end, revision]));
+  const week = resource.value;
+  const [lastDate, setLastDate] = useState(requestedDate);
+  const date = week && week.end !== end ? lastDate : requestedDate;
+  if (date !== lastDate) setLastDate(date);
+  const days = useMemo(() => {
+    if (!week || week.revision === revision) return week?.days;
+    return week.days.map(day => {
+      const updated = controller.dayAfterAdd(day.date, week.revision, day);
+      return updated ? { date: day.date, ...updated } : day;
+    });
+  }, [controller, revision, week]);
+  return { date, end: week?.end ?? end, days, revision, error: resource.error, pending: resource.loading && date !== requestedDate };
 }
-export function useProgressData(range = 7, endDate = localDate()) {
-  return useSharedRead(`progress:${range}:${endDate}`, useResourceRevision('diary', 'goals', 'weight'),
-    useCallback(controller => controller.progress(range, endDate), [range, endDate]));
+export function useProgressData(range: number, end: string) {
+  const { controller } = useAppRuntime();
+  const revision = useResourceRevision('diary', 'goals', 'weight');
+  return useAsyncResource(useCallback(async () => {
+    void revision;
+    return { range, end, ...await controller.progress(range, end) };
+  }, [controller, end, range, revision]));
 }
 export function useDateRangeCalendarLoader() {
   const { controller } = useAppRuntime();

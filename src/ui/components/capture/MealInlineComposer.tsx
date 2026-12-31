@@ -1240,7 +1240,7 @@ export function MealComposerField({
         )
       ) : (
         <>
-          {!searchPending && search.correctedQuery && !disableTypoCorrection ? (
+          {!staleQuery && search.correctedQuery && !disableTypoCorrection ? (
             <View style={styles.correctionRow}>
               <Text style={styles.correctionText} numberOfLines={1}>
                 Showing results for <Text style={styles.correctionTerm}>{search.correctedQuery}</Text>
@@ -1289,7 +1289,7 @@ export function MealComposerField({
               disabled={blocked || staleQuery}
             />
           </View>
-          {searchPending && <Muted style={styles.resultsStatus}>Searching local foods…</Muted>}
+          {searchPending && !hasMatches && <Muted style={styles.resultsStatus}>Searching local foods…</Muted>}
           {!searchPending && !hasMatches && (
             <View style={styles.resultsEmptyState}>
               <Muted>{emptyMessage}</Muted>

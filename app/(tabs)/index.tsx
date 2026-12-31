@@ -5,10 +5,11 @@ import { useAction, useActiveDraft, useAppRuntime, useOfflinePhotoDrafts, usePre
 import { defaultQuantity, localDate, MEALS, mealsForDay, type TodaySuggestion } from '../../src/app/controller';
 import { generateId, type DiaryEntrySnapshot } from '../../src/domain';
 import { Budget, TodayMealRow, UndoToast } from '../../src/ui/components/Diary';
+import { DiaryFeedback } from '../../src/ui/components/DiaryFeedback';
 import { WaterCard } from '../../src/ui/components/doop';
 import { isDraftForMeal, MealActiveDraftBlock, MealComposerStage, MealDraftAuxBlock, useMealInlineComposer } from '../../src/ui/components/capture';
 import { MealEntryDragProvider, MealHoldFan, PetalHubLauncher } from '../../src/ui/components/gestures';
-import { ErrorMessage, formatWeekdayDate, Muted, NoticePill, Page, useTimedNotice } from '../../src/ui/components/primitives';
+import { ErrorMessage, formatWeekdayDate, NoticePill, Page, useTimedNotice } from '../../src/ui/components/primitives';
 import { useAbandonOnTabPress } from '../../src/ui/components/tabAbandon';
 import { hapticSuccess } from '../../src/ui/haptics';
 import { colors, fontFace, TwoPane } from '../../src/ui/tokens';
@@ -104,13 +105,13 @@ export default function Today() {
       contentPointerEvents={composer.fieldMeal ? 'none' : 'auto'}
       onScroll={event => { scrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       stage={<MealComposerStage composer={composer} entries={confirmedEntries} />}
-      overlay={!composer.fieldMeal ? <UndoToast /> : null}
+      overlay={!composer.fieldMeal ? <UndoToast diaryDate={today} /> : null}
     >
       <View>
         <ErrorMessage message={action.error ?? composer.action.error ?? diary.error ?? preferences.error ?? suggestions.error ?? water.error ?? offlinePhotos.error} />
         <NoticePill message={notice} onDismiss={() => setNotice('')} />
-        {diary.loading && !diary.value && <Muted>Loading diary…</Muted>}
       </View>
+      <DiaryFeedback day={diary.value} revision={diary.revision} date={today}>
       <TwoPane gap={draftForToday ? 0 : 28} primary={<View style={{ zIndex: hubOpen ? 100 : 1 }}>
         {!draftForToday && diary.value && <View style={{ zIndex: 1 }}><Budget totals={diary.value.totals} goal={diary.value.goal} leadMetric={preferences.value?.leadMetric ?? 'calories'} waterMl={water.value?.totalMl ?? 0} /></View>}
         {!draftForToday && <PetalHubLauncher suggestions={hubSuggestions}
@@ -186,6 +187,7 @@ export default function Today() {
           ) : null}
         </View>
       </View>} />
+      </DiaryFeedback>
     </Page>
   </MealEntryDragProvider>
   </MealProfiler>;

@@ -34,6 +34,7 @@ it.runIf(process.env.OCT_BENCH === '1')('local controller interactions finish wi
   const cases = {
     day: () => app.day(end),
     week: () => app.getWeekSummary(end),
+    historyWeek: () => app.historyWeek(end),
     calendar: () => app.getCalendarSummary(shiftDate(end, -41), end),
     month: () => app.progress(30, end),
     year: () => app.progress(365, end),

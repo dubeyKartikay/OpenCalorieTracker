@@ -37,7 +37,7 @@ function MacroAverageRow({ label, average, target, color, first }: { label: stri
 
 export default function Progress() {
   const { controller } = useAppRuntime();
-  const [range, setRange] = useState(30);
+  const [requestedRange, setRange] = useState(30);
   const [anchorDate, setAnchorDate] = useState(localDate);
   const [weight, setWeight] = useState('');
   const [loggingWeight, setLoggingWeight] = useState(false);
@@ -50,12 +50,14 @@ export default function Progress() {
   const action = useAction();
   const preferences = usePreferences();
   const today = localDate();
-  const end = range === 7 ? weekEndForDate(anchorDate) : anchorDate;
+  const requestedEnd = requestedRange === 7 ? weekEndForDate(anchorDate) : anchorDate;
+  const result = useProgressData(requestedRange, requestedEnd);
+  const value = result.value;
+  const range = value?.range ?? requestedRange;
+  const end = value?.end ?? requestedEnd;
   const start = shiftDate(end, 1 - range);
   const statsEnd = end > today ? today : end;
-  const result = useProgressData(range, end);
   const loadCalendar = useDateRangeCalendarLoader();
-  const value = result.value;
   const markRange = useCommitTimer('progress', value ? String(range) : null);
   const dailyDays = value?.daily ?? [];
   const targetGoal = value?.targetGoal ?? null;
@@ -115,7 +117,7 @@ export default function Progress() {
   return <Page><View>
     <View style={styles.header}>
       <Pressable ref={rangeRef} accessibilityRole="button" accessibilityLabel="Choose date range" accessibilityState={{ expanded: !!calendarAnchor }} onPress={() => { closeWeighIn(); measurePopoverAnchor(rangeRef.current, setCalendarAnchor); }} style={styles.rangeButton}><Text numberOfLines={1} style={styles.rangeLabel}>{`${shortRailDate(start)} – ${shortRailDate(end)}`}</Text><DoopIcon name="chevronDown" size={14} color={colors.muted} /></Pressable>
-      <View accessibilityLabel="Chart range" style={styles.rangeTrack}>{RANGES.map(item => <Pressable key={item.days} accessibilityRole="button" accessibilityLabel={item.days === 7 ? 'Week' : item.days === 30 ? 'Month' : item.days === 90 ? 'Three months' : 'Year'} accessibilityState={{ selected: range === item.days }} onPress={() => { if (range !== item.days) { markRange(String(item.days)); hapticSelection(); } setRange(item.days); setSelectedDay(null); closeWeighIn(); }} style={[styles.rangeSegment, range === item.days && styles.rangeActive]}><Text style={[styles.rangeSegmentText, range === item.days && styles.rangeActiveText]}>{item.label}</Text></Pressable>)}</View>
+      <View accessibilityLabel="Chart range" style={styles.rangeTrack}>{RANGES.map(item => <Pressable key={item.days} accessibilityRole="button" accessibilityLabel={item.days === 7 ? 'Week' : item.days === 30 ? 'Month' : item.days === 90 ? 'Three months' : 'Year'} accessibilityState={{ selected: requestedRange === item.days }} onPress={() => { if (requestedRange !== item.days) { markRange(String(item.days)); hapticSelection(); } setRange(item.days); setSelectedDay(null); closeWeighIn(); }} style={[styles.rangeSegment, requestedRange === item.days && styles.rangeActive]}><Text style={[styles.rangeSegmentText, requestedRange === item.days && styles.rangeActiveText]}>{item.label}</Text></Pressable>)}</View>
     </View>
     {error ? <View style={{ marginVertical: 8 }}><ErrorMessage message={error} /></View> : null}
     <TwoPane gap={30} primary={<View>
@@ -129,7 +131,7 @@ export default function Progress() {
         <View><View style={styles.figures}><Text style={styles.largeValue}>{number(energyValue(value?.averages?.kcal, energyUnit))}</Text><Text style={styles.energyUnit}>{`${energyUnit}/day`}</Text></View><Text style={styles.coverage}>{`${value?.completeDays ?? 0} of ${elapsedDays} days`}</Text></View>
         <View style={styles.targetLegend}><Svg width={14} height={4} accessible={false}><Line x1={0} y1={2} x2={14} y2={2} stroke={colors.muted} strokeDasharray="3 3" strokeOpacity={0.7} /></Svg><Text style={styles.targetLabel}>{targetGoal?.target_kcal == null ? 'No target' : `${number(energyValue(targetGoal.target_kcal, energyUnit))} target`}</Text></View>
       </Pressable>
-      <CalorieBarChart key={`${range}-${end}`} days={dailyDays} selectedDate={selectedDay} onSelectDay={day => { closeWeighIn(); setSelectedDay(day); }} energyUnit={energyUnit} style={{ marginTop: 10 }} onOpenHistory={date => router.push({ pathname: '/(tabs)/history', params: { date, selection: String(Date.now()) } })} />
+      <CalorieBarChart days={dailyDays} selectedDate={selectedDay} onSelectDay={day => { closeWeighIn(); setSelectedDay(day); }} energyUnit={energyUnit} style={{ marginTop: 10 }} onOpenHistory={date => router.push({ pathname: '/(tabs)/history', params: { date, selection: String(Date.now()) } })} />
       <Pressable
         disabled={!loggingWeight}
         accessibilityRole={loggingWeight ? 'button' : undefined}
@@ -145,7 +147,7 @@ export default function Progress() {
       {!loggingWeight ? (
         <View style={styles.weightHeader}>
           <View><View style={styles.figures}><Text style={styles.largeValue}>{weightFigure(latest ? latest.trendKg * factor : null)}</Text><Text style={styles.energyUnit}>{unit}</Text></View><Text style={styles.weeklyRate}>{`${weeklyRate != null && weeklyRate > 0 ? '+' : ''}${weightFigure(weeklyRate === null ? null : weeklyRate * factor)} ${unit}/wk`}</Text></View>
-          <View style={styles.weightActions}><Pressable accessibilityRole="button" accessibilityLabel="Log a weigh-in" onPress={openWeighIn} style={[styles.weightButton, { backgroundColor: colors.surface, borderColor: colors.border }]}><DoopIcon name="plus" size={17} color={colors.ink} /></Pressable>
+          <View style={styles.weightActions}><Pressable accessibilityRole="button" accessibilityLabel="Log a weigh-in" disabled={requestedEnd !== end} onPress={openWeighIn} style={[styles.weightButton, { backgroundColor: colors.surface, borderColor: colors.border }]}><DoopIcon name="plus" size={17} color={colors.ink} /></Pressable>
             <Pressable ref={infoRef} accessibilityRole="button" accessibilityLabel="How the trend is smoothed" accessibilityState={{ expanded: !!infoAnchor }} onPress={() => measurePopoverAnchor(infoRef.current, setInfoAnchor)} style={styles.weightButton}><DoopIcon name="info" size={16} color={colors.muted} /></Pressable>
           </View>
         </View>
