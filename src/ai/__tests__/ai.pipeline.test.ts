@@ -818,8 +818,45 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
       { id: 'gpt-7-spark', label: 'GPT-7 Spark', description: 'Fast, efficient everyday visual model.', supportsVision: true },
     ])).toBe('gpt-7-spark');
 
+    // Whole-token tier matching does not falsely penalize "deep-researcher" as "deep-research"
+    expect(pickPreferredAIModel([
+      { id: 'gpt-6.4-deep-researcher-terra', label: 'GPT-6.4 Deep Researcher Terra', supportsVision: true },
+      { id: 'gpt-6.4-astra', label: 'GPT-6.4 Astra', supportsVision: true },
+    ])).toBe('gpt-6.4-deep-researcher-terra');
+    expect(pickPreferredAIModel([
+      { id: 'gpt-6.4-deep-research', label: 'GPT-6.4 Deep Research', supportsVision: true },
+      { id: 'gpt-6.4-sol', label: 'GPT-6.4 Sol', supportsVision: true },
+    ])).toBe('gpt-6.4-sol');
+
     const recentSec = Math.floor(Date.parse('2026-12-01T00:00:00Z') / 1000);
     const staleSec = Math.floor(Date.parse('2026-08-01T00:00:00Z') / 1000);
+    const exact60DaysSec = Math.floor((nowMs - 60 * 86_400_000) / 1000);
+    const over60DaysSec = Math.floor((nowMs - 60 * 86_400_000 - 1_000) / 1000);
+    const farFutureSec = Math.floor(Date.parse('2099-01-01T00:00:00Z') / 1000);
+
+    // Exact 60-day boundary is inclusive; 60d + 1s is excluded; null optional fields and invalid/future dates do not drop valid entries
+    const boundaryModels = parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.3-boundary', display_name: 'GPT-6.3 Boundary', visibility: 'list', input_modalities: ['text', 'image'], created: exact60DaysSec, created_at: null, description: null, priority: null },
+        { slug: 'gpt-6.3-expired', display_name: 'GPT-6.3 Expired', visibility: 'list', input_modalities: ['text', 'image'], created: over60DaysSec },
+        { slug: 'gpt-6.3-bad-date', display_name: 'GPT-6.3 Bad Date', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-11-31' },
+        { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
+      ],
+    }, { nowMs });
+    expect(boundaryModels.map(m => m.id)).toEqual(['gpt-6.3-boundary', 'gpt-6.3-bad-date', 'gpt-6.3-future']);
+    expect(boundaryModels.find(m => m.id === 'gpt-6.3-bad-date')?.createdAtMs).toBeUndefined();
+    expect(boundaryModels.find(m => m.id === 'gpt-6.3-future')?.createdAtMs).toBeUndefined();
+
+    // Undated entry must NOT suppress the newest dated fallback window when all dated models are stale
+    const staleWithUndated = parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-10-01' },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-05-01' },
+        { slug: 'gpt-custom-undated', display_name: 'Custom Undated', visibility: 'list', input_modalities: ['text', 'image'] },
+      ],
+    }, { nowMs });
+    expect(staleWithUndated.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-custom-undated']);
+
     const apiKeyModels = parseOpenAIModelCatalog({
       object: 'list',
       data: [
@@ -832,11 +869,28 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
         { id: 'gpt-5.4-mini', created: recentSec },
         { id: 'gpt-6-luna', created: staleSec },
         { id: 'gpt-6-cyber', created: recentSec },
+        { id: 'gpt-6.2-sol-fast' },
       ],
     }, { nowMs });
-    expect(apiKeyModels.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4-mini']);
+    expect(apiKeyModels.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4-mini', 'gpt-6.2-sol-fast']);
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5-mini')).toBe('gpt-6.2-sol');
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5.4-mini')).toBe('gpt-5.4-mini');
+
+    // API-key discovery admits a new verified vision family via manifest.vision_models without assuming vision broadly
+    const gpt7Manifest: AIModelManifest = {
+      ...BUNDLED_AI_MODEL_MANIFEST,
+      preferred_models: ['gpt-7-mini'],
+      vision_models: [...BUNDLED_AI_MODEL_MANIFEST.vision_models, 'gpt-7-mini'],
+    };
+    const apiKeyWithGpt7 = parseOpenAIModelCatalog({
+      object: 'list',
+      data: [
+        { id: 'gpt-7-mini', created: recentSec },
+        { id: 'gpt-7-unverified', created: recentSec },
+      ],
+    }, { manifest: gpt7Manifest, nowMs });
+    expect(apiKeyWithGpt7.map(m => m.id)).toEqual(['gpt-7-mini']);
+    expect(pickPreferredAIModel(apiKeyWithGpt7, undefined, gpt7Manifest)).toBe('gpt-7-mini');
 
     // Safety fallback: if every vision model on an account is older than 60 days, keep the freshest release window
     const allStale = parseOpenAIModelCatalog({
@@ -847,21 +901,49 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     }, { nowMs });
     expect(allStale.map(m => m.id)).toEqual(['gpt-6.2-sol']);
 
-    // Remote manifest validation & HTTPS-only enforcement
+    // Remote manifest validation: rejects invalid calendar dates, insecure redirects, oversized payloads, and hanging bodies
     expect(normalizeAIModelManifestUrl('http://example.com/ai-models.v1.json')).toBeNull();
     expect(normalizeAIModelManifestUrl(DEFAULT_AI_MODEL_MANIFEST_URL)).toBe(DEFAULT_AI_MODEL_MANIFEST_URL);
     expect(parseAIModelManifest({ schema_version: 99 })).toBeNull();
+    expect(parseAIModelManifest({
+      schema_version: 1,
+      model_release_dates: { 'gpt-6.2-sol': '2026-11-31' },
+    })).toBeNull();
     const customManifest: AIModelManifest = {
       ...BUNDLED_AI_MODEL_MANIFEST,
       preferred_models: ['gpt-6.3-terra'],
       hidden_models: ['gpt-6.2-astra'],
     };
+    const manifestFetchSpy = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(customManifest));
     const fetchedManifest = await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
-      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(customManifest)),
+      fetch: manifestFetchSpy,
     });
     expect(fetchedManifest).toEqual(customManifest);
+    expect(manifestFetchSpy.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'manual' });
     expect(await fetchAIModelManifest('http://insecure.example/manifest.json', {
       fetch: vi.fn<typeof globalThis.fetch>(),
+    })).toBeNull();
+    // HTTPS -> HTTP redirect is rejected
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+        new Response(null, { status: 302, headers: { location: 'http://evil.example/ai-models.v1.json' } }),
+      ),
+    })).toBeNull();
+    // Oversized manifest payload is rejected
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      maxBytes: 32,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(customManifest)),
+    })).toBeNull();
+    // Hanging response.json() settles at timeout instead of stalling indefinitely
+    const hangingManifestResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: () => new Promise(() => {}),
+    } as unknown as Response;
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      timeoutMs: 25,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(hangingManifestResponse),
     })).toBeNull();
 
     const catalogFetch = vi.fn<typeof globalThis.fetch>()

@@ -30,14 +30,23 @@ export const DEFAULT_AI_MODEL = 'gpt-6.2-sol';
 export const LEGACY_RETIRED_AI_MODELS = new Set<string>(['gpt-5', 'gpt-5-mini']);
 
 const NON_VISION_MODEL_PATTERN = /^(?:gpt-3\.5|o1-mini|text-|whisper|tts|dall-e|babbage|davinci|omni-moderation)|(?:^|-)(?:audio|realtime|transcribe|tts|embedding|moderation|instruct|search)(?:-|$)/i;
-const DOCUMENTED_VISION_MODEL_PATTERN = /^(?:gpt-(?:6(?:\.\d+)?|5(?:\.\d+)?|4\.1|4o)|o[34])(?:-(?:astra|sol|terra|luna|pro|mini|nano|codex|instant|thinking))?$/i;
+const DOCUMENTED_VISION_MODEL_PATTERN = /^(?:gpt-(?:6(?:\.\d+)?|5(?:\.\d+)?|4\.1|4o)|o[34])(?:-(?:astra|sol|terra|luna|pro|mini|nano|codex|instant|thinking|fast|preview))*$/i;
 
-export function modelSupportsVision(modelId: string, knownModels?: readonly AIModelOption[]): boolean {
+export function modelSupportsVision(
+  modelId: string,
+  knownModels?: readonly AIModelOption[],
+  manifest?: AIModelManifest | null,
+): boolean {
   const known = knownModels?.find(option => option.id === modelId)
     ?? AI_MODEL_OPTIONS.find(option => option.id === modelId);
   if (known) return known.supportsVision;
   const trimmed = modelId.trim();
   if (!trimmed || NON_VISION_MODEL_PATTERN.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  const activeManifest = manifest ?? BUNDLED_AI_MODEL_MANIFEST;
+  if (activeManifest.vision_models.some(id => id.toLowerCase() === lower)) {
+    return true;
+  }
   return DOCUMENTED_VISION_MODEL_PATTERN.test(trimmed);
 }
 
@@ -47,11 +56,20 @@ const EFFICIENT_DESCRIPTION_HINT = /\b(?:efficient|fast|lightweight|everyday|cos
 const HEAVY_DESCRIPTION_HINT = /\b(?:most capable|flagship|frontier|complex|deep research|heavy)\b/i;
 
 function matchesTier(modelId: string, tier: string): boolean {
-  const lowerId = modelId.toLowerCase();
-  const lowerTier = tier.toLowerCase();
-  if (lowerId === lowerTier || lowerId.endsWith(`-${lowerTier}`)) return true;
-  if (lowerTier.includes('-')) return lowerId.includes(lowerTier);
-  return lowerId.split('-').includes(lowerTier);
+  const idTokens = modelId.toLowerCase().split('-').filter(Boolean);
+  const tierTokens = tier.toLowerCase().split('-').filter(Boolean);
+  if (tierTokens.length === 0 || tierTokens.length > idTokens.length) return false;
+  for (let start = 0; start <= idTokens.length - tierTokens.length; start += 1) {
+    let matched = true;
+    for (let offset = 0; offset < tierTokens.length; offset += 1) {
+      if (idTokens[start + offset] !== tierTokens[offset]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
 }
 
 function parseModelVersionScore(modelId: string): number {

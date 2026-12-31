@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
 import { hapticSelection } from '../../haptics';
@@ -23,7 +23,9 @@ export interface ChatGPTConnectionCardProps {
   maskedKey?: string | null | undefined;
   models: AIModelChoice[];
   selectedModel: string;
+  modelPinnedByUser?: boolean | undefined;
   onSelectModel: (modelId: string) => void;
+  onResetModelToAuto?: (() => void) | undefined;
   modelsState?: 'idle' | 'loading' | 'loaded' | 'empty' | 'error' | undefined;
   modelsError?: string | null | undefined;
   onRetryModels?: (() => void) | undefined;
@@ -177,8 +179,36 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
   const [keyOpen, setKeyOpen] = useState(false);
   const [key, setKey] = useState('');
   const [signOutOpen, setSignOutOpen] = useState(false);
+  const modelGroupId = useId();
+  const modelRadioRefs = useRef<unknown[]>([]);
 
   const connected = props.mode !== 'disconnected';
+  const selectedModelIdx = props.models.findIndex(item => item.id === props.selectedModel);
+  const activeTabStopIdx = selectedModelIdx >= 0 ? selectedModelIdx : 0;
+
+  const handleModelKeyDown = (event: { key?: string; preventDefault?: () => void }, currentIdx: number) => {
+    if (Platform.OS !== 'web' || props.busy || props.models.length === 0) return;
+    let nextIdx: number | null = null;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % props.models.length;
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + props.models.length) % props.models.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = props.models.length - 1;
+    }
+    if (nextIdx === null) return;
+    event.preventDefault?.();
+    const target = props.models[nextIdx];
+    if (!target) return;
+    if (target.id !== props.selectedModel) {
+      hapticSelection();
+      props.onSelectModel(target.id);
+    }
+    const node = modelRadioRefs.current[nextIdx] as { focus?: () => void } | null | undefined;
+    node?.focus?.();
+  };
 
   return (
     <View style={styles.content}>
@@ -199,21 +229,38 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
         <>
           <View style={styles.modelHeaderRow}>
             <Text style={styles.dimLabel}>ACTIVE MODEL</Text>
-            {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Refresh models"
-                disabled={props.busy}
-                hitSlop={6}
-                onPress={() => {
-                  hapticSelection();
-                  props.onRetryModels?.();
-                }}
-                style={({ pressed }) => [pressed && styles.pressed]}
-              >
-                <Text style={styles.refreshLink}>Refresh</Text>
-              </Pressable>
-            ) : null}
+            <View style={styles.modelHeaderActions}>
+              {props.modelPinnedByUser && props.onResetModelToAuto && props.models.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Use automatic model selection"
+                  disabled={props.busy}
+                  hitSlop={6}
+                  onPress={() => {
+                    hapticSelection();
+                    props.onResetModelToAuto?.();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <Text style={styles.autoLink}>Auto</Text>
+                </Pressable>
+              ) : null}
+              {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh models"
+                  disabled={props.busy}
+                  hitSlop={6}
+                  onPress={() => {
+                    hapticSelection();
+                    props.onRetryModels?.();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <Text style={styles.refreshLink}>Refresh</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
 
           <View accessibilityRole="radiogroup" accessibilityLabel="Active OpenAI model">
@@ -259,20 +306,35 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
               </View>
             ) : (
               <View style={styles.modelList}>
-                {props.models.map(item => {
+                {props.models.map((item, idx) => {
                   const selected = item.id === props.selectedModel;
+                  const descId = item.description ? `${modelGroupId}-desc-${idx}` : undefined;
+                  const webRadioProps = Platform.OS === 'web'
+                    ? {
+                        'aria-checked': selected,
+                        ...(descId ? { 'aria-describedby': descId } : {}),
+                        tabIndex: idx === activeTabStopIdx ? 0 : -1,
+                        onKeyDown: (event: { key?: string; preventDefault?: () => void }) =>
+                          handleModelKeyDown(event, idx),
+                      }
+                    : {
+                        ...(item.description ? { accessibilityHint: item.description } : {}),
+                      };
                   return (
                     <Pressable
                       key={item.id}
+                      ref={node => {
+                        modelRadioRefs.current[idx] = node;
+                      }}
                       accessibilityRole="radio"
                       accessibilityState={{ checked: selected, disabled: props.busy }}
-                      aria-checked={selected}
-                      accessibilityLabel={item.description ? `${item.label}. ${item.description}` : item.label}
+                      accessibilityLabel={item.label}
                       disabled={props.busy}
                       onPress={() => {
                         if (!selected) hapticSelection();
                         props.onSelectModel(item.id);
                       }}
+                      {...(webRadioProps as Record<string, unknown>)}
                       style={({ pressed }) => [
                         styles.modelCard,
                         selected && styles.modelCardSelected,
@@ -281,7 +343,6 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                     >
                       <View style={styles.modelCardHead}>
                         <Text
-                          numberOfLines={1}
                           style={[styles.modelLabel, selected && styles.modelLabelSelected]}
                         >
                           {item.label}
@@ -293,7 +354,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                         </View>
                       </View>
                       {item.description ? (
-                        <Text style={styles.modelDescription}>{item.description}</Text>
+                        <Text nativeID={descId} style={styles.modelDescription}>{item.description}</Text>
                       ) : null}
                     </Pressable>
                   );
@@ -533,6 +594,16 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 4,
   },
+  modelHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  autoLink: {
+    ...fontFace('semibold'),
+    fontSize: fontSize.t11,
+    color: colors.muted,
+  },
   refreshLink: {
     ...fontFace('semibold'),
     fontSize: fontSize.t11,
@@ -592,6 +663,7 @@ const styles = StyleSheet.create({
   modelRadio: {
     width: 22,
     height: 22,
+    flexShrink: 0,
     borderRadius: 11,
     borderWidth: 1.5,
     borderColor: colors.border,

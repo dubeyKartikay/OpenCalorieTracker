@@ -375,7 +375,7 @@ describe('Settings Web ARIA output', () => {
     expect(httpsHtml).not.toContain('Custom food pack catalogs require HTTPS');
   });
 
-  it('renders ChatGPTConnectionCard model picker as description cards with OCT bridge copy', () => {
+  it('renders ChatGPTConnectionCard model picker as description cards with roving focus, aria-describedby, Auto reset, and OCT bridge copy', () => {
     const html = renderToStaticMarkup(
       React.createElement(ChatGPTConnectionCard, {
         mode: 'chatgpt_oauth',
@@ -400,20 +400,28 @@ describe('Settings Web ARIA output', () => {
           },
         ],
         selectedModel: 'gpt-6.2-sol',
+        modelPinnedByUser: true,
         modelsState: 'loaded',
         onSelectModel: () => undefined,
+        onResetModelToAuto: () => undefined,
         onDisconnect: () => undefined,
       }),
     );
     expect(html).toContain('>OCT<');
     expect(html).not.toContain('>DOOP<');
+    expect(html).toContain('Use automatic model selection');
     expect(html).toContain('GPT-6.3-Astra');
     expect(html).toContain('Our most capable flagship model for complex reasoning.');
     expect(html).toContain('GPT-6.2-Sol');
     expect(html).toContain('Fast, cost-effective everyday model.');
-    expect(html.match(/<[^>]+aria-label="GPT-6\.2-Sol\. Fast, cost-effective everyday model\."[^>]+>/)?.[0])
-      .toContain('aria-checked="true"');
-    expect(html.match(/<[^>]+aria-label="GPT-6\.3-Astra\. Our most capable flagship model for complex reasoning\."[^>]+>/)?.[0])
-      .toContain('aria-checked="false"');
+
+    const selectedRadio = html.match(/<[^>]+aria-label="GPT-6\.2-Sol"[^>]+>/)?.[0] ?? '';
+    const unselectedRadio = html.match(/<[^>]+aria-label="GPT-6\.3-Astra"[^>]+>/)?.[0] ?? '';
+    expect(selectedRadio).toContain('aria-checked="true"');
+    expect(selectedRadio).toContain('tabindex="0"');
+    expect(selectedRadio).toMatch(/aria-describedby="[^"]+"/);
+    expect(unselectedRadio).toContain('aria-checked="false"');
+    expect(unselectedRadio).toContain('tabindex="-1"');
+    expect(unselectedRadio).toMatch(/aria-describedby="[^"]+"/);
   });
 });

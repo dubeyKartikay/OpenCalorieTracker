@@ -106,6 +106,10 @@ export function useChatGPTController(options?: { active?: boolean | undefined })
     void action.run(() => controller.setAIModel(model));
   };
 
+  const resetModelToAuto = () => {
+    void action.run(() => controller.resetAIModelToAuto());
+  };
+
   const openManageUsage = () => {
     void action.run(() => Linking.openURL('https://chatgpt.com/#settings'));
   };
@@ -133,6 +137,7 @@ export function useChatGPTController(options?: { active?: boolean | undefined })
     saveApiKey,
     retryModels,
     selectModel,
+    resetModelToAuto,
     openManageUsage,
     disconnect,
   };
