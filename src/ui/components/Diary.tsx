@@ -120,16 +120,20 @@ function MacroBalance({ nutrients, reducedMotion }: { nutrients: NutrientAggrega
 
   const motion = useAnimatedStyle(() => ({ transform: [{ scaleX: scale.value }] }));
   const proteinStyle = useAnimatedStyle(() => ({ flexGrow: proteinGrow.value }));
-  const carbStyle = useAnimatedStyle(() => ({ flexGrow: carbsGrow.value }));
-  const fatStyle = useAnimatedStyle(() => ({ flexGrow: fatGrow.value }));
+  const carbStyle = useAnimatedStyle(() => ({
+    flexGrow: carbsGrow.value,
+    marginLeft: carbsGrow.value > 0.01 && proteinGrow.value > 0.01 ? 1.5 : 0,
+  }));
+  const fatStyle = useAnimatedStyle(() => ({
+    flexGrow: fatGrow.value,
+    marginLeft: fatGrow.value > 0.01 && (proteinGrow.value > 0.01 || carbsGrow.value > 0.01) ? 1.5 : 0,
+  }));
 
   if (!energy && nutrients?.kcal) return <View style={[styles.fill, { width: '100%', backgroundColor: colors.accent }]} />;
-  const carbGap = carbs > 0 && protein > 0 ? 1.5 : 0;
-  const fatGap = fat > 0 && (protein > 0 || carbs > 0) ? 1.5 : 0;
   return <Animated.View style={[styles.balance, motion]}>
     <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.protein }, proteinStyle]} />
-    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.carbs, marginLeft: carbGap }, carbStyle]} />
-    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.fat, marginLeft: fatGap }, fatStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.carbs }, carbStyle]} />
+    <Animated.View style={[styles.macroSegment, { backgroundColor: macroColors.fat }, fatStyle]} />
   </Animated.View>;
 }
 

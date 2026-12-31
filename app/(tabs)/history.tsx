@@ -111,7 +111,8 @@ export default function History() {
   ]);
 
 
-  const blocked = action.busy || composer.blocked || result.pending || !activeDay;
+  const navigationFailed = Boolean(weekError) && weekEndForDate(requestedDate) !== weekEnd;
+  const blocked = action.busy || composer.blocked || result.pending || navigationFailed || !activeDay;
 
   const clearSelection = () => { setSelected([]); setSelecting(false); setMoving(false); };
   const closeMenu = () => { setAnchor(null); };
@@ -160,7 +161,7 @@ export default function History() {
   });
 
   const onPressEntry = useCallback((entry: DiaryEntrySnapshot, node: ComponentRef<typeof View> | null) => {
-    if (result.pending) return;
+    if (result.pending || navigationFailed) return;
     if (!selecting) {
       setExpanded(entry.id);
       openMenu('entry', node);
@@ -169,7 +170,7 @@ export default function History() {
     const id = entry.id;
     hapticSelection();
     setSelected(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
-  }, [openMenu, result.pending, selecting]);
+  }, [navigationFailed, openMenu, result.pending, selecting]);
   const activeEntry = entries.find(entry => entry.id === expanded);
   const activeMeal = menu?.startsWith('meal:') ? menu.slice(5) : null;
   const byMeal = useMemo(() => {
@@ -240,7 +241,7 @@ export default function History() {
         <View style={styles.summaryBlock}>
           <View style={styles.summaryTopRow}>
             <Pressable ref={totalAnchor} accessibilityRole="button" accessibilityLabel={`Day actions, ${number(energyValue(activeDay?.totals.nutrients?.kcal, unit))} ${unit}`} accessibilityState={{ expanded: Boolean(anchor) && menu === 'day' }}
-              disabled={result.pending} onPress={() => openMenu('day', totalAnchor.current)} style={styles.summary}>
+              disabled={result.pending || navigationFailed} onPress={() => openMenu('day', totalAnchor.current)} style={styles.summary}>
               <View style={styles.totalRow}><HistoryEnergy kcal={activeDay?.totals.nutrients?.kcal} unit={unit} /><Text style={styles.target}>{`/ ${number(energyValue(activeDay?.goal?.target_kcal, unit))} ${unit}`}</Text><DoopIcon name="chevronDown" size={14} color={colors.muted} /></View>
             </Pressable>
           </View>
@@ -284,7 +285,7 @@ export default function History() {
                 selected={selected}
                 expandedEntryId={Boolean(anchor) && menu === 'entry' ? expanded : null}
                 blocked={blocked}
-                onOpenMealMenu={node => { if (result.pending) return; setSavedMeal(null); openMenu(`meal:${meal}`, node); }}
+                onOpenMealMenu={node => { if (result.pending || navigationFailed) return; setSavedMeal(null); openMenu(`meal:${meal}`, node); }}
                 onPressEntry={onPressEntry}
                 ending={
                   <MealHoldFan
