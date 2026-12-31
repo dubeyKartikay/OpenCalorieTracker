@@ -805,7 +805,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await app.refreshAvailableAIModels({ force: true });
     expect((await app.getAIStatus()).model).toBe('gpt-6.3-astra');
 
-    // Empty live catalog refuses direct inference instead of falling through to a hidden/excluded model
+    // Empty live catalog refuses direct inference even if a subsequent refresh hits a transient network error
     mode = 'empty';
     await app.refreshAvailableAIModels({ force: true });
     expect((await app.getAIStatus()).modelsState).toBe('empty');
@@ -815,6 +815,100 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       code: 'plan_ineligible',
     });
     expect(postedModel).toBeNull();
+  });
+
+  it('aborts in-flight OAuth token refresh on consent withdrawal, blocks inference during Replace, and never sticks picker on loading', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    let releaseTokenRefresh!: (res: Response) => void;
+    let tokenRefreshSignal: AbortSignal | undefined;
+    let responsesCalled = 0;
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (url, init) => {
+      if (url === OPENAI_TOKEN_ENDPOINT) {
+        tokenRefreshSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => { releaseTokenRefresh = resolve; });
+      }
+      if (url === 'https://api.openai.com/v1/models') {
+        return Response.json({
+          models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated }],
+        });
+      }
+      if (url === 'https://api.openai.com/v1/responses') {
+        responsesCalled += 1;
+        return new Response(null, { status: 500 });
+      }
+      throw new Error(`Unexpected URL ${String(url)}`);
+    });
+
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({
+      accessToken: 'expired-access-token',
+      refreshToken: 'original-refresh-token',
+      expiresAtMs: Date.now() - 10_000,
+      clientId: 'oaiapp_abort',
+    });
+
+    // Start discovery with expired token -> starts OAuth token refresh -> withdraw consent before token responds
+    const pendingDiscovery = app.refreshAvailableAIModels();
+    await vi.waitFor(() => expect(releaseTokenRefresh).toBeDefined());
+    expect(tokenRefreshSignal?.aborted).toBe(false);
+    await app.setAIConsent(false);
+    expect(tokenRefreshSignal?.aborted).toBe(true);
+    releaseTokenRefresh(Response.json({
+      access_token: 'rotated-should-not-save',
+      refresh_token: 'rotated-refresh-token',
+      expires_in: 3600,
+    }));
+    await pendingDiscovery;
+
+    // Withdrawing consent prevented credential rotation AND did not leave modelsState stuck in 'loading'
+    expect((await credentials.getOAuthSession?.())?.accessToken).toBe('expired-access-token');
+    expect((await app.getAIStatus()).modelsState).toBe('idle');
+
+    // Re-grant consent with valid token, verify picker loads cleanly, then verify Replace blocks inference mid-reset
+    await credentials.setOAuthSession?.({
+      accessToken: 'fresh-access-token',
+      refreshToken: 'fresh-refresh-token',
+      expiresAtMs: Date.now() + 3_600_000,
+      clientId: 'oaiapp_abort',
+    });
+    await app.setAIConsent(true);
+    await app.refreshAvailableAIModels();
+    expect((await app.getAIStatus()).modelsState).toBe('loaded');
+
+    // Withdraw consent while a forced refresh is in-flight, then re-grant consent -> must NOT stick on loading
+    let releaseManifest!: (res: Response) => void;
+    const { app: app2, credentials: cred2 } = await open({
+      aiFetch,
+      aiModelManifestFetch: vi.fn<typeof globalThis.fetch>().mockImplementation(() =>
+        new Promise<Response>(resolve => { releaseManifest = resolve; }),
+      ),
+      aiProviderFactory: undefined,
+    });
+    await app2.setAIConsent(true);
+    await cred2.setOAuthSession?.({ accessToken: 'valid-token', clientId: 'oaiapp_2' });
+    const pending2 = app2.refreshAvailableAIModels();
+    await vi.waitFor(() => expect(releaseManifest).toBeDefined());
+    await app2.setAIConsent(false);
+    expect((await app2.getAIStatus()).modelsState).toBe('idle');
+    releaseManifest(Response.json({ schema_version: 1 }));
+    await pending2;
+
+    // Block new inference during Replace restore while waiting on an in-flight pack op
+    const backup = await app.exportJson();
+    let releasePack!: () => void;
+    const stalledPack = new Promise<void>(resolve => { releasePack = resolve; });
+    const packOpField = (app as unknown as { packOpChains: Map<string, Promise<unknown>> }).packOpChains;
+    packOpField.set('stall', stalledPack);
+    const pendingReplace = app.restoreJson(backup, 'replace');
+    await expect(app.extractLabelFromImage('data:image/png;base64,aGVsbG8=')).rejects.toMatchObject({
+      name: 'AIError',
+      code: 'refusal',
+    });
+    expect(responsesCalled).toBe(0);
+    releasePack();
+    packOpField.delete('stall');
+    await pendingReplace;
   });
 
   it('aborts pending discovery on consent withdrawal or Replace restore and prevents older manifests from clobbering newer caches', async () => {

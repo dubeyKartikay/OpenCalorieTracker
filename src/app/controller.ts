@@ -228,13 +228,14 @@ export class AppController {
   private activeOAuthCancel: (() => void) | null = null;
   private activeOAuthCallbackCancel: (() => void) | null = null;
   private confirmingDraft: Promise<DiaryEntrySnapshot[]> | null = null;
-  private refreshingOAuth: { gen: number; promise: Promise<string | null> } | null = null;
+  private refreshingOAuth: { gen: number; consentGen: number; resetGen: number; promise: Promise<string | null> } | null = null;
   private static readonly AI_MODEL_MANIFEST_TTL_MS = 6 * 60 * 60 * 1000;
   private modelFetchAttempt = 0;
   private availableModelsCache: { gen: number; models: AIModelOption[]; manifest: AIModelManifest; expiresAtMs: number } | null = null;
+  private confirmedEmptyCatalogGen: number | null = null;
   private modelsCatalogState: { gen: number; status: AIModelsCatalogState; error: string | null } | null = null;
   private fetchingModels: { gen: number; requestId: number; promise: Promise<AIModelOption[]> } | null = null;
-  private aiModelManifestCache: { manifest: AIModelManifest; fetchedAtMs: number } | null = null;
+  private aiModelManifestCache: { manifest: AIModelManifest; fetchedAtMs: number; expiresAtMs: number } | null = null;
   private entryHealthChains = new Map<string, Promise<void>>();
   private activeDiaryOps = new Set<Promise<void>>();
   private closed = false;
@@ -268,7 +269,16 @@ export class AppController {
     this.fetchingModels = null;
     if (options?.clearCache) {
       this.availableModelsCache = null;
+      this.confirmedEmptyCatalogGen = null;
       this.modelsCatalogState = null;
+    } else if (this.modelsCatalogState?.status === 'loading') {
+      const fresh = this.getFreshModelsCache(this.credentialGeneration);
+      this.modelsCatalogState = fresh
+        ? { gen: this.credentialGeneration, status: 'loaded', error: null }
+        : this.confirmedEmptyCatalogGen === this.credentialGeneration
+          ? { gen: this.credentialGeneration, status: 'empty', error: 'No compatible models were returned for this account.' }
+          : null;
+      this.changed('ai');
     }
   }
   private invalidateCredentials(options?: { userInitiated?: boolean }) {
@@ -312,6 +322,7 @@ export class AppController {
   private invalidateAIConsent() {
     this.aiConsentGeneration++;
     this.draftGeneration++;
+    this.refreshingOAuth = null;
     this.abortActiveAIRequests();
     this.invalidateModelDiscovery();
   }
@@ -1220,18 +1231,26 @@ export class AppController {
     forceRefresh = false,
     expectedGen = this.credentialGeneration,
     callerSignal?: AbortSignal,
+    expectedConsentGen = this.aiConsentGeneration,
+    expectedResetGen = this.dataResetGeneration,
   ): Promise<string | null> {
+    const isRefreshCurrent = () =>
+      !this.closed
+      && this.resetDepth === 0
+      && this.credentialGeneration === expectedGen
+      && this.aiConsentGeneration === expectedConsentGen
+      && this.dataResetGeneration === expectedResetGen;
     if (callerSignal?.aborted) throw new AIError('timeout');
-    if (this.credentialGeneration !== expectedGen) return null;
+    if (!isRefreshCurrent()) return null;
     const session = await this.readOAuthSession();
-    if (!session || this.credentialGeneration !== expectedGen) return null;
+    if (!session || !isRefreshCurrent()) return null;
     const expiringSoon = session.expiresAtMs !== undefined && Date.now() >= session.expiresAtMs - 60_000;
     if (!forceRefresh && !expiringSoon) return session.accessToken;
     const clientId = session.clientId ?? process.env.EXPO_PUBLIC_OPENAI_OAUTH_CLIENT_ID?.trim();
     if (!session.refreshToken || !clientId) {
       if (forceRefresh) {
         await this.withCredentialLock(async () => {
-          if (this.credentialGeneration !== expectedGen) return;
+          if (!isRefreshCurrent()) return;
           this.invalidateCredentials();
           await this.credentials.clearOAuthToken();
           this.changed('ai');
@@ -1240,17 +1259,30 @@ export class AppController {
       }
       return session.accessToken;
     }
-    if (!this.refreshingOAuth || this.refreshingOAuth.gen !== expectedGen) {
+    if (
+      !this.refreshingOAuth
+      || this.refreshingOAuth.gen !== expectedGen
+      || this.refreshingOAuth.consentGen !== expectedConsentGen
+      || this.refreshingOAuth.resetGen !== expectedResetGen
+    ) {
       const refreshGen = expectedGen;
+      const refreshConsentGen = expectedConsentGen;
+      const refreshResetGen = expectedResetGen;
       const attemptedRefreshToken = session.refreshToken!;
       const refreshAbort = new AbortController();
-      const refreshTimer = setTimeout(() => refreshAbort.abort(), 15_000);
+      const abortRefresh = () => refreshAbort.abort();
+      const credSignal = this.credentialAbortController.signal;
+      const requestSignal = this.aiRequestAbortController.signal;
+      credSignal.addEventListener('abort', abortRefresh, { once: true });
+      requestSignal.addEventListener('abort', abortRefresh, { once: true });
+      if (credSignal.aborted || requestSignal.aborted || !isRefreshCurrent()) abortRefresh();
+      const refreshTimer = setTimeout(abortRefresh, 15_000);
       let promise: Promise<string | null> | undefined;
       promise = (async () => {
         try {
           // Re-check latest stored session before hitting the token endpoint in case a peer just rotated the refresh token.
           const latest = await this.readOAuthSession();
-          if (this.credentialGeneration !== refreshGen || !latest) return null;
+          if (!isRefreshCurrent() || !latest) return null;
           if (latest.refreshToken && latest.refreshToken !== attemptedRefreshToken) {
             const stillFresh = latest.expiresAtMs === undefined || Date.now() < latest.expiresAtMs - 60_000;
             if (!forceRefresh && stillFresh) return latest.accessToken;
@@ -1262,6 +1294,7 @@ export class AppController {
             fetch: this.deps.aiFetch,
             signal: refreshAbort.signal,
           });
+          if (!isRefreshCurrent()) return null;
           if (tokens.scope !== undefined && !hasRequiredOAuthScope(tokens.scope)) {
             throw new AIError('auth_expired');
           }
@@ -1274,7 +1307,15 @@ export class AppController {
           };
           let saved = false;
           await this.withCredentialLock(async () => {
-            if (this.credentialGeneration !== refreshGen) return;
+            if (
+              this.closed
+              || this.resetDepth > 0
+              || this.credentialGeneration !== refreshGen
+              || this.aiConsentGeneration !== refreshConsentGen
+              || this.dataResetGeneration !== refreshResetGen
+            ) {
+              return;
+            }
             await this.saveOAuthSession(next);
             saved = true;
           });
@@ -1282,7 +1323,15 @@ export class AppController {
         } catch (error) {
           if (error instanceof AIError && error.code === 'auth_expired') {
             await this.withCredentialLock(async () => {
-              if (this.credentialGeneration !== refreshGen) return;
+              if (
+                this.closed
+                || this.resetDepth > 0
+                || this.credentialGeneration !== refreshGen
+                || this.aiConsentGeneration !== refreshConsentGen
+                || this.dataResetGeneration !== refreshResetGen
+              ) {
+                return;
+              }
               const current = await this.readOAuthSession();
               if (current?.refreshToken && current.refreshToken !== attemptedRefreshToken) return;
               this.invalidateCredentials({ userInitiated: false });
@@ -1293,12 +1342,14 @@ export class AppController {
           throw error;
         } finally {
           clearTimeout(refreshTimer);
+          credSignal.removeEventListener('abort', abortRefresh);
+          requestSignal.removeEventListener('abort', abortRefresh);
           if (this.refreshingOAuth?.promise === promise) {
             this.refreshingOAuth = null;
           }
         }
       })();
-      this.refreshingOAuth = { gen: refreshGen, promise };
+      this.refreshingOAuth = { gen: refreshGen, consentGen: refreshConsentGen, resetGen: refreshResetGen, promise };
     }
     const inflight = this.refreshingOAuth.promise;
     const waitResult = callerSignal
@@ -1394,25 +1445,40 @@ export class AppController {
     resetGen: number;
     force?: boolean | undefined;
     signal?: AbortSignal | undefined;
-  }): Promise<AIModelManifest> {
-    if (!this.deps.aiModelManifestFetch) return this.getActiveAIModelManifest();
+  }): Promise<{ manifest: AIModelManifest; expiresAtMs: number; updated: boolean }> {
     const now = Date.now();
+    if (!this.deps.aiModelManifestFetch) {
+      return {
+        manifest: this.getActiveAIModelManifest(),
+        expiresAtMs: now + AppController.AI_MODEL_MANIFEST_TTL_MS,
+        updated: false,
+      };
+    }
     if (
       !context.force
       && this.aiModelManifestCache
-      && now - this.aiModelManifestCache.fetchedAtMs < AppController.AI_MODEL_MANIFEST_TTL_MS
+      && now < this.aiModelManifestCache.expiresAtMs
     ) {
-      return this.aiModelManifestCache.manifest;
+      return {
+        manifest: this.aiModelManifestCache.manifest,
+        expiresAtMs: this.aiModelManifestCache.expiresAtMs,
+        updated: false,
+      };
     }
     const fetched = await fetchAIModelManifest(
       this.deps.aiModelManifestUrl ?? DEFAULT_AI_MODEL_MANIFEST_URL,
       { fetch: this.deps.aiModelManifestFetch, signal: context.signal },
     );
     if (fetched && this.isDiscoveryCurrent(context)) {
-      this.aiModelManifestCache = { manifest: fetched, fetchedAtMs: Date.now() };
-      return fetched;
+      const fetchedAtMs = Date.now();
+      const expiresAtMs = fetchedAtMs + AppController.AI_MODEL_MANIFEST_TTL_MS;
+      this.aiModelManifestCache = { manifest: fetched, fetchedAtMs, expiresAtMs };
+      return { manifest: fetched, expiresAtMs, updated: true };
     }
-    return this.getActiveAIModelManifest();
+    const fallbackExpires = this.aiModelManifestCache && Date.now() < this.aiModelManifestCache.expiresAtMs
+      ? this.aiModelManifestCache.expiresAtMs
+      : Date.now() + AppController.AI_MODEL_MANIFEST_TTL_MS;
+    return { manifest: this.getActiveAIModelManifest(), expiresAtMs: fallbackExpires, updated: false };
   }
   private async reconcileAIModel(
     models: readonly AIModelOption[],
@@ -1478,8 +1544,8 @@ export class AppController {
     const mode = oauth?.accessToken ? 'chatgpt_oauth' : key ? 'api_key' : 'disconnected';
     const connected = mode !== 'disconnected';
     const catalogState = this.getAIModelsState(connected);
-    const loadedCache = connected && catalogState.status === 'loaded' && this.availableModelsCache?.gen === this.credentialGeneration
-      ? this.availableModelsCache
+    const loadedCache = connected && catalogState.status === 'loaded'
+      ? this.getFreshModelsCache(this.credentialGeneration)
       : null;
     const models = connected
       ? (loadedCache ? [...loadedCache.models] : [])
@@ -1533,6 +1599,10 @@ export class AppController {
       }
       const freshCache = !options?.force ? this.getFreshModelsCache(capturedGen) : null;
       if (freshCache) {
+        if (this.modelsCatalogState?.gen !== capturedGen || this.modelsCatalogState.status !== 'loaded') {
+          this.modelsCatalogState = { gen: capturedGen, status: 'loaded', error: null };
+          this.changed('ai');
+        }
         const cached = [...freshCache.models];
         await this.reconcileAIModel(cached, capturedGen, capturedConsentGen, capturedResetGen, undefined, freshCache.manifest);
         return cached;
@@ -1561,11 +1631,12 @@ export class AppController {
       let promise: Promise<AIModelOption[]> | undefined;
       promise = (async () => {
         try {
-          const manifestPromise = this.resolveAIModelManifest({
+          const manifestResolutionPromise = this.resolveAIModelManifest({
             ...discoveryCtx,
             force: options?.force,
             signal: discoverySignal,
           });
+          const manifestPromise = manifestResolutionPromise.then(result => result.manifest);
           const models = await fetchOpenAIModelCatalog({
             getAccessToken: async signal => {
               if (!this.isDiscoveryCurrent(discoveryCtx)) return null;
@@ -1575,7 +1646,7 @@ export class AppController {
                 const key = await this.credentials.getApiKey();
                 return this.isDiscoveryCurrent(discoveryCtx) ? key : null;
               }
-              return this.resolveValidOAuthAccessToken(false, capturedGen, signal);
+              return this.resolveValidOAuthAccessToken(false, capturedGen, signal, capturedConsentGen, capturedResetGen);
             },
             onAuthExpiredRetry:
               connection.mode === 'chatgpt_oauth'
@@ -1583,7 +1654,7 @@ export class AppController {
                     if (!this.isDiscoveryCurrent(discoveryCtx)) return null;
                     if (!(await this.getPreferences()).aiConsentAccepted) return null;
                     if (!this.isDiscoveryCurrent(discoveryCtx)) return null;
-                    return this.resolveValidOAuthAccessToken(true, capturedGen, signal);
+                    return this.resolveValidOAuthAccessToken(true, capturedGen, signal, capturedConsentGen, capturedResetGen);
                   }
                 : undefined,
             canSendRequest: () => this.isDiscoveryCurrent(discoveryCtx),
@@ -1591,21 +1662,33 @@ export class AppController {
             fetch: this.deps.aiFetch,
             manifest: manifestPromise,
           });
-          const resolvedManifest = await manifestPromise;
+          const resolvedManifestInfo = await manifestResolutionPromise;
           if (this.isDiscoveryCurrent(discoveryCtx)) {
             if (models.length > 0) {
+              this.confirmedEmptyCatalogGen = null;
               this.availableModelsCache = {
                 gen: capturedGen,
                 models,
-                manifest: resolvedManifest,
-                expiresAtMs: Date.now() + AppController.AI_MODEL_MANIFEST_TTL_MS,
+                manifest: resolvedManifestInfo.manifest,
+                expiresAtMs: Math.min(
+                  Date.now() + AppController.AI_MODEL_MANIFEST_TTL_MS,
+                  resolvedManifestInfo.expiresAtMs,
+                ),
               };
               this.modelsCatalogState = { gen: capturedGen, status: 'loaded', error: null };
-              await this.reconcileAIModel(models, capturedGen, capturedConsentGen, capturedResetGen, requestId, resolvedManifest);
+              await this.reconcileAIModel(
+                models,
+                capturedGen,
+                capturedConsentGen,
+                capturedResetGen,
+                requestId,
+                resolvedManifestInfo.manifest,
+              );
               this.changed('ai');
               return [...models];
             }
             this.availableModelsCache = null;
+            this.confirmedEmptyCatalogGen = capturedGen;
             this.modelsCatalogState = { gen: capturedGen, status: 'empty', error: 'No compatible models were returned for this account.' };
             this.changed('ai');
             return [];
@@ -1613,6 +1696,25 @@ export class AppController {
           return this.getCachedAIModels();
         } catch (error) {
           if (this.isDiscoveryCurrent(discoveryCtx)) {
+            // If a fresh manifest was already loaded during this failed catalog refresh,
+            // apply its hidden_models / non_vision_models to any prior cache so inference cannot use newly hidden models.
+            if (this.availableModelsCache?.gen === capturedGen) {
+              const latestManifest = this.getActiveAIModelManifest();
+              const hidden = new Set(latestManifest.hidden_models.map(id => id.toLowerCase()));
+              const nonVision = new Set(latestManifest.non_vision_models.map(id => id.toLowerCase()));
+              const filtered = this.availableModelsCache.models.filter(
+                model => !hidden.has(model.id.toLowerCase()) && !nonVision.has(model.id.toLowerCase()),
+              );
+              if (filtered.length > 0) {
+                this.availableModelsCache = {
+                  ...this.availableModelsCache,
+                  models: filtered,
+                  manifest: latestManifest,
+                };
+              } else {
+                this.availableModelsCache = null;
+              }
+            }
             const message = error instanceof AIError
               ? error.code === 'auth_expired'
                 ? 'Sign-in expired. Reconnect to load models.'
@@ -1647,18 +1749,11 @@ export class AppController {
     await this.updatePreferences({ aiModel: trimmed, aiModelPinnedByUser: true });
   }
   async resetAIModelToAuto(): Promise<void> {
-    await this.updatePreferences({ aiModelPinnedByUser: false });
     const cached = this.getFreshModelsCache(this.credentialGeneration);
-    if (cached) {
-      await this.reconcileAIModel(
-        cached.models,
-        this.credentialGeneration,
-        this.aiConsentGeneration,
-        this.dataResetGeneration,
-        undefined,
-        cached.manifest,
-      );
-    }
+    const activeManifest = cached?.manifest ?? this.getActiveAIModelManifest();
+    const fallbackAuto = pickPreferredAIModel(cached?.models ?? AI_MODEL_OPTIONS, undefined, activeManifest);
+    await this.updatePreferences({ aiModel: fallbackAuto, aiModelPinnedByUser: false });
+    this.changed('ai');
   }
   async saveApiKey(apiKey: string): Promise<void> {
     const key = apiKey.trim(); if (!key) throw new Error('Enter an OpenAI API key');
@@ -1977,73 +2072,98 @@ export class AppController {
     }
   }
   private async connectedProvider(signal?: AbortSignal) {
+    if (this.closed || this.resetDepth > 0) throw new AIError('refusal');
     if (this.pendingCredentialMutations > 0) throw new AIError('not_connected');
     if (signal?.aborted) throw new AIError('timeout');
     const capturedGen = this.credentialGeneration;
     const capturedConsentGen = this.aiConsentGeneration;
     const capturedResetGen = this.dataResetGeneration;
     const authAbortSignal = this.aiRequestAbortController.signal;
+    const assertInferenceAllowed = () => {
+      if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
+      if (this.closed || this.resetDepth > 0 || this.dataResetGeneration !== capturedResetGen || this.aiConsentGeneration !== capturedConsentGen) {
+        throw new AIError('refusal');
+      }
+    };
     const connection = await this.aiConnection();
-    if (!connection || this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
+    assertInferenceAllowed();
+    if (!connection) throw new AIError('not_connected');
     let preferences = await this.getPreferences();
-    if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
-    if (this.aiConsentGeneration !== capturedConsentGen || !preferences.aiConsentAccepted) throw new AIError('refusal');
+    assertInferenceAllowed();
+    if (!preferences.aiConsentAccepted) throw new AIError('refusal');
     let effectiveModel = preferences.aiModel;
     if (!this.deps.aiProviderFactory && !this.getFreshModelsCache(capturedGen)) {
       await this.refreshAvailableAIModels({ connection, ...(signal ? { signal } : {}) });
       if (signal?.aborted) throw new AIError('timeout');
-      if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
-      if (this.aiConsentGeneration !== capturedConsentGen) throw new AIError('refusal');
+      assertInferenceAllowed();
       preferences = await this.getPreferences();
-      if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
-      if (this.aiConsentGeneration !== capturedConsentGen || !preferences.aiConsentAccepted) throw new AIError('refusal');
+      assertInferenceAllowed();
+      if (!preferences.aiConsentAccepted) throw new AIError('refusal');
     }
     if (
       !this.deps.aiProviderFactory
-      && this.modelsCatalogState?.gen === capturedGen
-      && this.modelsCatalogState.status === 'empty'
+      && (
+        this.confirmedEmptyCatalogGen === capturedGen
+        || (this.modelsCatalogState?.gen === capturedGen && this.modelsCatalogState.status === 'empty')
+      )
     ) {
       throw new AIError(connection.mode === 'chatgpt_oauth' ? 'plan_ineligible' : 'refusal');
     }
+    const latestManifest = this.getActiveAIModelManifest();
+    const hidden = new Set(latestManifest.hidden_models.map(id => id.toLowerCase()));
+    const nonVision = new Set(latestManifest.non_vision_models.map(id => id.toLowerCase()));
     const loadedCache = this.availableModelsCache?.gen === capturedGen ? this.availableModelsCache : null;
     if (loadedCache) {
+      const eligibleModels = loadedCache.models.filter(
+        model => !hidden.has(model.id.toLowerCase()) && !nonVision.has(model.id.toLowerCase()),
+      );
+      if (eligibleModels.length === 0) {
+        throw new AIError(connection.mode === 'chatgpt_oauth' ? 'plan_ineligible' : 'refusal');
+      }
       const reconciled = await this.reconcileAIModel(
-        loadedCache.models,
+        eligibleModels,
         capturedGen,
         capturedConsentGen,
         capturedResetGen,
         undefined,
-        loadedCache.manifest,
+        latestManifest,
       );
-      effectiveModel = reconciled ?? this.resolveEffectiveModel(preferences, loadedCache.models, loadedCache.manifest);
+      assertInferenceAllowed();
+      effectiveModel = reconciled ?? this.resolveEffectiveModel(preferences, eligibleModels, latestManifest);
     } else {
-      const activeManifest = this.getActiveAIModelManifest();
-      const hidden = new Set(activeManifest.hidden_models.map(id => id.toLowerCase()));
-      effectiveModel = hidden.has(preferences.aiModel.toLowerCase())
-        ? pickPreferredAIModel(AI_MODEL_OPTIONS, undefined, activeManifest)
+      effectiveModel = hidden.has(preferences.aiModel.toLowerCase()) || nonVision.has(preferences.aiModel.toLowerCase())
+        ? pickPreferredAIModel(AI_MODEL_OPTIONS, undefined, latestManifest)
         : preferences.aiModel;
     }
-    const knownModels = loadedCache ? [...loadedCache.models] : [...AI_MODEL_OPTIONS];
+    const knownModels = loadedCache
+      ? loadedCache.models.filter(model => !hidden.has(model.id.toLowerCase()) && !nonVision.has(model.id.toLowerCase()))
+      : [...AI_MODEL_OPTIONS];
+    const canSend = () =>
+      !this.closed
+      && this.resetDepth === 0
+      && this.pendingCredentialMutations === 0
+      && this.credentialGeneration === capturedGen
+      && this.aiConsentGeneration === capturedConsentGen
+      && this.dataResetGeneration === capturedResetGen;
     const provider = this.deps.aiProviderFactory?.(connection.token, connection.mode)
       ?? new OpenAIResponsesProvider({
         authMode: connection.mode,
         getAccessToken: async tokenSignal => {
-          if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen || this.aiConsentGeneration !== capturedConsentGen) return null;
+          if (!canSend()) return null;
           if (connection.mode === 'api_key') {
             const key = await this.credentials.getApiKey();
-            return this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen && this.aiConsentGeneration === capturedConsentGen ? key : null;
+            return canSend() ? key : null;
           }
-          return this.resolveValidOAuthAccessToken(false, capturedGen, tokenSignal);
+          return this.resolveValidOAuthAccessToken(false, capturedGen, tokenSignal, capturedConsentGen, capturedResetGen);
         },
         onAuthExpiredRetry:
           connection.mode === 'chatgpt_oauth'
             ? tokenSignal => {
-                if (this.pendingCredentialMutations > 0 || this.aiConsentGeneration !== capturedConsentGen) return Promise.resolve(null);
-                return this.resolveValidOAuthAccessToken(true, capturedGen, tokenSignal);
+                if (!canSend()) return Promise.resolve(null);
+                return this.resolveValidOAuthAccessToken(true, capturedGen, tokenSignal, capturedConsentGen, capturedResetGen);
               }
             : undefined,
-        canSendRequest: () =>
-          this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen && this.aiConsentGeneration === capturedConsentGen,
+        canSendRequest: canSend,
         authAbortSignal,
         knownModels,
         fetch: this.deps.aiFetch,

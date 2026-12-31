@@ -62,14 +62,24 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function asVerbatimNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.trim().length > 0 ? value : undefined;
+}
+
 function asFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const strings = value.filter((item): item is string => typeof item === 'string');
-  return strings.length > 0 ? strings : undefined;
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+function hasExplicitTimestampCandidate(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return true;
 }
 
 function parseTimestampMs(value: unknown, nowMs: number): number | undefined {
@@ -84,14 +94,20 @@ function parseTimestampMs(value: unknown, nowMs: number): number | undefined {
       const numeric = Number(trimmed);
       if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
       ms = numeric > 1e12 ? numeric : numeric * 1000;
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-      if (!isValidCalendarIsoDate(trimmed)) return undefined;
-      ms = Date.parse(`${trimmed}T00:00:00Z`);
     } else {
-      const datePrefix = /^(\d{4}-\d{2}-\d{2})T/.exec(trimmed)?.[1];
-      if (datePrefix && !isValidCalendarIsoDate(datePrefix)) return undefined;
-      const parsed = Date.parse(trimmed);
-      ms = Number.isFinite(parsed) ? parsed : undefined;
+      const datePrefix = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed)?.[1];
+      if (datePrefix) {
+        if (!isValidCalendarIsoDate(datePrefix)) return undefined;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          ms = Date.parse(`${trimmed}T00:00:00Z`);
+        } else {
+          const parsed = Date.parse(trimmed);
+          ms = Number.isFinite(parsed) ? parsed : undefined;
+        }
+      } else {
+        const parsed = Date.parse(trimmed);
+        ms = Number.isFinite(parsed) ? parsed : undefined;
+      }
     }
   }
   if (ms === undefined || !Number.isFinite(ms)) return undefined;
@@ -99,44 +115,77 @@ function parseTimestampMs(value: unknown, nowMs: number): number | undefined {
   return ms;
 }
 
-function resolveModelCreatedAtMs(
+interface ResolvedTimestamp {
+  createdAtMs: number | undefined;
+  invalidOnly: boolean;
+}
+
+function resolveModelCreatedAt(
   id: string,
   manifestReleaseDates: Map<string, number>,
   nowMs: number,
   ...rawCandidates: unknown[]
-): number | undefined {
+): ResolvedTimestamp {
+  let sawInvalidExplicit = false;
   for (const candidate of rawCandidates) {
+    if (!hasExplicitTimestampCandidate(candidate)) continue;
     const parsed = parseTimestampMs(candidate, nowMs);
-    if (parsed !== undefined) return parsed;
+    if (parsed !== undefined) return { createdAtMs: parsed, invalidOnly: false };
+    sawInvalidExplicit = true;
   }
   const fromManifest = manifestReleaseDates.get(id.toLowerCase());
-  if (fromManifest !== undefined) return fromManifest;
+  if (fromManifest !== undefined) return { createdAtMs: fromManifest, invalidOnly: false };
   const slugDate = SLUG_DATE_PATTERN.exec(id)?.[1];
-  return slugDate ? parseTimestampMs(slugDate, nowMs) : undefined;
+  if (slugDate) {
+    const parsedSlug = parseTimestampMs(slugDate, nowMs);
+    if (parsedSlug !== undefined) return { createdAtMs: parsedSlug, invalidOnly: false };
+    sawInvalidExplicit = true;
+  }
+  return { createdAtMs: undefined, invalidOnly: sawInvalidExplicit };
+}
+
+interface FreshnessCandidate {
+  option: AIModelOption;
+  invalidTimestamp: boolean;
 }
 
 function filterFreshModels(
-  models: AIModelOption[],
+  candidates: FreshnessCandidate[],
   maxAgeDays: number,
   nowMs: number,
 ): AIModelOption[] {
-  if (models.length === 0) return models;
+  if (candidates.length === 0) return [];
   const maxAgeMs = maxAgeDays * DAY_MS;
   const cutoffMs = nowMs - maxAgeMs;
-  const dated = models.filter(model => model.createdAtMs !== undefined);
-  if (dated.length === 0) return models;
+  const dated = candidates.filter(item => item.option.createdAtMs !== undefined);
 
-  const hasFreshDated = dated.some(model => model.createdAtMs! >= cutoffMs);
+  // Entries with malformed/implausible timestamps and no valid fallback cannot bypass freshness
+  // when verified dated models exist.
+  const isEligibleWhenDatedPresent = (item: FreshnessCandidate, minMs: number) =>
+    item.option.createdAtMs !== undefined
+      ? item.option.createdAtMs >= minMs
+      : !item.invalidTimestamp;
+
+  if (dated.length === 0) {
+    const validUndated = candidates.filter(item => !item.invalidTimestamp);
+    return (validUndated.length > 0 ? validUndated : candidates).map(item => item.option);
+  }
+
+  const hasFreshDated = dated.some(item => item.option.createdAtMs! >= cutoffMs);
   if (hasFreshDated) {
-    return models.filter(model => model.createdAtMs === undefined || model.createdAtMs >= cutoffMs);
+    return candidates
+      .filter(item => isEligibleWhenDatedPresent(item, cutoffMs))
+      .map(item => item.option);
   }
 
   // Safety fallback: when NO dated model qualifies under the cutoff window, preserve models
-  // within one window of the newest dated release (plus any undated entries) so an undated
-  // model cannot suppress the newest verified releases.
-  const newestMs = dated.reduce((max, model) => Math.max(max, model.createdAtMs!), 0);
+  // within one window of the newest dated release (plus genuinely undated entries) so an
+  // undated model cannot suppress the newest verified releases.
+  const newestMs = dated.reduce((max, item) => Math.max(max, item.option.createdAtMs!), 0);
   const fallbackCutoff = newestMs - maxAgeMs;
-  return models.filter(model => model.createdAtMs === undefined || model.createdAtMs >= fallbackCutoff);
+  return candidates
+    .filter(item => isEligibleWhenDatedPresent(item, fallbackCutoff))
+    .map(item => item.option);
 }
 
 /** Parses either ChatGPT OAuth (`{ models: [...] }`) or standard OpenAI API (`{ data: [...] }`) /v1/models payloads. */
@@ -151,6 +200,7 @@ export function parseOpenAIModelCatalog(
   const maxAgeDays = manifest.max_model_age_days ?? DEFAULT_MAX_MODEL_AGE_DAYS;
   const hidden = new Set(manifest.hidden_models.map(id => id.toLowerCase()));
   const manifestVisionModels = new Set(manifest.vision_models.map(id => id.toLowerCase()));
+  const manifestNonVisionModels = new Set(manifest.non_vision_models.map(id => id.toLowerCase()));
   const manifestReleaseDates = new Map<string, number>();
   for (const [slug, isoDate] of Object.entries(manifest.model_release_dates)) {
     const ms = parseTimestampMs(isoDate, nowMs);
@@ -159,7 +209,7 @@ export function parseOpenAIModelCatalog(
   const seen = new Set<string>();
 
   if (Array.isArray(record.models)) {
-    const entries: { option: AIModelOption; priority: number | undefined; index: number }[] = [];
+    const entries: { candidate: FreshnessCandidate; priority: number | undefined; index: number }[] = [];
     for (const [index, raw] of record.models.entries()) {
       if (!raw || typeof raw !== 'object') continue;
       const entry = raw as Record<string, unknown>;
@@ -168,15 +218,15 @@ export function parseOpenAIModelCatalog(
       if (asTrimmedString(entry.visibility) !== 'list') continue;
       if (entry.supported_in_api === false) continue;
       const inputModalities = asStringArray(entry.input_modalities);
-      const supportsVision = inputModalities
+      const supportsVision = inputModalities !== undefined
         ? inputModalities.some(modality => modality.toLowerCase() === 'image')
         : modelSupportsVision(id, undefined, manifest);
       if (!supportsVision) continue;
       seen.add(id);
       const displayName = asTrimmedString(entry.display_name);
-      const description = asTrimmedString(entry.description);
+      const description = asVerbatimNonEmptyString(entry.description);
       const priority = asFiniteNumber(entry.priority);
-      const createdAtMs = resolveModelCreatedAtMs(
+      const resolvedTs = resolveModelCreatedAt(
         id,
         manifestReleaseDates,
         nowMs,
@@ -185,12 +235,15 @@ export function parseOpenAIModelCatalog(
         entry.release_date,
       );
       entries.push({
-        option: {
-          id,
-          label: displayName ?? formatModelDisplayName(id),
-          ...(description ? { description } : {}),
-          supportsVision: true,
-          ...(createdAtMs !== undefined ? { createdAtMs } : {}),
+        candidate: {
+          option: {
+            id,
+            label: displayName ?? formatModelDisplayName(id),
+            ...(description !== undefined ? { description } : {}),
+            supportsVision: true,
+            ...(resolvedTs.createdAtMs !== undefined ? { createdAtMs: resolvedTs.createdAtMs } : {}),
+          },
+          invalidTimestamp: resolvedTs.invalidOnly,
         },
         priority,
         index,
@@ -206,11 +259,11 @@ export function parseOpenAIModelCatalog(
         return a.index - b.index;
       });
     }
-    return filterFreshModels(entries.map(entry => entry.option), maxAgeDays, nowMs);
+    return filterFreshModels(entries.map(entry => entry.candidate), maxAgeDays, nowMs);
   }
 
   if (Array.isArray(record.data)) {
-    const out: AIModelOption[] = [];
+    const out: FreshnessCandidate[] = [];
     for (const raw of record.data) {
       if (!raw || typeof raw !== 'object') continue;
       const entry = raw as Record<string, unknown>;
@@ -222,6 +275,7 @@ export function parseOpenAIModelCatalog(
         seen.has(id)
         || LEGACY_RETIRED_AI_MODELS.has(id)
         || hidden.has(lowerId)
+        || manifestNonVisionModels.has(lowerId)
         || API_KEY_EXCLUDED_MODEL.test(id)
         || (!verifiedByManifest && !API_KEY_ALLOWED_MODEL.test(id))
       ) {
@@ -229,28 +283,31 @@ export function parseOpenAIModelCatalog(
       }
       if (!modelSupportsVision(id, undefined, manifest)) continue;
       seen.add(id);
-      const description = asTrimmedString(entry.description);
-      const createdAtMs = resolveModelCreatedAtMs(id, manifestReleaseDates, nowMs, entry.created);
+      const description = asVerbatimNonEmptyString(entry.description);
+      const resolvedTs = resolveModelCreatedAt(id, manifestReleaseDates, nowMs, entry.created);
       out.push({
-        id,
-        label: formatModelDisplayName(id),
-        ...(description ? { description } : {}),
-        supportsVision: true,
-        ...(createdAtMs !== undefined ? { createdAtMs } : {}),
+        option: {
+          id,
+          label: formatModelDisplayName(id),
+          ...(description !== undefined ? { description } : {}),
+          supportsVision: true,
+          ...(resolvedTs.createdAtMs !== undefined ? { createdAtMs: resolvedTs.createdAtMs } : {}),
+        },
+        invalidTimestamp: resolvedTs.invalidOnly,
       });
     }
     // Total-order comparator: dated models first (newest first), then known order, then alphabetical.
     out.sort((a, b) => {
-      const aHasDate = a.createdAtMs !== undefined ? 1 : 0;
-      const bHasDate = b.createdAtMs !== undefined ? 1 : 0;
+      const aHasDate = a.option.createdAtMs !== undefined ? 1 : 0;
+      const bHasDate = b.option.createdAtMs !== undefined ? 1 : 0;
       if (aHasDate !== bHasDate) return bHasDate - aHasDate;
-      if (a.createdAtMs !== undefined && b.createdAtMs !== undefined && a.createdAtMs !== b.createdAtMs) {
-        return b.createdAtMs - a.createdAtMs;
+      if (a.option.createdAtMs !== undefined && b.option.createdAtMs !== undefined && a.option.createdAtMs !== b.option.createdAtMs) {
+        return b.option.createdAtMs - a.option.createdAtMs;
       }
-      const rankA = KNOWN_MODEL_ORDER.get(a.id) ?? Number.POSITIVE_INFINITY;
-      const rankB = KNOWN_MODEL_ORDER.get(b.id) ?? Number.POSITIVE_INFINITY;
+      const rankA = KNOWN_MODEL_ORDER.get(a.option.id) ?? Number.POSITIVE_INFINITY;
+      const rankB = KNOWN_MODEL_ORDER.get(b.option.id) ?? Number.POSITIVE_INFINITY;
       if (rankA !== rankB) return rankA - rankB;
-      return a.id.localeCompare(b.id);
+      return a.option.id.localeCompare(b.option.id);
     });
     return filterFreshModels(out, maxAgeDays, nowMs);
   }
@@ -347,7 +404,25 @@ export async function fetchOpenAIModelCatalog(options: FetchOpenAIModelCatalogOp
     assertCanSend();
     if (controller.signal.aborted) throw new AIError('timeout');
     let json: unknown;
-    try { json = await response.json(); } catch { throw new AIError('malformed_output'); }
+    let onJsonAbort: (() => void) | undefined;
+    try {
+      const jsonPromise = Promise.resolve().then(() => response.json());
+      const abortedPromise = new Promise<never>((_resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new AIError('timeout'));
+          return;
+        }
+        onJsonAbort = () => reject(new AIError('timeout'));
+        controller.signal.addEventListener('abort', onJsonAbort, { once: true });
+      });
+      json = await Promise.race([jsonPromise, abortedPromise]);
+    } catch (error) {
+      if (error instanceof AIError) throw error;
+      if (controller.signal.aborted) throw new AIError('timeout');
+      throw new AIError('malformed_output');
+    } finally {
+      if (onJsonAbort) controller.signal.removeEventListener('abort', onJsonAbort);
+    }
     assertCanSend();
     if (controller.signal.aborted) throw new AIError('timeout');
     let resolvedManifest: AIModelManifest | null = null;

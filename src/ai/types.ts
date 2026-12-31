@@ -30,7 +30,7 @@ export const DEFAULT_AI_MODEL = 'gpt-6.2-sol';
 export const LEGACY_RETIRED_AI_MODELS = new Set<string>(['gpt-5', 'gpt-5-mini']);
 
 const NON_VISION_MODEL_PATTERN = /^(?:gpt-3\.5|o1-mini|text-|whisper|tts|dall-e|babbage|davinci|omni-moderation)|(?:^|-)(?:audio|realtime|transcribe|tts|embedding|moderation|instruct|search)(?:-|$)/i;
-const DOCUMENTED_VISION_MODEL_PATTERN = /^(?:gpt-(?:6(?:\.\d+)?|5(?:\.\d+)?|4\.1|4o)|o[34])(?:-(?:astra|sol|terra|luna|pro|mini|nano|codex|instant|thinking|fast|preview))*$/i;
+const DOCUMENTED_VISION_MODEL_PATTERN = /^(?:gpt-(?:6(?:\.\d+)?|5(?:\.\d+)?|4\.1|4o)|o[34])(?:-(?:astra|sol|terra|luna|pro|mini|nano|codex|instant|thinking))?$/i;
 
 export function modelSupportsVision(
   modelId: string,
@@ -44,6 +44,9 @@ export function modelSupportsVision(
   if (!trimmed || NON_VISION_MODEL_PATTERN.test(trimmed)) return false;
   const lower = trimmed.toLowerCase();
   const activeManifest = manifest ?? BUNDLED_AI_MODEL_MANIFEST;
+  if (activeManifest.non_vision_models.some(id => id.toLowerCase() === lower)) {
+    return false;
+  }
   if (activeManifest.vision_models.some(id => id.toLowerCase() === lower)) {
     return true;
   }

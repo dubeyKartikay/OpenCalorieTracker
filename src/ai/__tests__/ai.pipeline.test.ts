@@ -834,18 +834,21 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     const over60DaysSec = Math.floor((nowMs - 60 * 86_400_000 - 1_000) / 1000);
     const farFutureSec = Math.floor(Date.parse('2099-01-01T00:00:00Z') / 1000);
 
-    // Exact 60-day boundary is inclusive; 60d + 1s is excluded; null optional fields and invalid/future dates do not drop valid entries
+    // Exact 60-day boundary is inclusive; 60d + 1s is excluded; null optional fields do not drop valid entries;
+    // malformed calendar dates (including space-separated) and far-future timestamps cannot bypass freshness when valid dated models exist;
+    // explicit empty input_modalities: [] rejects vision; descriptions are preserved verbatim.
     const boundaryModels = parseOpenAIModelCatalog({
       models: [
-        { slug: 'gpt-6.3-boundary', display_name: 'GPT-6.3 Boundary', visibility: 'list', input_modalities: ['text', 'image'], created: exact60DaysSec, created_at: null, description: null, priority: null },
+        { slug: 'gpt-6.3-boundary', display_name: 'GPT-6.3 Boundary', description: '  Leading and trailing spaces  ', visibility: 'list', input_modalities: ['text', 'image'], created: exact60DaysSec, created_at: null, priority: null },
         { slug: 'gpt-6.3-expired', display_name: 'GPT-6.3 Expired', visibility: 'list', input_modalities: ['text', 'image'], created: over60DaysSec },
         { slug: 'gpt-6.3-bad-date', display_name: 'GPT-6.3 Bad Date', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-11-31' },
+        { slug: 'gpt-6.3-bad-space-date', display_name: 'GPT-6.3 Bad Space Date', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31 00:00:00Z' },
         { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Empty Modalities', visibility: 'list', input_modalities: [], created: recentSec },
       ],
     }, { nowMs });
-    expect(boundaryModels.map(m => m.id)).toEqual(['gpt-6.3-boundary', 'gpt-6.3-bad-date', 'gpt-6.3-future']);
-    expect(boundaryModels.find(m => m.id === 'gpt-6.3-bad-date')?.createdAtMs).toBeUndefined();
-    expect(boundaryModels.find(m => m.id === 'gpt-6.3-future')?.createdAtMs).toBeUndefined();
+    expect(boundaryModels.map(m => m.id)).toEqual(['gpt-6.3-boundary']);
+    expect(boundaryModels[0]?.description).toBe('  Leading and trailing spaces  ');
 
     // Undated entry must NOT suppress the newest dated fallback window when all dated models are stale
     const staleWithUndated = parseOpenAIModelCatalog({
@@ -872,25 +875,39 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
         { id: 'gpt-6.2-sol-fast' },
       ],
     }, { nowMs });
-    expect(apiKeyModels.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4-mini', 'gpt-6.2-sol-fast']);
+    // Unverified compound suffix gpt-6.2-sol-fast is not guessed without manifest.vision_models
+    expect(apiKeyModels.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4-mini']);
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5-mini')).toBe('gpt-6.2-sol');
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5.4-mini')).toBe('gpt-5.4-mini');
 
-    // API-key discovery admits a new verified vision family via manifest.vision_models without assuming vision broadly
+    // API-key discovery admits new verified vision models via vision_models and withdraws via non_vision_models
     const gpt7Manifest: AIModelManifest = {
       ...BUNDLED_AI_MODEL_MANIFEST,
       preferred_models: ['gpt-7-mini'],
       vision_models: [...BUNDLED_AI_MODEL_MANIFEST.vision_models, 'gpt-7-mini'],
+      non_vision_models: ['gpt-6.2-astra'],
     };
     const apiKeyWithGpt7 = parseOpenAIModelCatalog({
       object: 'list',
       data: [
         { id: 'gpt-7-mini', created: recentSec },
         { id: 'gpt-7-unverified', created: recentSec },
+        { id: 'gpt-6.2-astra', created: recentSec },
       ],
     }, { manifest: gpt7Manifest, nowMs });
     expect(apiKeyWithGpt7.map(m => m.id)).toEqual(['gpt-7-mini']);
     expect(pickPreferredAIModel(apiKeyWithGpt7, undefined, gpt7Manifest)).toBe('gpt-7-mini');
+
+    // Hanging catalog response.json() settles at timeout instead of stalling indefinitely
+    await expect(fetchOpenAIModelCatalog({
+      getAccessToken: () => 'valid-token',
+      timeoutMs: 25,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+      } as unknown as Response),
+    })).rejects.toMatchObject({ code: 'timeout' });
 
     // Safety fallback: if every vision model on an account is older than 60 days, keep the freshest release window
     const allStale = parseOpenAIModelCatalog({

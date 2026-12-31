@@ -22,6 +22,7 @@
     "deep-research"
   ],
   "hidden_models": [],
+  "non_vision_models": [],
   "vision_models": [
     "gpt-6.3-astra",
     "gpt-6.2-astra",

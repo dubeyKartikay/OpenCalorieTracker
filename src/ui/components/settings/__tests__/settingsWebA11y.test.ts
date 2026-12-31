@@ -8,7 +8,7 @@ import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
 import { PacksSection } from '../PacksSection';
 import { TargetsSection } from '../TargetsSection';
-import { ChatGPTConnectionCard } from '../../capture/ChatGPTCards';
+import { ChatGPTConnectionCard, resolveModelRadioKeyIndex } from '../../capture/ChatGPTCards';
 import { NumericEditor } from '../../doop/InlineKeypad';
 
 const require = createRequire(import.meta.url);
@@ -423,5 +423,38 @@ describe('Settings Web ARIA output', () => {
     expect(unselectedRadio).toContain('aria-checked="false"');
     expect(unselectedRadio).toContain('tabindex="-1"');
     expect(unselectedRadio).toMatch(/aria-describedby="[^"]+"/);
+
+    // Keyboard navigation covers Arrows, Home, End, and Space activation for radio cards
+    expect(resolveModelRadioKeyIndex('ArrowDown', 0, 3)).toBe(1);
+    expect(resolveModelRadioKeyIndex('ArrowDown', 2, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('ArrowUp', 0, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('ArrowLeft', 1, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('ArrowRight', 1, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('Home', 2, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('End', 0, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex(' ', 1, 3)).toBe(1);
+    expect(resolveModelRadioKeyIndex('Spacebar', 2, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('Tab', 1, 3)).toBeNull();
+
+    // Auto reset link remains available even when discovery is empty or errored
+    const emptyPinnedHtml = renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [],
+        selectedModel: 'gpt-6.3-astra',
+        modelPinnedByUser: true,
+        modelsState: 'empty',
+        onSelectModel: () => undefined,
+        onResetModelToAuto: () => undefined,
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(emptyPinnedHtml).toContain('Use automatic model selection');
   });
 });

@@ -41,6 +41,7 @@ export const aiModelManifestSchema = z.object({
   preferred_tiers: z.array(nonEmpty).default([]),
   deprioritized_tiers: z.array(nonEmpty).default([]),
   hidden_models: z.array(nonEmpty).default([]),
+  non_vision_models: z.array(nonEmpty).default([]),
   vision_models: z.array(nonEmpty).default([]),
   model_release_dates: z.record(nonEmpty, isoDateOnly).default({}),
 });
@@ -96,12 +97,14 @@ async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promi
 async function readBoundedManifestPayload(
   response: Response,
   maxBytes: number,
-  signal: AbortSignal,
+  controller: AbortController,
 ): Promise<unknown> {
+  const signal = controller.signal;
   const contentLengthHeader = response.headers?.get?.('content-length');
   if (contentLengthHeader) {
     const parsedLength = Number(contentLengthHeader);
     if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      controller.abort();
       cancelBodySafely(response);
       return null;
     }
@@ -123,6 +126,7 @@ async function readBoundedManifestPayload(
         if (!value) continue;
         totalBytes += value.byteLength;
         if (totalBytes > maxBytes) {
+          controller.abort();
           void reader.cancel().catch(() => {});
           return null;
         }
@@ -146,7 +150,10 @@ async function readBoundedManifestPayload(
     const textResult = await raceWithAbort(response.text(), signal);
     if (textResult.aborted) return null;
     const text = textResult.value;
-    if (new TextEncoder().encode(text).byteLength > maxBytes) return null;
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      controller.abort();
+      return null;
+    }
     try {
       return JSON.parse(text);
     } catch {
@@ -159,7 +166,10 @@ async function readBoundedManifestPayload(
     if (jsonResult.aborted) return null;
     try {
       const serialized = JSON.stringify(jsonResult.value);
-      if (!serialized || new TextEncoder().encode(serialized).byteLength > maxBytes) return null;
+      if (!serialized || new TextEncoder().encode(serialized).byteLength > maxBytes) {
+        controller.abort();
+        return null;
+      }
       return jsonResult.value;
     } catch {
       return null;
@@ -239,7 +249,7 @@ export async function fetchAIModelManifest(
         return null;
       }
 
-      const payload = await readBoundedManifestPayload(response, maxBytes, controller.signal);
+      const payload = await readBoundedManifestPayload(response, maxBytes, controller);
       if (payload === null || controller.signal.aborted) return null;
       return parseAIModelManifest(payload);
     }

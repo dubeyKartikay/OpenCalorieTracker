@@ -174,6 +174,20 @@ function OpenAIBridgeCircuit({
   );
 }
 
+export function resolveModelRadioKeyIndex(
+  key: string | undefined,
+  currentIdx: number,
+  count: number,
+): number | null {
+  if (count <= 0 || !key) return null;
+  if (key === 'ArrowDown' || key === 'ArrowRight') return (currentIdx + 1) % count;
+  if (key === 'ArrowUp' || key === 'ArrowLeft') return (currentIdx - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === ' ' || key === 'Spacebar') return currentIdx;
+  return null;
+}
+
 /** Cardless OpenAI / ChatGPT connection instrument shared by Settings AI dock tab and `/chatgpt`. */
 export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
   const [keyOpen, setKeyOpen] = useState(false);
@@ -188,16 +202,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
 
   const handleModelKeyDown = (event: { key?: string; preventDefault?: () => void }, currentIdx: number) => {
     if (Platform.OS !== 'web' || props.busy || props.models.length === 0) return;
-    let nextIdx: number | null = null;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      nextIdx = (currentIdx + 1) % props.models.length;
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      nextIdx = (currentIdx - 1 + props.models.length) % props.models.length;
-    } else if (event.key === 'Home') {
-      nextIdx = 0;
-    } else if (event.key === 'End') {
-      nextIdx = props.models.length - 1;
-    }
+    const nextIdx = resolveModelRadioKeyIndex(event.key, currentIdx, props.models.length);
     if (nextIdx === null) return;
     event.preventDefault?.();
     const target = props.models[nextIdx];
@@ -230,7 +235,7 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
           <View style={styles.modelHeaderRow}>
             <Text style={styles.dimLabel}>ACTIVE MODEL</Text>
             <View style={styles.modelHeaderActions}>
-              {props.modelPinnedByUser && props.onResetModelToAuto && props.models.length > 0 ? (
+              {props.modelPinnedByUser && props.onResetModelToAuto ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Use automatic model selection"
