@@ -8,6 +8,7 @@ import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
 import { PacksSection } from '../PacksSection';
 import { TargetsSection } from '../TargetsSection';
+import { ChatGPTConnectionCard, resolveModelRadioKeyIndex } from '../../capture/ChatGPTCards';
 import { NumericEditor } from '../../doop/InlineKeypad';
 
 const require = createRequire(import.meta.url);
@@ -15,11 +16,31 @@ const { renderToStaticMarkup } = require('react-dom/server') as {
   renderToStaticMarkup: (element: React.ReactElement) => string;
 };
 
+const { capturedRadioPressables } = vi.hoisted(() => ({
+  capturedRadioPressables: [] as {
+    ref?: ((node: unknown) => void) | undefined;
+    onKeyDown?: ((e: { key: string; preventDefault: () => void }) => void) | undefined;
+    accessibilityLabel?: string | undefined;
+  }[],
+}));
+
 vi.mock('react-native', () => {
   const localRequire = createRequire(import.meta.url);
   const rnw = localRequire('react-native-web') as Record<string, unknown>;
+  const OriginalPressable = rnw.Pressable as React.ComponentType<Record<string, unknown>>;
+  const SpyPressable = React.forwardRef<unknown, Record<string, unknown>>(function SpyPressable(props, ref) {
+    if (props.accessibilityRole === 'radio' && typeof props.onKeyDown === 'function') {
+      capturedRadioPressables.push({
+        ref: typeof ref === 'function' ? ref : undefined,
+        onKeyDown: props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void,
+        accessibilityLabel: typeof props.accessibilityLabel === 'string' ? props.accessibilityLabel : undefined,
+      });
+    }
+    return React.createElement(OriginalPressable, { ...props, ref });
+  });
   return {
     ...rnw,
+    Pressable: SpyPressable,
     Platform: { ...(rnw.Platform as Record<string, unknown>), OS: 'web' },
   };
 });
@@ -263,6 +284,7 @@ describe('Settings Web ARIA output', () => {
       healthWeightReadEnabled: false,
       allowLiveOffLookup: false,
       aiModel: 'gpt-4.1-mini',
+      aiModelPinnedByUser: false,
       aiConsentAccepted: false,
       packCatalogUrl: null,
       dismissedBundledPackIds: [],
@@ -350,6 +372,7 @@ describe('Settings Web ARIA output', () => {
       healthWeightReadEnabled: false,
       allowLiveOffLookup: false,
       aiModel: 'gpt-4.1-mini',
+      aiModelPinnedByUser: false,
       aiConsentAccepted: false,
       packCatalogUrl: 'http://legacy.lan:8787/packs-catalog.v1.json',
       dismissedBundledPackIds: [],
@@ -370,5 +393,132 @@ describe('Settings Web ARIA output', () => {
     );
     expect(httpsHtml).toContain('packs.example.com');
     expect(httpsHtml).not.toContain('Custom food pack catalogs require HTTPS');
+  });
+
+  it('renders ChatGPTConnectionCard model picker as description cards with roving focus, aria-describedby, Auto reset, and OCT bridge copy', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [
+          {
+            id: 'gpt-6.3-astra',
+            label: 'GPT-6.3-Astra',
+            description: 'Our most capable flagship model for complex reasoning.',
+            supportsVision: true,
+          },
+          {
+            id: 'gpt-6.2-sol',
+            label: 'GPT-6.2-Sol',
+            description: 'Fast, cost-effective everyday model.',
+            supportsVision: true,
+          },
+        ],
+        selectedModel: 'gpt-6.2-sol',
+        modelPinnedByUser: true,
+        modelsState: 'loaded',
+        onSelectModel: () => undefined,
+        onResetModelToAuto: () => undefined,
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(html).toContain('>OCT<');
+    expect(html).not.toContain('>DOOP<');
+    expect(html).toContain('Use automatic model selection');
+    expect(html).toContain('GPT-6.3-Astra');
+    expect(html).toContain('Our most capable flagship model for complex reasoning.');
+    expect(html).toContain('GPT-6.2-Sol');
+    expect(html).toContain('Fast, cost-effective everyday model.');
+
+    const selectedRadio = html.match(/<[^>]+aria-label="GPT-6\.2-Sol"[^>]+>/)?.[0] ?? '';
+    const unselectedRadio = html.match(/<[^>]+aria-label="GPT-6\.3-Astra"[^>]+>/)?.[0] ?? '';
+    expect(selectedRadio).toContain('aria-checked="true"');
+    expect(selectedRadio).toContain('tabindex="0"');
+    expect(selectedRadio).toMatch(/aria-describedby="[^"]+"/);
+    expect(unselectedRadio).toContain('aria-checked="false"');
+    expect(unselectedRadio).toContain('tabindex="-1"');
+    expect(unselectedRadio).toMatch(/aria-describedby="[^"]+"/);
+
+    // Keyboard navigation covers Arrows, Home, End, and Space activation for radio cards
+    expect(resolveModelRadioKeyIndex('ArrowDown', 0, 3)).toBe(1);
+    expect(resolveModelRadioKeyIndex('ArrowDown', 2, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('ArrowUp', 0, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('ArrowLeft', 1, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('ArrowRight', 1, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('Home', 2, 3)).toBe(0);
+    expect(resolveModelRadioKeyIndex('End', 0, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex(' ', 1, 3)).toBe(1);
+    expect(resolveModelRadioKeyIndex('Spacebar', 2, 3)).toBe(2);
+    expect(resolveModelRadioKeyIndex('Tab', 1, 3)).toBeNull();
+
+    // Auto reset link remains available even when discovery is empty or errored
+    const emptyPinnedHtml = renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [],
+        selectedModel: 'gpt-6.3-astra',
+        modelPinnedByUser: true,
+        modelsState: 'empty',
+        onSelectModel: () => undefined,
+        onResetModelToAuto: () => undefined,
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(emptyPinnedHtml).toContain('Use automatic model selection');
+
+    // Exercise actual rendered radio onKeyDown wiring, Space pinning on checked Auto model, and focus movement
+    capturedRadioPressables.length = 0;
+    const selectedModels: string[] = [];
+    const focusSpies = [vi.fn(), vi.fn(), vi.fn()];
+    renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [
+          { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', description: 'Flagship', supportsVision: true },
+          { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', description: 'Everyday', supportsVision: true },
+          { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', description: 'Previous flagship', supportsVision: true },
+        ],
+        selectedModel: 'gpt-6.2-sol',
+        modelPinnedByUser: false,
+        modelsState: 'loaded',
+        onSelectModel: id => selectedModels.push(id),
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(capturedRadioPressables).toHaveLength(3);
+    capturedRadioPressables[0]!.ref?.({ focus: focusSpies[0] });
+    capturedRadioPressables[1]!.ref?.({ focus: focusSpies[1] });
+    capturedRadioPressables[2]!.ref?.({ focus: focusSpies[2] });
+    const preventDefault = vi.fn();
+    // Space on already-selected Auto model still calls onSelectModel to pin it
+    capturedRadioPressables[1]!.onKeyDown?.({ key: ' ', preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(selectedModels).toEqual(['gpt-6.2-sol']);
+    expect(focusSpies[1]).toHaveBeenCalledTimes(1);
+    // ArrowUp moves selection and focus to index 0
+    capturedRadioPressables[1]!.onKeyDown?.({ key: 'ArrowUp', preventDefault });
+    expect(selectedModels).toEqual(['gpt-6.2-sol', 'gpt-6.3-astra']);
+    expect(focusSpies[0]).toHaveBeenCalledTimes(1);
+    // End moves selection and focus to last card (index 2)
+    capturedRadioPressables[0]!.onKeyDown?.({ key: 'End', preventDefault });
+    expect(selectedModels).toEqual(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra']);
+    expect(focusSpies[2]).toHaveBeenCalledTimes(1);
   });
 });

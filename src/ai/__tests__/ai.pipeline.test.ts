@@ -6,12 +6,12 @@ import type { SearchCandidate } from '../../catalog';
 import { calculateNutrition, generateId } from '../../domain';
 import { exportBundle, LibraryRepo } from '../../storage';
 import { food, resources } from '../../storage/__tests__/fixtures';
-import { AIError, AI_MODEL_OPTIONS, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, clearOAuthJwksCache, DEFAULT_AGENT_NAME_HINT,
-  DEFAULT_AI_MODEL, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, looksLikeMultiFoodCapture, loopbackRedirectUri,
-  mealExtractionSchema, modelSupportsVision, OPENAI_API_RESOURCE, OPENAI_AUTHORIZE_ENDPOINT, OPENAI_DYNAMIC_CLIENT_ID, OPENAI_ISSUER, OPENAI_MODELS_ENDPOINT, OPENAI_REQUIRED_PLAN_SCOPE, OPENAI_REVOKE_ENDPOINT,
-  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken,
+import { AIError, AI_MODEL_OPTIONS, applyClarifyingAnswer, buildAuthorizationUrl, BUNDLED_AI_MODEL_MANIFEST, captureMealDraft, clearOAuthJwksCache, DEFAULT_AGENT_NAME_HINT,
+  DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, looksLikeMultiFoodCapture, loopbackRedirectUri,
+  mealExtractionSchema, modelSupportsVision, normalizeAIModelManifestUrl, OPENAI_API_RESOURCE, OPENAI_AUTHORIZE_ENDPOINT, OPENAI_DYNAMIC_CLIENT_ID, OPENAI_ISSUER, OPENAI_MODELS_ENDPOINT, OPENAI_REQUIRED_PLAN_SCOPE, OPENAI_REVOKE_ENDPOINT,
+  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseAIModelManifest, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken,
   unavailableLoopbackAuthPort, verifyOAuthIdToken } from '..';
-import type { AIAuthMode, AIProvider, ExtractedMealItem, MealExtraction } from '..';
+import type { AIAuthMode, AIModelManifest, AIProvider, ExtractedMealItem, MealExtraction } from '..';
 
 const scope = resources();
 const image = 'data:image/png;base64,aGVsbG8=';
@@ -750,7 +750,7 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
   it.each([['dal', false], ['dal tadka', false], ['2 rotis and 1 katori dal', true], ['rice, dal', true], ['rice with ghee', true], ['2 rotis 1 dal', true]])('classifies %s deterministically', (text, expected) => {
     expect(looksLikeMultiFoodCapture(text as string)).toBe(expected);
   });
-  it('exposes current GPT-6 vision model defaults and parses live OAuth/API model catalogs', async () => {
+  it('exposes current GPT-6 vision model defaults, enforces vision & 2-month freshness, preserves descriptions, and ranks via manifest', async () => {
     expect(DEFAULT_AI_MODEL).toBe('gpt-6.2-sol');
     expect(AI_MODEL_OPTIONS.map(model => model.id)).toEqual(['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra']);
     expect(AI_MODEL_OPTIONS.every(model => model.supportsVision)).toBe(true);
@@ -761,59 +761,248 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     expect(modelSupportsVision('custom-vision', [{ id: 'custom-vision', label: 'Vision', supportsVision: true }])).toBe(true);
     expect(modelSupportsVision('custom-text-only', [{ id: 'custom-text-only', label: 'Text only', supportsVision: false }])).toBe(false);
 
+    const nowMs = Date.parse('2026-12-31T00:00:00Z');
     const oauthModels = parseOpenAIModelCatalog({
       models: [
-        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'] },
-        { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list', input_modalities: ['text', 'image'] },
-        { slug: 'gpt-internal-hidden', display_name: 'Hidden', visibility: 'hide', input_modalities: ['text'] },
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', description: 'Most capable flagship reasoning model.', visibility: 'list', priority: 0, input_modalities: ['text', 'image'] },
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', description: 'Fast, cost-effective everyday model.', visibility: 'list', priority: 1, input_modalities: ['text', 'image'] },
+        { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', description: 'Previous flagship model.', visibility: 'list', priority: 2, input_modalities: ['text', 'image'] },
+        { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', description: 'Older lightweight model.', visibility: 'list', priority: 3, input_modalities: ['text', 'image'] },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', description: 'Obsolete model.', visibility: 'list', priority: 4, input_modalities: ['text', 'image'] },
+        { slug: 'gpt-internal-hidden', display_name: 'Hidden', visibility: 'hide', input_modalities: ['text', 'image'] },
         { slug: 'gpt-unlisted-no-vis', display_name: 'Unlisted', input_modalities: ['text', 'image'] },
         { slug: 'gpt-5-mini', display_name: 'GPT-5 mini', visibility: 'list', input_modalities: ['text', 'image'] },
-        { slug: 'gpt-web-only', display_name: 'Web Only', visibility: 'list', supported_in_api: false },
+        { slug: 'gpt-web-only', display_name: 'Web Only', visibility: 'list', supported_in_api: false, input_modalities: ['text', 'image'] },
         { slug: 'custom-text-only', display_name: 'Custom Text', visibility: 'list' },
         { slug: 'gpt-6-text-only', display_name: 'GPT-6 Text', visibility: 'list', input_modalities: ['text'] },
       ],
-    });
+    }, { nowMs });
+    // Non-vision models and models older than 2 months (gpt-6-luna, gpt-5.6-luna) are filtered out; descriptions are preserved.
     expect(oauthModels).toEqual([
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', supportsVision: true },
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', supportsVision: true },
-      { id: 'custom-text-only', label: 'Custom Text', supportsVision: false },
-      { id: 'gpt-6-text-only', label: 'GPT-6 Text', supportsVision: false },
+      {
+        id: 'gpt-6.3-astra',
+        label: 'GPT-6.3-Astra',
+        description: 'Most capable flagship reasoning model.',
+        supportsVision: true,
+        createdAtMs: Date.parse('2026-12-11T00:00:00Z'),
+      },
+      {
+        id: 'gpt-6.2-sol',
+        label: 'GPT-6.2 Sol',
+        description: 'Fast, cost-effective everyday model.',
+        supportsVision: true,
+        createdAtMs: Date.parse('2026-11-17T00:00:00Z'),
+      },
+      {
+        id: 'gpt-6.2-astra',
+        label: 'GPT-6.2 Astra',
+        description: 'Previous flagship model.',
+        supportsVision: true,
+        createdAtMs: Date.parse('2026-11-17T00:00:00Z'),
+      },
     ]);
+    // Picks cost-effective Sol instead of flagship Astra at index 0
+    expect(pickPreferredAIModel(oauthModels)).toBe('gpt-6.2-sol');
+
+    // Dynamic tier + version ranking handles brand-new generations without manifest updates
+    expect(pickPreferredAIModel([
+      { id: 'gpt-6.5-astra', label: 'GPT-6.5 Astra', supportsVision: true },
+      { id: 'gpt-6.4-sol', label: 'GPT-6.4 Sol', supportsVision: true },
+      { id: 'gpt-6.4-terra', label: 'GPT-6.4 Terra', supportsVision: true },
+      { id: 'gpt-6.3-terra', label: 'GPT-6.3 Terra', supportsVision: true },
+    ])).toBe('gpt-6.4-terra');
+
+    // Unfamiliar future codenames fall back to description hints instead of flagship index 0
+    expect(pickPreferredAIModel([
+      { id: 'gpt-7-titan', label: 'GPT-7 Titan', description: 'Our most capable flagship model.', supportsVision: true },
+      { id: 'gpt-7-spark', label: 'GPT-7 Spark', description: 'Fast, efficient everyday visual model.', supportsVision: true },
+    ])).toBe('gpt-7-spark');
+
+    // Whole-token tier matching does not falsely penalize "deep-researcher" as "deep-research"
+    expect(pickPreferredAIModel([
+      { id: 'gpt-6.4-deep-researcher-terra', label: 'GPT-6.4 Deep Researcher Terra', supportsVision: true },
+      { id: 'gpt-6.4-astra', label: 'GPT-6.4 Astra', supportsVision: true },
+    ])).toBe('gpt-6.4-deep-researcher-terra');
+    expect(pickPreferredAIModel([
+      { id: 'gpt-6.4-deep-research', label: 'GPT-6.4 Deep Research', supportsVision: true },
+      { id: 'gpt-6.4-sol', label: 'GPT-6.4 Sol', supportsVision: true },
+    ])).toBe('gpt-6.4-sol');
+
+    const recentSec = Math.floor(Date.parse('2026-12-01T00:00:00Z') / 1000);
+    const staleSec = Math.floor(Date.parse('2026-08-01T00:00:00Z') / 1000);
+    const exact60DaysSec = Math.floor((nowMs - 60 * 86_400_000) / 1000);
+    const over60DaysSec = Math.floor((nowMs - 60 * 86_400_000 - 1_000) / 1000);
+    const farFutureSec = Math.floor(Date.parse('2099-01-01T00:00:00Z') / 1000);
+
+    // Exact 60-day boundary is inclusive; 60d + 1s is excluded; null optional fields do not drop valid entries;
+    // malformed calendar dates (including space-separated & lowercase 't') and far-future timestamps cannot bypass freshness;
+    // explicit empty input_modalities: [] rejects vision; descriptions are preserved verbatim.
+    const boundaryModels = parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.3-boundary', display_name: 'GPT-6.3 Boundary', description: '  Leading and trailing spaces  ', visibility: 'list', input_modalities: ['text', 'image'], created: exact60DaysSec, created_at: null, priority: null },
+        { slug: 'gpt-6.3-expired', display_name: 'GPT-6.3 Expired', visibility: 'list', input_modalities: ['text', 'image'], created: over60DaysSec },
+        { slug: 'gpt-6.3-bad-date', display_name: 'GPT-6.3 Bad Date', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-11-31' },
+        { slug: 'gpt-6.3-bad-space-date', display_name: 'GPT-6.3 Bad Space Date', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31 00:00:00Z' },
+        { slug: 'gpt-6.3-bad-lower-t', display_name: 'GPT-6.3 Bad Lower T', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31t00:00:00Z' },
+        { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Empty Modalities', visibility: 'list', input_modalities: [], created: recentSec },
+      ],
+    }, { nowMs });
+    expect(boundaryModels.map(m => m.id)).toEqual(['gpt-6.3-boundary']);
+    expect(boundaryModels[0]?.description).toBe('  Leading and trailing spaces  ');
+
+    // Catalog containing ONLY implausible timestamps rejects them instead of returning them
+    expect(parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
+        { slug: 'gpt-6.3-bad-lower-t', display_name: 'GPT-6.3 Bad Lower T', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31t00:00:00Z' },
+      ],
+    }, { nowMs })).toEqual([]);
+
+    // Manifest non_vision_models vetoes vision on OAuth (even with image modality) and bundled IDs
+    const vetoManifest: AIModelManifest = {
+      ...BUNDLED_AI_MODEL_MANIFEST,
+      non_vision_models: ['gpt-6.2-sol'],
+    };
+    expect(modelSupportsVision('gpt-6.2-sol', undefined, vetoManifest)).toBe(false);
+    expect(parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentSec },
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list', input_modalities: ['text', 'image'], created: recentSec },
+      ],
+    }, { manifest: vetoManifest, nowMs }).map(m => m.id)).toEqual(['gpt-6.3-astra']);
+
+    // Undated entry must NOT suppress the newest dated fallback window when all dated models are stale
+    const staleWithUndated = parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-10-01' },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-05-01' },
+        { slug: 'gpt-custom-undated', display_name: 'Custom Undated', visibility: 'list', input_modalities: ['text', 'image'] },
+      ],
+    }, { nowMs });
+    expect(staleWithUndated.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-custom-undated']);
 
     const apiKeyModels = parseOpenAIModelCatalog({
       object: 'list',
       data: [
-        { id: 'whisper-1' },
-        { id: 'gpt-5.2' },
-        { id: 'gpt-5-mini' },
-        { id: 'gpt-6.2-astra' },
-        { id: 'gpt-6.2-sol-2026-10-15' },
-        { id: 'gpt-6.2-sol' },
-        { id: 'gpt-5.4-mini' },
-        { id: 'gpt-6-luna' },
-        { id: 'gpt-6-cyber' },
+        { id: 'whisper-1', created: recentSec },
+        { id: 'gpt-5.2', created: staleSec },
+        { id: 'gpt-5-mini', created: recentSec },
+        { id: 'gpt-6.2-astra', created: recentSec },
+        { id: 'gpt-6.2-sol-2026-10-15', created: recentSec },
+        { id: 'gpt-6.2-sol', created: recentSec },
+        { id: 'gpt-5.4-mini', created: recentSec },
+        { id: 'gpt-6-luna', created: staleSec },
+        { id: 'gpt-6-cyber', created: recentSec },
+        { id: 'gpt-6.2-sol-fast' },
       ],
-    });
-    expect(apiKeyModels).toEqual([
-      { id: 'gpt-6-luna', label: 'GPT-6 Luna', supportsVision: true },
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', supportsVision: true },
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', supportsVision: true },
-      { id: 'gpt-5.2', label: 'GPT-5.2', supportsVision: true },
-      { id: 'gpt-5.4-mini', label: 'GPT-5.4 mini', supportsVision: true },
-    ]);
+    }, { nowMs });
+    // Unverified compound suffix gpt-6.2-sol-fast is not guessed without manifest.vision_models
+    expect(apiKeyModels.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4-mini']);
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5-mini')).toBe('gpt-6.2-sol');
-    expect(pickPreferredAIModel(apiKeyModels, 'gpt-5.2')).toBe('gpt-5.2');
     expect(pickPreferredAIModel(apiKeyModels, 'gpt-5.4-mini')).toBe('gpt-5.4-mini');
+
+    // API-key discovery admits new verified vision models via vision_models and withdraws via non_vision_models
+    const gpt7Manifest: AIModelManifest = {
+      ...BUNDLED_AI_MODEL_MANIFEST,
+      preferred_models: ['gpt-7-mini'],
+      vision_models: [...BUNDLED_AI_MODEL_MANIFEST.vision_models, 'gpt-7-mini'],
+      non_vision_models: ['gpt-6.2-astra'],
+    };
+    const apiKeyWithGpt7 = parseOpenAIModelCatalog({
+      object: 'list',
+      data: [
+        { id: 'gpt-7-mini', created: recentSec },
+        { id: 'gpt-7-unverified', created: recentSec },
+        { id: 'gpt-6.2-astra', created: recentSec },
+      ],
+    }, { manifest: gpt7Manifest, nowMs });
+    expect(apiKeyWithGpt7.map(m => m.id)).toEqual(['gpt-7-mini']);
+    expect(pickPreferredAIModel(apiKeyWithGpt7, undefined, gpt7Manifest)).toBe('gpt-7-mini');
+
+    // Hanging catalog response.json() settles at timeout instead of stalling indefinitely
+    await expect(fetchOpenAIModelCatalog({
+      getAccessToken: () => 'valid-token',
+      timeoutMs: 25,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+      } as unknown as Response),
+    })).rejects.toMatchObject({ code: 'timeout' });
+
+    // Safety fallback: if every vision model on an account is older than 60 days, keep the freshest release window
+    const allStale = parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-10-01' },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-05-01' },
+      ],
+    }, { nowMs });
+    expect(allStale.map(m => m.id)).toEqual(['gpt-6.2-sol']);
+
+    // Remote manifest validation: rejects invalid calendar dates, insecure redirects, oversized payloads, and hanging bodies
+    expect(normalizeAIModelManifestUrl('http://example.com/ai-models.v1.json')).toBeNull();
+    expect(normalizeAIModelManifestUrl(DEFAULT_AI_MODEL_MANIFEST_URL)).toBe(DEFAULT_AI_MODEL_MANIFEST_URL);
+    expect(parseAIModelManifest({ schema_version: 99 })).toBeNull();
+    expect(parseAIModelManifest({
+      schema_version: 1,
+      model_release_dates: { 'gpt-6.2-sol': '2026-11-31' },
+    })).toBeNull();
+    const customManifest: AIModelManifest = {
+      ...BUNDLED_AI_MODEL_MANIFEST,
+      preferred_models: ['gpt-6.3-terra'],
+      hidden_models: ['gpt-6.2-astra'],
+    };
+    const manifestFetchSpy = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(customManifest));
+    const fetchedManifest = await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      fetch: manifestFetchSpy,
+    });
+    expect(fetchedManifest).toEqual(customManifest);
+    expect(manifestFetchSpy.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'manual' });
+    expect(await fetchAIModelManifest('http://insecure.example/manifest.json', {
+      fetch: vi.fn<typeof globalThis.fetch>(),
+    })).toBeNull();
+    // HTTPS -> HTTP redirect is rejected
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+        new Response(null, { status: 302, headers: { location: 'http://evil.example/ai-models.v1.json' } }),
+      ),
+    })).toBeNull();
+    // Oversized manifest payload is rejected
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      maxBytes: 32,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(customManifest)),
+    })).toBeNull();
+    // Hanging response.json() settles at timeout instead of stalling indefinitely
+    const hangingManifestResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: () => new Promise(() => {}),
+    } as unknown as Response;
+    expect(await fetchAIModelManifest(DEFAULT_AI_MODEL_MANIFEST_URL, {
+      timeoutMs: 25,
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(hangingManifestResponse),
+    })).toBeNull();
 
     const catalogFetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(Response.json({ models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }] }));
+      .mockResolvedValueOnce(Response.json({
+        models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', description: 'Everyday model.', visibility: 'list', input_modalities: ['text', 'image'] }],
+      }));
     const fetched = await fetchOpenAIModelCatalog({
       getAccessToken: () => 'expired-token',
       onAuthExpiredRetry: async () => 'fresh-token',
       fetch: catalogFetch,
+      nowMs,
     });
-    expect(fetched).toEqual([{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', supportsVision: true }]);
+    expect(fetched).toEqual([{
+      id: 'gpt-6.2-sol',
+      label: 'GPT-6.2 Sol',
+      description: 'Everyday model.',
+      supportsVision: true,
+      createdAtMs: Date.parse('2026-11-17T00:00:00Z'),
+    }]);
     expect(catalogFetch).toHaveBeenCalledTimes(2);
     expect(catalogFetch.mock.calls[0]![0]).toBe(OPENAI_MODELS_ENDPOINT);
     expect((catalogFetch.mock.calls[1]![1]?.headers as Record<string, string>).Authorization).toBe('Bearer fresh-token');

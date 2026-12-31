@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
 import { hapticSelection } from '../../haptics';
@@ -8,6 +8,7 @@ import { DoopIcon, type DoopIconName } from '../DoopIcons';
 export interface AIModelChoice {
   id: string;
   label: string;
+  description?: string | undefined;
   supportsVision: boolean;
 }
 
@@ -22,7 +23,9 @@ export interface ChatGPTConnectionCardProps {
   maskedKey?: string | null | undefined;
   models: AIModelChoice[];
   selectedModel: string;
+  modelPinnedByUser?: boolean | undefined;
   onSelectModel: (modelId: string) => void;
+  onResetModelToAuto?: (() => void) | undefined;
   modelsState?: 'idle' | 'loading' | 'loaded' | 'empty' | 'error' | undefined;
   modelsError?: string | null | undefined;
   onRetryModels?: (() => void) | undefined;
@@ -38,7 +41,7 @@ const TRUST_ITEMS: readonly { icon: DoopIconName; label: string }[] = [
   { icon: 'info', label: 'Meal input & matching foods sent · diary local' },
 ];
 
-/** Live OpenAI Bridge SVG circuit: DOOP ——— OPENAI. */
+/** Live OpenAI Bridge SVG circuit: OCT ——— OPENAI. */
 function OpenAIBridgeCircuit({
   mode,
   consentChecked,
@@ -83,7 +86,7 @@ function OpenAIBridgeCircuit({
       style={styles.circuitWrap}
     >
       <Svg viewBox="0 0 320 74" width="100%" height={74} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
-        {/* Left DOOP node */}
+        {/* Left OCT node */}
         <Circle
           cx={32}
           cy={40}
@@ -101,7 +104,7 @@ function OpenAIBridgeCircuit({
           fontWeight="800"
           fontFamily={fontFamily.extrabold}
         >
-          DOOP
+          OCT
         </SvgText>
 
         {/* Bridge line */}
@@ -171,13 +174,47 @@ function OpenAIBridgeCircuit({
   );
 }
 
+export function resolveModelRadioKeyIndex(
+  key: string | undefined,
+  currentIdx: number,
+  count: number,
+): number | null {
+  if (count <= 0 || !key) return null;
+  if (key === 'ArrowDown' || key === 'ArrowRight') return (currentIdx + 1) % count;
+  if (key === 'ArrowUp' || key === 'ArrowLeft') return (currentIdx - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === ' ' || key === 'Spacebar') return currentIdx;
+  return null;
+}
+
 /** Cardless OpenAI / ChatGPT connection instrument shared by Settings AI dock tab and `/chatgpt`. */
 export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
   const [keyOpen, setKeyOpen] = useState(false);
   const [key, setKey] = useState('');
   const [signOutOpen, setSignOutOpen] = useState(false);
+  const modelGroupId = useId();
+  const modelRadioRefs = useRef<unknown[]>([]);
 
   const connected = props.mode !== 'disconnected';
+  const selectedModelIdx = props.models.findIndex(item => item.id === props.selectedModel);
+  const activeTabStopIdx = selectedModelIdx >= 0 ? selectedModelIdx : 0;
+
+  const handleModelKeyDown = (event: { key?: string; preventDefault?: () => void }, currentIdx: number) => {
+    if (Platform.OS !== 'web' || props.busy || props.models.length === 0) return;
+    const nextIdx = resolveModelRadioKeyIndex(event.key, currentIdx, props.models.length);
+    if (nextIdx === null) return;
+    event.preventDefault?.();
+    const target = props.models[nextIdx];
+    if (!target) return;
+    const isSpace = event.key === ' ' || event.key === 'Spacebar';
+    if (isSpace || target.id !== props.selectedModel) {
+      if (target.id !== props.selectedModel) hapticSelection();
+      props.onSelectModel(target.id);
+    }
+    const node = modelRadioRefs.current[nextIdx] as { focus?: () => void } | null | undefined;
+    node?.focus?.();
+  };
 
   return (
     <View style={styles.content}>
@@ -198,21 +235,38 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
         <>
           <View style={styles.modelHeaderRow}>
             <Text style={styles.dimLabel}>ACTIVE MODEL</Text>
-            {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Refresh models"
-                disabled={props.busy}
-                hitSlop={6}
-                onPress={() => {
-                  hapticSelection();
-                  props.onRetryModels?.();
-                }}
-                style={({ pressed }) => [pressed && styles.pressed]}
-              >
-                <Text style={styles.refreshLink}>Refresh</Text>
-              </Pressable>
-            ) : null}
+            <View style={styles.modelHeaderActions}>
+              {props.modelPinnedByUser && props.onResetModelToAuto ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Use automatic model selection"
+                  disabled={props.busy}
+                  hitSlop={6}
+                  onPress={() => {
+                    hapticSelection();
+                    props.onResetModelToAuto?.();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <Text style={styles.autoLink}>Auto</Text>
+                </Pressable>
+              ) : null}
+              {props.onRetryModels && props.consentChecked && props.modelsState !== 'loading' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh models"
+                  disabled={props.busy}
+                  hitSlop={6}
+                  onPress={() => {
+                    hapticSelection();
+                    props.onRetryModels?.();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <Text style={styles.refreshLink}>Refresh</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
 
           <View accessibilityRole="radiogroup" accessibilityLabel="Active OpenAI model">
@@ -257,44 +311,61 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                 ) : null}
               </View>
             ) : (
-              props.models.map((item, idx) => {
-                const selected = item.id === props.selectedModel;
-                const isLast = idx === props.models.length - 1;
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: selected, disabled: props.busy }}
-                    disabled={props.busy}
-                    onPress={() => {
-                      if (!selected) hapticSelection();
-                      props.onSelectModel(item.id);
-                    }}
-                    style={({ pressed }) => [
-                      styles.modelRow,
-                      isLast && styles.modelRowLast,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.modelLabel, selected && styles.modelLabelSelected]}
+              <View style={styles.modelList}>
+                {props.models.map((item, idx) => {
+                  const selected = item.id === props.selectedModel;
+                  const descId = item.description ? `${modelGroupId}-desc-${idx}` : undefined;
+                  const webRadioProps = Platform.OS === 'web'
+                    ? {
+                        'aria-checked': selected,
+                        ...(descId ? { 'aria-describedby': descId } : {}),
+                        tabIndex: idx === activeTabStopIdx ? 0 : -1,
+                        onKeyDown: (event: { key?: string; preventDefault?: () => void }) =>
+                          handleModelKeyDown(event, idx),
+                      }
+                    : {
+                        ...(item.description ? { accessibilityHint: item.description } : {}),
+                      };
+                  return (
+                    <Pressable
+                      key={item.id}
+                      ref={node => {
+                        modelRadioRefs.current[idx] = node;
+                      }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected, disabled: props.busy }}
+                      accessibilityLabel={item.label}
+                      disabled={props.busy}
+                      onPress={() => {
+                        if (!selected) hapticSelection();
+                        props.onSelectModel(item.id);
+                      }}
+                      {...(webRadioProps as Record<string, unknown>)}
+                      style={({ pressed }) => [
+                        styles.modelCard,
+                        selected && styles.modelCardSelected,
+                        pressed && styles.pressed,
+                      ]}
                     >
-                      {item.label}
-                    </Text>
-                    <View style={styles.modelTrailing}>
-                      {item.supportsVision ? (
-                        <DoopIcon name="camera" size={14} color={colors.muted} />
+                      <View style={styles.modelCardHead}>
+                        <Text
+                          style={[styles.modelLabel, selected && styles.modelLabelSelected]}
+                        >
+                          {item.label}
+                        </Text>
+                        <View style={[styles.modelRadio, selected && styles.modelRadioSelected]}>
+                          {selected ? (
+                            <DoopIcon name="check" size={14} color={colors.onAccent} />
+                          ) : null}
+                        </View>
+                      </View>
+                      {item.description ? (
+                        <Text nativeID={descId} style={styles.modelDescription}>{item.description}</Text>
                       ) : null}
-                      {selected ? (
-                        <DoopIcon name="check" size={15} color={colors.accent} />
-                      ) : (
-                        <View style={{ width: 15 }} />
-                      )}
-                    </View>
-                  </Pressable>
-                );
-              })
+                    </Pressable>
+                  );
+                })}
+              </View>
             )}
           </View>
 
@@ -529,6 +600,16 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 4,
   },
+  modelHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  autoLink: {
+    ...fontFace('semibold'),
+    fontSize: fontSize.t11,
+    color: colors.muted,
+  },
   refreshLink: {
     ...fontFace('semibold'),
     fontSize: fontSize.t11,
@@ -544,22 +625,33 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  modelRow: {
-    minHeight: 52,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.hairline,
+  modelList: {
+    gap: 10,
+    marginTop: 6,
+  },
+  modelCard: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: radius.r16,
+    borderWidth: 1.5,
+    borderColor: colors.hairline,
+    backgroundColor: colors.dock,
+    gap: 6,
+  },
+  modelCardSelected: {
+    backgroundColor: colors.surface,
+    borderColor: colors.accent,
+  },
+  modelCardHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-  },
-  modelRowLast: {
-    borderBottomWidth: 0,
+    gap: 12,
   },
   modelLabel: {
-    ...fontFace('semibold'),
-    fontSize: 15,
+    ...fontFace('bold'),
+    fontSize: 16,
+    letterSpacing: -0.25,
     color: colors.ink,
     flex: 1,
     minWidth: 0,
@@ -568,10 +660,25 @@ const styles = StyleSheet.create({
     ...fontFace('extrabold'),
     color: colors.accent,
   },
-  modelTrailing: {
-    flexDirection: 'row',
+  modelDescription: {
+    ...fontFace('medium'),
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: colors.muted,
+  },
+  modelRadio: {
+    width: 22,
+    height: 22,
+    flexShrink: 0,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: colors.border,
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+  },
+  modelRadioSelected: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accent,
   },
   actionsBar: {
     flexDirection: 'row',

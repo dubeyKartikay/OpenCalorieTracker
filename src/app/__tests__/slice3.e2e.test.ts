@@ -670,14 +670,28 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await pendingSignOut;
   });
 
-  it('auto-upgrades retired GPT-5 preferences, loads live /v1/models, and clears cache on sign-out', async () => {
-    const aiFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+  it('auto-upgrades retired GPT-5 preferences, loads live /v1/models with remote manifest defaults, and clears cache on sign-out', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    const staleCreated = Math.floor(Date.now() / 1000) - 90 * 86_400;
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({
       models: [
-        { slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list', input_modalities: ['text', 'image'] },
-        { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list', input_modalities: ['text', 'image'] },
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', description: 'Most capable flagship model.', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6.2-terra', display_name: 'GPT-6.2 Terra', description: 'Fast visual everyday model.', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6-text-only', display_name: 'GPT-6 Text', visibility: 'list', input_modalities: ['text'], created: recentCreated },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', visibility: 'list', input_modalities: ['text', 'image'], created: staleCreated },
       ],
     }));
-    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    const aiModelManifestFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({
+      schema_version: 1,
+      max_model_age_days: 60,
+      preferred_models: ['gpt-6.2-terra'],
+      preferred_tiers: ['terra', 'sol', 'luna'],
+      deprioritized_tiers: ['astra', 'pro'],
+      hidden_models: [],
+      vision_models: ['gpt-6.3-astra', 'gpt-6.2-terra'],
+      model_release_dates: {},
+    }));
+    const { app, credentials } = await open({ aiFetch, aiModelManifestFetch, aiProviderFactory: undefined });
     await app.deps.userDb.runAsync(
       "INSERT INTO preferences(key,value_json,updated_at) VALUES('aiModel','\"gpt-5-mini\"','2026-11-23')",
     );
@@ -687,21 +701,41 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await app.setAIConsent(true);
     await credentials.setOAuthSession?.({ accessToken: 'oauth-live-token', clientId: 'oaiapp_live' });
     const models = await app.refreshAvailableAIModels();
-    expect(models.map(m => m.id)).toEqual(['gpt-6.1-terra', 'gpt-6.2-astra']);
-    // Current default gpt-6.2-sol was not in the account's live catalog, so controller auto-selected gpt-6.1-terra
+    // Non-vision (gpt-6-text-only) and >2 months old (gpt-5.6-luna) are excluded
+    expect(models.map(m => m.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-terra']);
+    // Unpinned default automatically picks the remote manifest's preferred model instead of flagship Astra
     expect(await app.getAIStatus()).toMatchObject({
       mode: 'chatgpt_oauth',
-      model: 'gpt-6.1-terra',
+      model: 'gpt-6.2-terra',
+      modelPinnedByUser: false,
       modelsState: 'loaded',
       modelsError: null,
       models: [
-        { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', supportsVision: true },
-        { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', supportsVision: true },
+        { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', description: 'Most capable flagship model.', supportsVision: true },
+        { id: 'gpt-6.2-terra', label: 'GPT-6.2 Terra', description: 'Fast visual everyday model.', supportsVision: true },
       ],
     });
     // Cached per credential generation
     await app.refreshAvailableAIModels();
     expect(aiFetch).toHaveBeenCalledTimes(1);
+    expect(aiModelManifestFetch).toHaveBeenCalledTimes(1);
+
+    // Explicitly pinning Astra preserves the user's choice across forced refreshes (with fresh Response bodies)
+    await app.setAIModel('gpt-6.3-astra');
+    expect((await app.getPreferences()).aiModelPinnedByUser).toBe(true);
+    await app.refreshAvailableAIModels({ force: true });
+    expect(await app.getAIStatus()).toMatchObject({
+      model: 'gpt-6.3-astra',
+      modelPinnedByUser: true,
+      modelsState: 'loaded',
+    });
+
+    // Returning to automatic selection clears the pin and adopts the manifest default immediately
+    await app.resetAIModelToAuto();
+    expect(await app.getAIStatus()).toMatchObject({
+      model: 'gpt-6.2-terra',
+      modelPinnedByUser: false,
+    });
 
     // Same-mode credential switch advances credentialGeneration and invalidates cache
     const genBefore = (await app.getAIStatus()).credentialGeneration;
@@ -715,16 +749,288 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect((await app.getAIStatus()).models.map(m => m.id)).toEqual(['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra']);
   });
 
-  it('reconciles aiModel atomically without undoing concurrent consent withdrawal or preference edits, and reconciles before direct inference and after restore', async () => {
+  it('preserves legacy non-retired aiModel upgrades, protects pins across temporary exclusion, and blocks inference on empty catalogs', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    let mode: 'full' | 'no-astra' | 'empty' = 'full';
+    let postedModel: string | null = null;
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (url, init) => {
+      if (url === 'https://api.openai.com/v1/models') {
+        if (mode === 'empty') {
+          return Response.json({ models: [] });
+        }
+        return Response.json({
+          models: mode === 'full'
+            ? [
+                { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+                { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+              ]
+            : [
+                { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+              ],
+        });
+      }
+      if (url === 'https://api.openai.com/v1/responses') {
+        postedModel = (JSON.parse(String(init?.body)) as { model: string }).model;
+        return new Response(
+          `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify({ name: 'Oats', brand: null, basis: 'per_100g', serving_g: 40, serving_ml: null, kcal: 380, protein_g: 13, carbs_g: 66, fat_g: 7, fiber_g: 10, sugar_g: 1, sat_fat_g: 1, sodium_mg: 2 }) })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      throw new Error(`Unexpected URL ${String(url)}`);
+    });
+
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    // Legacy database row with `aiModel` and NO `aiModelPinnedByUser` key (upgrade from older version)
+    await app.deps.userDb.runAsync(
+      "INSERT INTO preferences(key,value_json,updated_at) VALUES('aiModel','\"gpt-6.3-astra\"','2026-12-20')",
+    );
+    expect(await app.getPreferences()).toMatchObject({ aiModel: 'gpt-6.3-astra', aiModelPinnedByUser: true });
+
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({ accessToken: 'oauth-upgrade-token', clientId: 'oaiapp_upg' });
+    await app.refreshAvailableAIModels();
+    // Upgrade preserved user's Astra choice
+    expect((await app.getAIStatus()).model).toBe('gpt-6.3-astra');
+
+    // Temporary account/catalog exclusion uses eligible fallback in-memory WITHOUT erasing the saved Astra pin
+    mode = 'no-astra';
+    await app.refreshAvailableAIModels({ force: true });
+    expect((await app.getAIStatus()).model).toBe('gpt-6.2-sol');
+    expect(await app.getPreferences()).toMatchObject({ aiModel: 'gpt-6.3-astra', aiModelPinnedByUser: true });
+    await app.extractLabelFromImage('data:image/png;base64,aGVsbG8=');
+    expect(postedModel).toBe('gpt-6.2-sol');
+
+    // Switching back to a catalog containing Astra restores the saved pin automatically
+    mode = 'full';
+    await app.refreshAvailableAIModels({ force: true });
+    expect((await app.getAIStatus()).model).toBe('gpt-6.3-astra');
+
+    // Empty live catalog refuses direct inference even if a subsequent refresh hits a transient network error
+    mode = 'empty';
+    await app.refreshAvailableAIModels({ force: true });
+    expect((await app.getAIStatus()).modelsState).toBe('empty');
+    postedModel = null;
+    await expect(app.extractLabelFromImage('data:image/png;base64,aGVsbG8=')).rejects.toMatchObject({
+      name: 'AIError',
+      code: 'plan_ineligible',
+    });
+    expect(postedModel).toBeNull();
+  });
+
+  it('aborts in-flight OAuth token refresh on consent withdrawal, blocks inference during Replace, and never sticks picker on loading', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    let releaseTokenRefresh!: (res: Response) => void;
+    let tokenRefreshSignal: AbortSignal | undefined;
+    let responsesCalled = 0;
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (url, init) => {
+      if (url === OPENAI_TOKEN_ENDPOINT) {
+        tokenRefreshSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => { releaseTokenRefresh = resolve; });
+      }
+      if (url === 'https://api.openai.com/v1/models') {
+        return Response.json({
+          models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated }],
+        });
+      }
+      if (url === 'https://api.openai.com/v1/responses') {
+        responsesCalled += 1;
+        return new Response(null, { status: 500 });
+      }
+      throw new Error(`Unexpected URL ${String(url)}`);
+    });
+
+    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({
+      accessToken: 'expired-access-token',
+      refreshToken: 'original-refresh-token',
+      expiresAtMs: Date.now() - 10_000,
+      clientId: 'oaiapp_abort',
+    });
+
+    // Start discovery with expired token -> starts OAuth token refresh -> withdraw consent before token responds
+    const pendingDiscovery = app.refreshAvailableAIModels();
+    await vi.waitFor(() => expect(releaseTokenRefresh).toBeDefined());
+    expect(tokenRefreshSignal?.aborted).toBe(false);
+    await app.setAIConsent(false);
+    expect(tokenRefreshSignal?.aborted).toBe(true);
+    releaseTokenRefresh(Response.json({
+      token_type: 'Bearer',
+      access_token: 'rotated-should-not-save',
+      refresh_token: 'rotated-refresh-token',
+      expires_in: 3600,
+    }));
+    await pendingDiscovery;
+
+    // Withdrawing consent prevented credential rotation AND did not leave modelsState stuck in 'loading'
+    expect((await credentials.getOAuthSession?.())?.accessToken).toBe('expired-access-token');
+    expect((await app.getAIStatus()).modelsState).toBe('idle');
+
+    // Failed manifest fetch marks manifestNeedsRefresh so the next ordinary refresh retries the manifest
+    // (both on cold cache AND after a failed forced refresh while a prior manifest is still within TTL)
+    let manifestAttempt = 0;
+    const { app: retryApp, credentials: retryCreds } = await open({
+      aiFetch,
+      aiModelManifestFetch: vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
+        manifestAttempt += 1;
+        if (manifestAttempt === 1 || manifestAttempt === 3) return new Response(null, { status: 503 });
+        return Response.json({
+          schema_version: 1,
+          preferred_models: ['gpt-6.2-sol'],
+          preferred_tiers: ['sol'],
+          deprioritized_tiers: ['astra'],
+          hidden_models: [],
+          non_vision_models: [],
+          vision_models: [],
+          model_release_dates: {},
+        });
+      }),
+      aiProviderFactory: undefined,
+    });
+    await retryApp.setAIConsent(true);
+    await retryCreds.setOAuthSession?.({ accessToken: 'retry-token', clientId: 'oaiapp_retry' });
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(1);
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(2);
+    // Once manifest succeeded, subsequent ordinary refresh uses cache without re-fetching manifest
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(2);
+    // Forced refresh fails (attempt 3) while prior manifest is within TTL -> next ordinary refresh retries (attempt 4)
+    await retryApp.refreshAvailableAIModels({ force: true });
+    expect(manifestAttempt).toBe(3);
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(4);
+    // After recovery, subsequent ordinary refresh uses cache again
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(4);
+
+    // Re-grant consent with valid token, verify picker loads cleanly, then verify Replace blocks inference mid-reset
+    await credentials.setOAuthSession?.({
+      accessToken: 'fresh-access-token',
+      refreshToken: 'fresh-refresh-token',
+      expiresAtMs: Date.now() + 3_600_000,
+      clientId: 'oaiapp_abort',
+    });
+    await app.setAIConsent(true);
+    await app.refreshAvailableAIModels();
+    expect((await app.getAIStatus()).modelsState).toBe('loaded');
+
+    // Withdraw consent while a forced refresh is in-flight, then re-grant consent -> must NOT stick on loading
+    let releaseManifest!: (res: Response) => void;
+    const { app: app2, credentials: cred2 } = await open({
+      aiFetch,
+      aiModelManifestFetch: vi.fn<typeof globalThis.fetch>().mockImplementation(() =>
+        new Promise<Response>(resolve => { releaseManifest = resolve; }),
+      ),
+      aiProviderFactory: undefined,
+    });
+    await app2.setAIConsent(true);
+    await cred2.setOAuthSession?.({ accessToken: 'valid-token', clientId: 'oaiapp_2' });
+    const pending2 = app2.refreshAvailableAIModels();
+    await vi.waitFor(() => expect(releaseManifest).toBeDefined());
+    await app2.setAIConsent(false);
+    expect((await app2.getAIStatus()).modelsState).toBe('idle');
+    releaseManifest(Response.json({ schema_version: 1 }));
+    await pending2;
+
+    // Block new inference during Replace restore while waiting on an in-flight pack op
+    const backup = await app.exportJson();
+    let releasePack!: () => void;
+    const stalledPack = new Promise<void>(resolve => { releasePack = resolve; });
+    const packOpField = (app as unknown as { packOpChains: Map<string, Promise<unknown>> }).packOpChains;
+    packOpField.set('stall', stalledPack);
+    const pendingReplace = app.restoreJson(backup, 'replace');
+    await expect(app.extractLabelFromImage('data:image/png;base64,aGVsbG8=')).rejects.toMatchObject({
+      name: 'AIError',
+      code: 'refusal',
+    });
+    expect(responsesCalled).toBe(0);
+    releasePack();
+    packOpField.delete('stall');
+    await pendingReplace;
+  });
+
+  it('aborts pending discovery on consent withdrawal or Replace restore and prevents older manifests from clobbering newer caches', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    let releaseManifest1!: (res: Response) => void;
+    let releaseManifest2!: (res: Response) => void;
+    let manifestCall = 0;
+    const manifestSignals: AbortSignal[] = [];
+    const aiModelManifestFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, init) => {
+      manifestCall += 1;
+      if (init?.signal) manifestSignals.push(init.signal);
+      if (manifestCall === 1) return new Promise<Response>(resolve => { releaseManifest1 = resolve; });
+      if (manifestCall === 2) return new Promise<Response>(resolve => { releaseManifest2 = resolve; });
+      return new Promise<Response>(() => {});
+    });
+    const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({
+      models: [
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6.2-terra', display_name: 'GPT-6.2 Terra', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+      ],
+    }));
+
+    const { app, credentials } = await open({ aiFetch, aiModelManifestFetch, aiProviderFactory: undefined });
+    await app.setAIConsent(true);
+    await credentials.setOAuthSession?.({ accessToken: 'oauth-race-token', clientId: 'oaiapp_race' });
+
+    // Two overlapping forced refreshes: newer manifest #2 resolves first with gpt-6.2-terra,
+    // slower older manifest #1 resolves later with gpt-6.3-astra and MUST NOT clobber #2.
+    const r1 = app.refreshAvailableAIModels({ force: true });
+    await vi.waitFor(() => expect(releaseManifest1).toBeDefined());
+    const r2 = app.refreshAvailableAIModels({ force: true });
+    await vi.waitFor(() => expect(releaseManifest2).toBeDefined());
+
+    releaseManifest2(Response.json({
+      schema_version: 1,
+      preferred_models: ['gpt-6.2-terra'],
+      preferred_tiers: ['terra', 'sol'],
+      deprioritized_tiers: ['astra'],
+      hidden_models: [],
+      vision_models: [],
+      model_release_dates: {},
+    }));
+    await r2;
+    expect((await app.getAIStatus()).model).toBe('gpt-6.2-terra');
+
+    releaseManifest1(Response.json({
+      schema_version: 1,
+      preferred_models: ['gpt-6.3-astra'],
+      preferred_tiers: ['astra'],
+      deprioritized_tiers: [],
+      hidden_models: [],
+      vision_models: [],
+      model_release_dates: {},
+    }));
+    await r1;
+    // Cached refresh still uses manifest #2 (gpt-6.2-terra), not clobbered by older #1
+    await app.refreshAvailableAIModels();
+    expect((await app.getAIStatus()).model).toBe('gpt-6.2-terra');
+
+    // Withdrawing consent aborts in-flight manifest discovery immediately and leaves preferences untouched
+    const r3 = app.refreshAvailableAIModels({ force: true });
+    await vi.waitFor(() => expect(manifestSignals.length).toBe(3));
+    expect(manifestSignals[2]!.aborted).toBe(false);
+    await app.setAIConsent(false);
+    expect(manifestSignals[2]!.aborted).toBe(true);
+    await r3;
+    expect((await app.getPreferences()).aiConsentAccepted).toBe(false);
+    expect((await app.getPreferences()).aiModel).toBe('gpt-6.2-terra');
+  });
+
+  it('reconciles aiModel atomically without undoing concurrent preference edits, and reconciles before direct inference and after restore', async () => {
     let releaseFirstModels!: (response: Response) => void;
     let postedModel: string | null = null;
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
     const aiFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (url, init) => {
       if (url === 'https://api.openai.com/v1/models') {
         if (!releaseFirstModels) {
           return new Promise<Response>(resolve => { releaseFirstModels = resolve; });
         }
         return Response.json({
-          models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', input_modalities: ['text', 'image'] }],
+          models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated }],
         });
       }
       if (url === 'https://api.openai.com/v1/responses') {
@@ -749,28 +1055,31 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await app.setAIConsent(true);
     await credentials.setOAuthSession?.({ accessToken: 'oauth-token-1', clientId: 'oaiapp_1' });
 
-    // Start refresh, then withdraw AI consent and change weightUnit before refresh resolves
+    // Start refresh, then change weightUnit concurrently before refresh resolves
     const pendingRefresh = app.refreshAvailableAIModels();
     await vi.waitFor(() => expect(releaseFirstModels).toBeDefined());
-    await app.setAIConsent(false);
     await app.updatePreferences({ weightUnit: 'lb' });
 
     releaseFirstModels(Response.json({
-      models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', input_modalities: ['text', 'image'] }],
+      models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated }],
     }));
     await pendingRefresh;
 
-    // Atomic reconciliation updated aiModel to gpt-6-luna WITHOUT reverting aiConsentAccepted or weightUnit
+    // Atomic reconciliation updated aiModel to gpt-6-luna WITHOUT reverting weightUnit
     expect(await app.getPreferences()).toMatchObject({
       aiModel: 'gpt-6-luna',
-      aiConsentAccepted: false,
+      aiConsentAccepted: true,
       weightUnit: 'lb',
     });
 
-    // Replace restore resetting preferences (aiModel -> default gpt-6.2-sol) still reconciles on cached refresh & direct inference
+    // Replace restore resets preferences & consent; discovery does not mutate while consent is off,
+    // and re-accepting consent reconciles cleanly
     const backup = await app.exportJson();
     await app.restoreJson(backup, 'replace');
+    expect(await app.getPreferences()).toMatchObject({ aiModel: 'gpt-6.2-sol', aiConsentAccepted: false });
+    await app.refreshAvailableAIModels();
     expect((await app.getPreferences()).aiModel).toBe('gpt-6.2-sol');
+    await app.setAIConsent(true);
     await app.refreshAvailableAIModels();
     expect((await app.getPreferences()).aiModel).toBe('gpt-6-luna');
 

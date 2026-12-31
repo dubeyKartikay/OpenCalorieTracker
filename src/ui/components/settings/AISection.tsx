@@ -26,10 +26,12 @@ export function AISection({ active = true }: { active?: boolean | undefined }) {
           maskedKey={value.maskedKey}
           models={value.models}
           selectedModel={value.model}
+          modelPinnedByUser={value.modelPinnedByUser}
           modelsState={value.modelsState}
           modelsError={value.modelsError}
           onRetryModels={ai.retryModels}
           onSelectModel={ai.selectModel}
+          onResetModelToAuto={ai.resetModelToAuto}
           {...(value.mode === 'chatgpt_oauth' ? { onOpenManageUsage: ai.openManageUsage } : {})}
           onDisconnect={ai.disconnect}
           oauthNote={ai.oauthNote}

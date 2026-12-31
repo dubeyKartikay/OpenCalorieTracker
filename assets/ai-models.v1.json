@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-31T00:00:00Z",
+  "max_model_age_days": 60,
+  "preferred_models": [
+    "gpt-6.1-terra",
+    "gpt-6.2-sol",
+    "gpt-6-luna"
+  ],
+  "preferred_tiers": [
+    "terra",
+    "sol",
+    "luna",
+    "mini",
+    "nano"
+  ],
+  "deprioritized_tiers": [
+    "astra",
+    "pro",
+    "max",
+    "codex",
+    "deep-research"
+  ],
+  "hidden_models": [],
+  "non_vision_models": [],
+  "vision_models": [
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-luna"
+  ],
+  "model_release_dates": {
+    "gpt-6.3-astra": "2026-12-11",
+    "gpt-6.2-astra": "2026-11-17",
+    "gpt-6.2-sol": "2026-11-17",
+    "gpt-6.1-terra": "2026-10-26",
+    "gpt-6.1-sol": "2026-09-29",
+    "gpt-6-luna": "2026-09-22",
+    "gpt-6-sol": "2026-09-04",
+    "gpt-6-astra": "2026-09-04",
+    "gpt-5.6-luna": "2026-07-09"
+  }
+}

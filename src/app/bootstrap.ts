@@ -105,10 +105,14 @@ export async function bootstrap(): Promise<AppRuntime> {
         await deleteWebDatabase(filePath).catch(() => {});
       }
     };
+    const envAiManifestUrl = typeof process !== 'undefined' ? process.env.EXPO_PUBLIC_AI_MODEL_MANIFEST_URL?.trim() : undefined;
     app = new AppController({ userDb, offCacheDb, credentials: createCredentialStore(), catalog: new FoodSourceRegistry(userDb),
       diary: new DiaryRepo(userDb), library: new LibraryRepo(userDb), goals: new GoalsRepo(userDb), packs,
       water: new WaterRepo(userDb), healthSync: new HealthSyncRepo(userDb), photoDrafts: new PhotoDraftRepo(userDb),
-      healthPort: createUnavailableHealthPort('web'), resolveBundledPack, onDeletePackFile: deleteManagedWebPack });
+      healthPort: createUnavailableHealthPort('web'),
+      aiModelManifestFetch: globalThis.fetch,
+      ...(envAiManifestUrl ? { aiModelManifestUrl: envAiManifestUrl } : {}),
+      resolveBundledPack, onDeletePackFile: deleteManagedWebPack });
     const controller = app;
     const notices: string[] = [];
     const installBytes = async (bytes: Uint8Array, path: string, priority: number) => {

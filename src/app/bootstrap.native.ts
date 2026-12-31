@@ -145,6 +145,7 @@ export async function bootstrap(): Promise<AppRuntime> {
       await FileSystem.deleteAsync(resolved.uri, { idempotent: true }).catch(() => {});
     };
     const packs = new PacksRepo(userDb);
+    const envAiManifestUrl = typeof process !== 'undefined' ? process.env.EXPO_PUBLIC_AI_MODEL_MANIFEST_URL?.trim() : undefined;
     const app = new AppController({ userDb, offCacheDb, credentials: createCredentialStore(), catalog: new FoodSourceRegistry(userDb),
       diary: new DiaryRepo(userDb), library: new LibraryRepo(userDb), goals: new GoalsRepo(userDb), packs,
       water: new WaterRepo(userDb), healthSync: new HealthSyncRepo(userDb), photoDrafts: new PhotoDraftRepo(userDb),
@@ -156,6 +157,8 @@ export async function bootstrap(): Promise<AppRuntime> {
         sha256: async data => new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, data as BufferSource)),
       },
       aiFetch: expoFetch as unknown as typeof globalThis.fetch,
+      aiModelManifestFetch: expoFetch as unknown as typeof globalThis.fetch,
+      ...(envAiManifestUrl ? { aiModelManifestUrl: envAiManifestUrl } : {}),
       resolveBundledPack,
       onDeletePackFile: deleteManagedPackFile });
     controller = app;
