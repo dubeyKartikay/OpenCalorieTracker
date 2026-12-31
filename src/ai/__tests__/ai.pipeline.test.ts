@@ -835,7 +835,7 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
     const farFutureSec = Math.floor(Date.parse('2099-01-01T00:00:00Z') / 1000);
 
     // Exact 60-day boundary is inclusive; 60d + 1s is excluded; null optional fields do not drop valid entries;
-    // malformed calendar dates (including space-separated) and far-future timestamps cannot bypass freshness when valid dated models exist;
+    // malformed calendar dates (including space-separated & lowercase 't') and far-future timestamps cannot bypass freshness;
     // explicit empty input_modalities: [] rejects vision; descriptions are preserved verbatim.
     const boundaryModels = parseOpenAIModelCatalog({
       models: [
@@ -843,12 +843,34 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
         { slug: 'gpt-6.3-expired', display_name: 'GPT-6.3 Expired', visibility: 'list', input_modalities: ['text', 'image'], created: over60DaysSec },
         { slug: 'gpt-6.3-bad-date', display_name: 'GPT-6.3 Bad Date', visibility: 'list', input_modalities: ['text', 'image'], release_date: '2026-11-31' },
         { slug: 'gpt-6.3-bad-space-date', display_name: 'GPT-6.3 Bad Space Date', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31 00:00:00Z' },
+        { slug: 'gpt-6.3-bad-lower-t', display_name: 'GPT-6.3 Bad Lower T', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31t00:00:00Z' },
         { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
         { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Empty Modalities', visibility: 'list', input_modalities: [], created: recentSec },
       ],
     }, { nowMs });
     expect(boundaryModels.map(m => m.id)).toEqual(['gpt-6.3-boundary']);
     expect(boundaryModels[0]?.description).toBe('  Leading and trailing spaces  ');
+
+    // Catalog containing ONLY implausible timestamps rejects them instead of returning them
+    expect(parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.3-future', display_name: 'GPT-6.3 Future', visibility: 'list', input_modalities: ['text', 'image'], created: farFutureSec },
+        { slug: 'gpt-6.3-bad-lower-t', display_name: 'GPT-6.3 Bad Lower T', visibility: 'list', input_modalities: ['text', 'image'], created_at: '2026-11-31t00:00:00Z' },
+      ],
+    }, { nowMs })).toEqual([]);
+
+    // Manifest non_vision_models vetoes vision on OAuth (even with image modality) and bundled IDs
+    const vetoManifest: AIModelManifest = {
+      ...BUNDLED_AI_MODEL_MANIFEST,
+      non_vision_models: ['gpt-6.2-sol'],
+    };
+    expect(modelSupportsVision('gpt-6.2-sol', undefined, vetoManifest)).toBe(false);
+    expect(parseOpenAIModelCatalog({
+      models: [
+        { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', input_modalities: ['text', 'image'], created: recentSec },
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list', input_modalities: ['text', 'image'], created: recentSec },
+      ],
+    }, { manifest: vetoManifest, nowMs }).map(m => m.id)).toEqual(['gpt-6.3-astra']);
 
     // Undated entry must NOT suppress the newest dated fallback window when all dated models are stale
     const staleWithUndated = parseOpenAIModelCatalog({

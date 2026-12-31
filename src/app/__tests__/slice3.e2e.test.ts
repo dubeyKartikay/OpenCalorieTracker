@@ -855,6 +855,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await app.setAIConsent(false);
     expect(tokenRefreshSignal?.aborted).toBe(true);
     releaseTokenRefresh(Response.json({
+      token_type: 'Bearer',
       access_token: 'rotated-should-not-save',
       refresh_token: 'rotated-refresh-token',
       expires_in: 3600,
@@ -864,6 +865,36 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     // Withdrawing consent prevented credential rotation AND did not leave modelsState stuck in 'loading'
     expect((await credentials.getOAuthSession?.())?.accessToken).toBe('expired-access-token');
     expect((await app.getAIStatus()).modelsState).toBe('idle');
+
+    // Failed manifest fetch marks manifestNeedsRefresh so the next ordinary refresh retries the manifest
+    let manifestAttempt = 0;
+    const { app: retryApp, credentials: retryCreds } = await open({
+      aiFetch,
+      aiModelManifestFetch: vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
+        manifestAttempt += 1;
+        if (manifestAttempt === 1) return new Response(null, { status: 503 });
+        return Response.json({
+          schema_version: 1,
+          preferred_models: ['gpt-6.2-sol'],
+          preferred_tiers: ['sol'],
+          deprioritized_tiers: ['astra'],
+          hidden_models: [],
+          non_vision_models: [],
+          vision_models: [],
+          model_release_dates: {},
+        });
+      }),
+      aiProviderFactory: undefined,
+    });
+    await retryApp.setAIConsent(true);
+    await retryCreds.setOAuthSession?.({ accessToken: 'retry-token', clientId: 'oaiapp_retry' });
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(1);
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(2);
+    // Once manifest succeeded, subsequent ordinary refresh uses cache without re-fetching manifest
+    await retryApp.refreshAvailableAIModels();
+    expect(manifestAttempt).toBe(2);
 
     // Re-grant consent with valid token, verify picker loads cleanly, then verify Replace blocks inference mid-reset
     await credentials.setOAuthSession?.({

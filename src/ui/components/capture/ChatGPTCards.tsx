@@ -207,8 +207,9 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
     event.preventDefault?.();
     const target = props.models[nextIdx];
     if (!target) return;
-    if (target.id !== props.selectedModel) {
-      hapticSelection();
+    const isSpace = event.key === ' ' || event.key === 'Spacebar';
+    if (isSpace || target.id !== props.selectedModel) {
+      if (target.id !== props.selectedModel) hapticSelection();
       props.onSelectModel(target.id);
     }
     const node = modelRadioRefs.current[nextIdx] as { focus?: () => void } | null | undefined;

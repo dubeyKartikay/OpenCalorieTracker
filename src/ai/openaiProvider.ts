@@ -95,7 +95,7 @@ function parseTimestampMs(value: unknown, nowMs: number): number | undefined {
       if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
       ms = numeric > 1e12 ? numeric : numeric * 1000;
     } else {
-      const datePrefix = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed)?.[1];
+      const datePrefix = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/i.exec(trimmed)?.[1];
       if (datePrefix) {
         if (!isValidCalendarIsoDate(datePrefix)) return undefined;
         if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
@@ -167,8 +167,7 @@ function filterFreshModels(
       : !item.invalidTimestamp;
 
   if (dated.length === 0) {
-    const validUndated = candidates.filter(item => !item.invalidTimestamp);
-    return (validUndated.length > 0 ? validUndated : candidates).map(item => item.option);
+    return candidates.filter(item => !item.invalidTimestamp).map(item => item.option);
   }
 
   const hasFreshDated = dated.some(item => item.option.createdAtMs! >= cutoffMs);
@@ -214,7 +213,7 @@ export function parseOpenAIModelCatalog(
       if (!raw || typeof raw !== 'object') continue;
       const entry = raw as Record<string, unknown>;
       const id = asTrimmedString(entry.slug) ?? asTrimmedString(entry.id);
-      if (!id || seen.has(id) || LEGACY_RETIRED_AI_MODELS.has(id) || hidden.has(id.toLowerCase())) continue;
+      if (!id || seen.has(id) || LEGACY_RETIRED_AI_MODELS.has(id) || hidden.has(id.toLowerCase()) || manifestNonVisionModels.has(id.toLowerCase())) continue;
       if (asTrimmedString(entry.visibility) !== 'list') continue;
       if (entry.supported_in_api === false) continue;
       const inputModalities = asStringArray(entry.input_modalities);

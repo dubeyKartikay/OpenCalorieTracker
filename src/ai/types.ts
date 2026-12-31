@@ -37,9 +37,6 @@ export function modelSupportsVision(
   knownModels?: readonly AIModelOption[],
   manifest?: AIModelManifest | null,
 ): boolean {
-  const known = knownModels?.find(option => option.id === modelId)
-    ?? AI_MODEL_OPTIONS.find(option => option.id === modelId);
-  if (known) return known.supportsVision;
   const trimmed = modelId.trim();
   if (!trimmed || NON_VISION_MODEL_PATTERN.test(trimmed)) return false;
   const lower = trimmed.toLowerCase();
@@ -47,6 +44,9 @@ export function modelSupportsVision(
   if (activeManifest.non_vision_models.some(id => id.toLowerCase() === lower)) {
     return false;
   }
+  const known = knownModels?.find(option => option.id === modelId)
+    ?? AI_MODEL_OPTIONS.find(option => option.id === modelId);
+  if (known) return known.supportsVision;
   if (activeManifest.vision_models.some(id => id.toLowerCase() === lower)) {
     return true;
   }

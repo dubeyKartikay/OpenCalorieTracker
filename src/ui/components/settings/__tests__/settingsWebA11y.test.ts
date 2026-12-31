@@ -16,11 +16,31 @@ const { renderToStaticMarkup } = require('react-dom/server') as {
   renderToStaticMarkup: (element: React.ReactElement) => string;
 };
 
+const { capturedRadioPressables } = vi.hoisted(() => ({
+  capturedRadioPressables: [] as {
+    ref?: ((node: unknown) => void) | undefined;
+    onKeyDown?: ((e: { key: string; preventDefault: () => void }) => void) | undefined;
+    accessibilityLabel?: string | undefined;
+  }[],
+}));
+
 vi.mock('react-native', () => {
   const localRequire = createRequire(import.meta.url);
   const rnw = localRequire('react-native-web') as Record<string, unknown>;
+  const OriginalPressable = rnw.Pressable as React.ComponentType<Record<string, unknown>>;
+  const SpyPressable = React.forwardRef<unknown, Record<string, unknown>>(function SpyPressable(props, ref) {
+    if (props.accessibilityRole === 'radio' && typeof props.onKeyDown === 'function') {
+      capturedRadioPressables.push({
+        ref: typeof ref === 'function' ? ref : undefined,
+        onKeyDown: props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void,
+        accessibilityLabel: typeof props.accessibilityLabel === 'string' ? props.accessibilityLabel : undefined,
+      });
+    }
+    return React.createElement(OriginalPressable, { ...props, ref });
+  });
   return {
     ...rnw,
+    Pressable: SpyPressable,
     Platform: { ...(rnw.Platform as Record<string, unknown>), OS: 'web' },
   };
 });
@@ -456,5 +476,49 @@ describe('Settings Web ARIA output', () => {
       }),
     );
     expect(emptyPinnedHtml).toContain('Use automatic model selection');
+
+    // Exercise actual rendered radio onKeyDown wiring, Space pinning on checked Auto model, and focus movement
+    capturedRadioPressables.length = 0;
+    const selectedModels: string[] = [];
+    const focusSpies = [vi.fn(), vi.fn(), vi.fn()];
+    renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [
+          { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', description: 'Flagship', supportsVision: true },
+          { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', description: 'Everyday', supportsVision: true },
+          { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', description: 'Previous flagship', supportsVision: true },
+        ],
+        selectedModel: 'gpt-6.2-sol',
+        modelPinnedByUser: false,
+        modelsState: 'loaded',
+        onSelectModel: id => selectedModels.push(id),
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(capturedRadioPressables).toHaveLength(3);
+    capturedRadioPressables[0]!.ref?.({ focus: focusSpies[0] });
+    capturedRadioPressables[1]!.ref?.({ focus: focusSpies[1] });
+    capturedRadioPressables[2]!.ref?.({ focus: focusSpies[2] });
+    const preventDefault = vi.fn();
+    // Space on already-selected Auto model still calls onSelectModel to pin it
+    capturedRadioPressables[1]!.onKeyDown?.({ key: ' ', preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(selectedModels).toEqual(['gpt-6.2-sol']);
+    expect(focusSpies[1]).toHaveBeenCalledTimes(1);
+    // ArrowUp moves selection and focus to index 0
+    capturedRadioPressables[1]!.onKeyDown?.({ key: 'ArrowUp', preventDefault });
+    expect(selectedModels).toEqual(['gpt-6.2-sol', 'gpt-6.3-astra']);
+    expect(focusSpies[0]).toHaveBeenCalledTimes(1);
+    // End moves selection and focus to last card (index 2)
+    capturedRadioPressables[0]!.onKeyDown?.({ key: 'End', preventDefault });
+    expect(selectedModels).toEqual(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra']);
+    expect(focusSpies[2]).toHaveBeenCalledTimes(1);
   });
 });
