@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { SearchOptions, SearchCandidate } from '../catalog/types';
 import type { NutrientAggregate, Quantity } from '../domain';
+import { BUNDLED_AI_MODEL_MANIFEST, type AIModelManifest } from './modelManifest';
 import type * as schemas from './schemas';
 
 export type AIAuthMode = 'disconnected' | 'chatgpt_oauth' | 'api_key';
@@ -11,7 +12,13 @@ export type DraftActivity =
   | { kind: 'calculate'; tool?: 'set_draft'; nutrients: NutrientAggregate['nutrients']; count: number; estimated: number }
   | { kind: 'verify'; count: number };
 export type DraftTurn = { text: string; activity: DraftActivity[]; elapsedMs: number };
-export interface AIModelOption { id: string; label: string; supportsVision: boolean }
+export interface AIModelOption {
+  id: string;
+  label: string;
+  description?: string | undefined;
+  supportsVision: boolean;
+  createdAtMs?: number | undefined;
+}
 /** Fallback defaults when offline or disconnected before the account's live /v1/models catalog loads. */
 export const AI_MODEL_OPTIONS: readonly AIModelOption[] = [
   { id: 'gpt-6-luna', label: 'GPT-6 Luna', supportsVision: true },
@@ -34,16 +41,107 @@ export function modelSupportsVision(modelId: string, knownModels?: readonly AIMo
   return DOCUMENTED_VISION_MODEL_PATTERN.test(trimmed);
 }
 
-const PREFERRED_MODEL_ORDER = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-astra'] as const;
+const DEFAULT_PREFERRED_TIERS = ['terra', 'sol', 'luna', 'mini', 'nano'] as const;
+const DEFAULT_DEPRIORITIZED_TIERS = ['astra', 'pro', 'max', 'codex', 'deep-research'] as const;
+const EFFICIENT_DESCRIPTION_HINT = /\b(?:efficient|fast|lightweight|everyday|cost[- ]effective|visual|quick)\b/i;
+const HEAVY_DESCRIPTION_HINT = /\b(?:most capable|flagship|frontier|complex|deep research|heavy)\b/i;
 
-export function pickPreferredAIModel(models: readonly AIModelOption[], currentModel?: string): string {
-  if (currentModel && !LEGACY_RETIRED_AI_MODELS.has(currentModel) && models.some(option => option.id === currentModel)) {
+function matchesTier(modelId: string, tier: string): boolean {
+  const lowerId = modelId.toLowerCase();
+  const lowerTier = tier.toLowerCase();
+  if (lowerId === lowerTier || lowerId.endsWith(`-${lowerTier}`)) return true;
+  if (lowerTier.includes('-')) return lowerId.includes(lowerTier);
+  return lowerId.split('-').includes(lowerTier);
+}
+
+function parseModelVersionScore(modelId: string): number {
+  const gptMatch = /^gpt-(\d+)(?:\.(\d+))?/i.exec(modelId);
+  if (gptMatch) {
+    const major = Number(gptMatch[1]);
+    const minor = gptMatch[2] ? Number(gptMatch[2]) : 0;
+    return major * 100 + minor;
+  }
+  const oMatch = /^o(\d+)/i.exec(modelId);
+  if (oMatch) return Number(oMatch[1]) * 10;
+  return 0;
+}
+
+function scoreModelForDefault(
+  option: AIModelOption,
+  preferredTiers: readonly string[],
+  deprioritizedTiers: readonly string[],
+): number {
+  let tierScore = 20;
+  if (deprioritizedTiers.some(tier => matchesTier(option.id, tier))) {
+    tierScore = -100;
+  } else {
+    const preferredIdx = preferredTiers.findIndex(tier => matchesTier(option.id, tier));
+    if (preferredIdx >= 0) {
+      tierScore = 100 - preferredIdx * 10;
+    } else if (option.description) {
+      if (EFFICIENT_DESCRIPTION_HINT.test(option.description)) tierScore += 15;
+      if (HEAVY_DESCRIPTION_HINT.test(option.description)) tierScore -= 25;
+    }
+  }
+  return tierScore;
+}
+
+export function pickPreferredAIModel(
+  models: readonly AIModelOption[],
+  currentModel?: string,
+  manifest?: AIModelManifest | null,
+): string {
+  const activeManifest = manifest ?? BUNDLED_AI_MODEL_MANIFEST;
+  const hidden = new Set(activeManifest.hidden_models.map(id => id.toLowerCase()));
+  const visionModels = models.filter(option => option.supportsVision && !hidden.has(option.id.toLowerCase()));
+  const pool = visionModels.length > 0
+    ? visionModels
+    : models.filter(option => !hidden.has(option.id.toLowerCase()));
+  if (pool.length === 0) return DEFAULT_AI_MODEL;
+
+  if (
+    currentModel
+    && !LEGACY_RETIRED_AI_MODELS.has(currentModel)
+    && !hidden.has(currentModel.toLowerCase())
+    && pool.some(option => option.id === currentModel)
+  ) {
     return currentModel;
   }
-  for (const preferred of PREFERRED_MODEL_ORDER) {
-    if (models.some(option => option.id === preferred)) return preferred;
+
+  for (const preferred of activeManifest.preferred_models) {
+    if (pool.some(option => option.id === preferred)) return preferred;
   }
-  return models.find(option => option.supportsVision)?.id ?? models[0]?.id ?? DEFAULT_AI_MODEL;
+
+  const preferredTiers = activeManifest.preferred_tiers.length > 0
+    ? activeManifest.preferred_tiers
+    : DEFAULT_PREFERRED_TIERS;
+  const deprioritizedTiers = activeManifest.deprioritized_tiers.length > 0
+    ? activeManifest.deprioritized_tiers
+    : DEFAULT_DEPRIORITIZED_TIERS;
+
+  let best = pool[0]!;
+  let bestTierScore = scoreModelForDefault(best, preferredTiers, deprioritizedTiers);
+  let bestVersion = parseModelVersionScore(best.id);
+  let bestCreated = best.createdAtMs ?? 0;
+
+  for (let i = 1; i < pool.length; i += 1) {
+    const candidate = pool[i]!;
+    const tierScore = scoreModelForDefault(candidate, preferredTiers, deprioritizedTiers);
+    const version = parseModelVersionScore(candidate.id);
+    const created = candidate.createdAtMs ?? 0;
+    const isBetter =
+      tierScore > bestTierScore
+      || (tierScore === bestTierScore && version > bestVersion)
+      || (tierScore === bestTierScore && version === bestVersion && created > bestCreated);
+    if (isBetter) {
+      best = candidate;
+      bestTierScore = tierScore;
+      bestVersion = version;
+      bestCreated = created;
+    }
+  }
+
+  return best.id;
 }
 export type AIErrorCode = 'not_connected' | 'timeout' | 'network' | 'quota_exhausted' | 'auth_expired' | 'plan_ineligible' | 'refusal' | 'malformed_output' | 'unsupported_media';
 const messages: Record<AIErrorCode, string> = {

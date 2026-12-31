@@ -9,8 +9,8 @@ import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
 import { BarcodeResolver, parseNutritionLabelText } from '../barcode';
 import type { BarcodeResolution } from '../barcode';
-import { AIError, AI_MODEL_OPTIONS, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, reviseMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
-import type { AIAuthMode, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, DraftActivity, DraftTurn, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
+import { AIError, AI_MODEL_OPTIONS, BUNDLED_AI_MODEL_MANIFEST, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, reviseMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
+import type { AIAuthMode, AIModelManifest, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, DraftActivity, DraftTurn, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
 import { DEFAULT_BUNDLED_PACKS, DEPRECATED_STARTER_PACK_ID } from './bundledPacks';
 import { createMemoryCredentialStore, maskSecretKey } from './credentials';
 import type { CredentialStore, OAuthSession } from './credentials';
@@ -104,6 +104,8 @@ export interface ControllerDependencies {
   waitForOAuthForeground?: (signal: AbortSignal) => Promise<void>;
   pkceCrypto?: PkceCryptoProvider | null;
   aiFetch?: typeof globalThis.fetch | undefined;
+  aiModelManifestFetch?: typeof globalThis.fetch | undefined;
+  aiModelManifestUrl?: string | undefined;
   water?: WaterRepo;
   healthSync?: HealthSyncRepo;
   photoDrafts?: PhotoDraftRepo;
@@ -133,6 +135,7 @@ const preferencesSchema = z.strictObject({
   energyUnit: z.enum(['kcal', 'kJ']).default('kcal'), weightUnit: z.enum(['kg', 'lb']).default('kg'),
   mealSections: z.array(z.string().trim().min(1)).min(1).default(() => [...MEALS]),
   allowLiveOffLookup: z.boolean().default(false), aiModel: z.string().trim().min(1).default(DEFAULT_AI_MODEL),
+  aiModelPinnedByUser: z.boolean().default(false),
   aiConsentAccepted: z.boolean().default(false),
   leadMetric: z.enum(['calories', 'protein', 'fiber', 'water']).default('calories'),
   healthNutritionWriteEnabled: z.boolean().default(false),
@@ -212,10 +215,12 @@ export class AppController {
   private activeOAuthCallbackCancel: (() => void) | null = null;
   private confirmingDraft: Promise<DiaryEntrySnapshot[]> | null = null;
   private refreshingOAuth: { gen: number; promise: Promise<string | null> } | null = null;
+  private static readonly AI_MODEL_MANIFEST_TTL_MS = 6 * 60 * 60 * 1000;
   private modelFetchAttempt = 0;
   private availableModelsCache: { gen: number; models: AIModelOption[] } | null = null;
   private modelsCatalogState: { gen: number; status: AIModelsCatalogState; error: string | null } | null = null;
   private fetchingModels: { gen: number; requestId: number; promise: Promise<AIModelOption[]> } | null = null;
+  private aiModelManifestCache: { manifest: AIModelManifest; fetchedAtMs: number } | null = null;
   private entryHealthChains = new Map<string, Promise<void>>();
   private activeDiaryOps = new Set<Promise<void>>();
   private closed = false;
@@ -1321,26 +1326,69 @@ export class AppController {
     }
     return { status: 'idle', error: null };
   }
-  private async reconcileAIModel(models: readonly AIModelOption[], expectedGen: number, expectedRequestId?: number): Promise<string | null> {
+  private getActiveAIModelManifest(): AIModelManifest {
+    return this.aiModelManifestCache?.manifest ?? BUNDLED_AI_MODEL_MANIFEST;
+  }
+  private async resolveAIModelManifest(options?: { force?: boolean | undefined; signal?: AbortSignal | undefined }): Promise<AIModelManifest> {
+    if (!this.deps.aiModelManifestFetch) return this.getActiveAIModelManifest();
+    const now = Date.now();
+    if (
+      !options?.force
+      && this.aiModelManifestCache
+      && now - this.aiModelManifestCache.fetchedAtMs < AppController.AI_MODEL_MANIFEST_TTL_MS
+    ) {
+      return this.aiModelManifestCache.manifest;
+    }
+    const fetched = await fetchAIModelManifest(
+      this.deps.aiModelManifestUrl ?? DEFAULT_AI_MODEL_MANIFEST_URL,
+      { fetch: this.deps.aiModelManifestFetch, signal: options?.signal },
+    );
+    if (fetched) {
+      this.aiModelManifestCache = { manifest: fetched, fetchedAtMs: Date.now() };
+      return fetched;
+    }
+    return this.getActiveAIModelManifest();
+  }
+  private async reconcileAIModel(
+    models: readonly AIModelOption[],
+    expectedGen: number,
+    expectedRequestId?: number,
+    manifest?: AIModelManifest,
+  ): Promise<string | null> {
     if (!models.length) return null;
     const isFresh = () =>
       this.pendingCredentialMutations === 0
       && this.credentialGeneration === expectedGen
       && (expectedRequestId === undefined || this.modelFetchAttempt === expectedRequestId);
     if (!isFresh()) return null;
+    const activeManifest = manifest ?? this.getActiveAIModelManifest();
     let updated = false;
     const resolved = await this.deps.userDb.withTransactionAsync(async tx => {
       if (!isFresh()) return null;
       const current = await readPreferences(tx);
-      if (models.some(option => option.id === current.aiModel)) return current.aiModel;
-      const next = pickPreferredAIModel(models, current.aiModel);
+      if (current.aiModelPinnedByUser && models.some(option => option.id === current.aiModel)) {
+        return current.aiModel;
+      }
+      const next = pickPreferredAIModel(models, undefined, activeManifest);
+      if (next === current.aiModel && !current.aiModelPinnedByUser) {
+        return current.aiModel;
+      }
       if (!isFresh()) return null;
+      const now = new Date().toISOString();
       await tx.runAsync(
         'INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at',
         'aiModel',
         JSON.stringify(next),
-        new Date().toISOString(),
+        now,
       );
+      if (current.aiModelPinnedByUser) {
+        await tx.runAsync(
+          'INSERT INTO preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at',
+          'aiModelPinnedByUser',
+          JSON.stringify(false),
+          now,
+        );
+      }
       updated = true;
       return next;
     });
@@ -1430,6 +1478,7 @@ export class AppController {
       let promise: Promise<AIModelOption[]> | undefined;
       promise = (async () => {
         try {
+          const manifestPromise = this.resolveAIModelManifest({ force: options?.force, signal: authAbortSignal });
           const models = await fetchOpenAIModelCatalog({
             getAccessToken: async signal => {
               if (
@@ -1472,12 +1521,14 @@ export class AppController {
               && this.modelFetchAttempt === requestId,
             authAbortSignal,
             fetch: this.deps.aiFetch,
+            manifest: manifestPromise,
           });
+          const resolvedManifest = await manifestPromise;
           if (this.pendingCredentialMutations === 0 && this.credentialGeneration === capturedGen && this.modelFetchAttempt === requestId) {
             if (models.length > 0) {
               this.availableModelsCache = { gen: capturedGen, models };
               this.modelsCatalogState = { gen: capturedGen, status: 'loaded', error: null };
-              await this.reconcileAIModel(models, capturedGen, requestId);
+              await this.reconcileAIModel(models, capturedGen, requestId, resolvedManifest);
               this.changed('ai');
               return [...models];
             }
@@ -1520,7 +1571,7 @@ export class AppController {
     const trimmed = model.trim();
     if (!trimmed) throw new Error('Choose a valid model.');
     if (LEGACY_RETIRED_AI_MODELS.has(trimmed)) throw new Error('This model has been retired. Choose a current model.');
-    await this.updatePreferences({ aiModel: trimmed });
+    await this.updatePreferences({ aiModel: trimmed, aiModelPinnedByUser: true });
   }
   async saveApiKey(apiKey: string): Promise<void> {
     const key = apiKey.trim(); if (!key) throw new Error('Enter an OpenAI API key');

@@ -670,14 +670,27 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await pendingSignOut;
   });
 
-  it('auto-upgrades retired GPT-5 preferences, loads live /v1/models, and clears cache on sign-out', async () => {
+  it('auto-upgrades retired GPT-5 preferences, loads live /v1/models with remote manifest defaults, and clears cache on sign-out', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 5 * 86_400;
+    const staleCreated = Math.floor(Date.now() / 1000) - 90 * 86_400;
     const aiFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
       models: [
-        { slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list', input_modalities: ['text', 'image'] },
-        { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list', input_modalities: ['text', 'image'] },
+        { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', description: 'Most capable flagship model.', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6.2-terra', display_name: 'GPT-6.2 Terra', description: 'Fast visual everyday model.', visibility: 'list', input_modalities: ['text', 'image'], created: recentCreated },
+        { slug: 'gpt-6-text-only', display_name: 'GPT-6 Text', visibility: 'list', input_modalities: ['text'], created: recentCreated },
+        { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6 Luna', visibility: 'list', input_modalities: ['text', 'image'], created: staleCreated },
       ],
     }));
-    const { app, credentials } = await open({ aiFetch, aiProviderFactory: undefined });
+    const aiModelManifestFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+      schema_version: 1,
+      max_model_age_days: 60,
+      preferred_models: ['gpt-6.2-terra'],
+      preferred_tiers: ['terra', 'sol', 'luna'],
+      deprioritized_tiers: ['astra', 'pro'],
+      hidden_models: [],
+      model_release_dates: {},
+    }));
+    const { app, credentials } = await open({ aiFetch, aiModelManifestFetch, aiProviderFactory: undefined });
     await app.deps.userDb.runAsync(
       "INSERT INTO preferences(key,value_json,updated_at) VALUES('aiModel','\"gpt-5-mini\"','2026-11-23')",
     );
@@ -687,21 +700,29 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     await app.setAIConsent(true);
     await credentials.setOAuthSession?.({ accessToken: 'oauth-live-token', clientId: 'oaiapp_live' });
     const models = await app.refreshAvailableAIModels();
-    expect(models.map(m => m.id)).toEqual(['gpt-6.1-terra', 'gpt-6.2-astra']);
-    // Current default gpt-6.2-sol was not in the account's live catalog, so controller auto-selected gpt-6.1-terra
+    // Non-vision (gpt-6-text-only) and >2 months old (gpt-5.6-luna) are excluded
+    expect(models.map(m => m.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-terra']);
+    // Unpinned default automatically picks the remote manifest's preferred model instead of flagship Astra
     expect(await app.getAIStatus()).toMatchObject({
       mode: 'chatgpt_oauth',
-      model: 'gpt-6.1-terra',
+      model: 'gpt-6.2-terra',
       modelsState: 'loaded',
       modelsError: null,
       models: [
-        { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', supportsVision: true },
-        { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', supportsVision: true },
+        { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', description: 'Most capable flagship model.', supportsVision: true },
+        { id: 'gpt-6.2-terra', label: 'GPT-6.2 Terra', description: 'Fast visual everyday model.', supportsVision: true },
       ],
     });
     // Cached per credential generation
     await app.refreshAvailableAIModels();
     expect(aiFetch).toHaveBeenCalledTimes(1);
+    expect(aiModelManifestFetch).toHaveBeenCalledTimes(1);
+
+    // Explicitly pinning Astra preserves the user's choice across forced refreshes
+    await app.setAIModel('gpt-6.3-astra');
+    expect((await app.getPreferences()).aiModelPinnedByUser).toBe(true);
+    await app.refreshAvailableAIModels({ force: true });
+    expect((await app.getPreferences()).aiModel).toBe('gpt-6.3-astra');
 
     // Same-mode credential switch advances credentialGeneration and invalidates cache
     const genBefore = (await app.getAIStatus()).credentialGeneration;

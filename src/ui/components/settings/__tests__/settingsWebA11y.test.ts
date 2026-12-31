@@ -8,6 +8,7 @@ import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
 import { PacksSection } from '../PacksSection';
 import { TargetsSection } from '../TargetsSection';
+import { ChatGPTConnectionCard } from '../../capture/ChatGPTCards';
 import { NumericEditor } from '../../doop/InlineKeypad';
 
 const require = createRequire(import.meta.url);
@@ -263,6 +264,7 @@ describe('Settings Web ARIA output', () => {
       healthWeightReadEnabled: false,
       allowLiveOffLookup: false,
       aiModel: 'gpt-4.1-mini',
+      aiModelPinnedByUser: false,
       aiConsentAccepted: false,
       packCatalogUrl: null,
       dismissedBundledPackIds: [],
@@ -350,6 +352,7 @@ describe('Settings Web ARIA output', () => {
       healthWeightReadEnabled: false,
       allowLiveOffLookup: false,
       aiModel: 'gpt-4.1-mini',
+      aiModelPinnedByUser: false,
       aiConsentAccepted: false,
       packCatalogUrl: 'http://legacy.lan:8787/packs-catalog.v1.json',
       dismissedBundledPackIds: [],
@@ -370,5 +373,47 @@ describe('Settings Web ARIA output', () => {
     );
     expect(httpsHtml).toContain('packs.example.com');
     expect(httpsHtml).not.toContain('Custom food pack catalogs require HTTPS');
+  });
+
+  it('renders ChatGPTConnectionCard model picker as description cards with OCT bridge copy', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ChatGPTConnectionCard, {
+        mode: 'chatgpt_oauth',
+        statusLabel: 'Connected',
+        consentChecked: true,
+        onToggleConsent: () => undefined,
+        onConnectChatGPT: () => undefined,
+        connectingOAuth: false,
+        onSaveApiKey: () => undefined,
+        models: [
+          {
+            id: 'gpt-6.3-astra',
+            label: 'GPT-6.3-Astra',
+            description: 'Our most capable flagship model for complex reasoning.',
+            supportsVision: true,
+          },
+          {
+            id: 'gpt-6.2-sol',
+            label: 'GPT-6.2-Sol',
+            description: 'Fast, cost-effective everyday model.',
+            supportsVision: true,
+          },
+        ],
+        selectedModel: 'gpt-6.2-sol',
+        modelsState: 'loaded',
+        onSelectModel: () => undefined,
+        onDisconnect: () => undefined,
+      }),
+    );
+    expect(html).toContain('>OCT<');
+    expect(html).not.toContain('>DOOP<');
+    expect(html).toContain('GPT-6.3-Astra');
+    expect(html).toContain('Our most capable flagship model for complex reasoning.');
+    expect(html).toContain('GPT-6.2-Sol');
+    expect(html).toContain('Fast, cost-effective everyday model.');
+    expect(html.match(/<[^>]+aria-label="GPT-6\.2-Sol\. Fast, cost-effective everyday model\."[^>]+>/)?.[0])
+      .toContain('aria-checked="true"');
+    expect(html.match(/<[^>]+aria-label="GPT-6\.3-Astra\. Our most capable flagship model for complex reasoning\."[^>]+>/)?.[0])
+      .toContain('aria-checked="false"');
   });
 });

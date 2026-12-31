@@ -8,6 +8,7 @@ import { DoopIcon, type DoopIconName } from '../DoopIcons';
 export interface AIModelChoice {
   id: string;
   label: string;
+  description?: string | undefined;
   supportsVision: boolean;
 }
 
@@ -38,7 +39,7 @@ const TRUST_ITEMS: readonly { icon: DoopIconName; label: string }[] = [
   { icon: 'info', label: 'Meal input & matching foods sent · diary local' },
 ];
 
-/** Live OpenAI Bridge SVG circuit: DOOP ——— OPENAI. */
+/** Live OpenAI Bridge SVG circuit: OCT ——— OPENAI. */
 function OpenAIBridgeCircuit({
   mode,
   consentChecked,
@@ -83,7 +84,7 @@ function OpenAIBridgeCircuit({
       style={styles.circuitWrap}
     >
       <Svg viewBox="0 0 320 74" width="100%" height={74} {...(Platform.OS === 'web' ? {} : { accessible: false })}>
-        {/* Left DOOP node */}
+        {/* Left OCT node */}
         <Circle
           cx={32}
           cy={40}
@@ -101,7 +102,7 @@ function OpenAIBridgeCircuit({
           fontWeight="800"
           fontFamily={fontFamily.extrabold}
         >
-          DOOP
+          OCT
         </SvgText>
 
         {/* Bridge line */}
@@ -257,44 +258,47 @@ export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
                 ) : null}
               </View>
             ) : (
-              props.models.map((item, idx) => {
-                const selected = item.id === props.selectedModel;
-                const isLast = idx === props.models.length - 1;
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: selected, disabled: props.busy }}
-                    disabled={props.busy}
-                    onPress={() => {
-                      if (!selected) hapticSelection();
-                      props.onSelectModel(item.id);
-                    }}
-                    style={({ pressed }) => [
-                      styles.modelRow,
-                      isLast && styles.modelRowLast,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.modelLabel, selected && styles.modelLabelSelected]}
+              <View style={styles.modelList}>
+                {props.models.map(item => {
+                  const selected = item.id === props.selectedModel;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected, disabled: props.busy }}
+                      aria-checked={selected}
+                      accessibilityLabel={item.description ? `${item.label}. ${item.description}` : item.label}
+                      disabled={props.busy}
+                      onPress={() => {
+                        if (!selected) hapticSelection();
+                        props.onSelectModel(item.id);
+                      }}
+                      style={({ pressed }) => [
+                        styles.modelCard,
+                        selected && styles.modelCardSelected,
+                        pressed && styles.pressed,
+                      ]}
                     >
-                      {item.label}
-                    </Text>
-                    <View style={styles.modelTrailing}>
-                      {item.supportsVision ? (
-                        <DoopIcon name="camera" size={14} color={colors.muted} />
+                      <View style={styles.modelCardHead}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.modelLabel, selected && styles.modelLabelSelected]}
+                        >
+                          {item.label}
+                        </Text>
+                        <View style={[styles.modelRadio, selected && styles.modelRadioSelected]}>
+                          {selected ? (
+                            <DoopIcon name="check" size={14} color={colors.onAccent} />
+                          ) : null}
+                        </View>
+                      </View>
+                      {item.description ? (
+                        <Text style={styles.modelDescription}>{item.description}</Text>
                       ) : null}
-                      {selected ? (
-                        <DoopIcon name="check" size={15} color={colors.accent} />
-                      ) : (
-                        <View style={{ width: 15 }} />
-                      )}
-                    </View>
-                  </Pressable>
-                );
-              })
+                    </Pressable>
+                  );
+                })}
+              </View>
             )}
           </View>
 
@@ -544,22 +548,33 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  modelRow: {
-    minHeight: 52,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.hairline,
+  modelList: {
+    gap: 10,
+    marginTop: 6,
+  },
+  modelCard: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: radius.r16,
+    borderWidth: 1.5,
+    borderColor: colors.hairline,
+    backgroundColor: colors.dock,
+    gap: 6,
+  },
+  modelCardSelected: {
+    backgroundColor: colors.surface,
+    borderColor: colors.accent,
+  },
+  modelCardHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-  },
-  modelRowLast: {
-    borderBottomWidth: 0,
+    gap: 12,
   },
   modelLabel: {
-    ...fontFace('semibold'),
-    fontSize: 15,
+    ...fontFace('bold'),
+    fontSize: 16,
+    letterSpacing: -0.25,
     color: colors.ink,
     flex: 1,
     minWidth: 0,
@@ -568,10 +583,24 @@ const styles = StyleSheet.create({
     ...fontFace('extrabold'),
     color: colors.accent,
   },
-  modelTrailing: {
-    flexDirection: 'row',
+  modelDescription: {
+    ...fontFace('medium'),
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: colors.muted,
+  },
+  modelRadio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: colors.border,
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+  },
+  modelRadioSelected: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accent,
   },
   actionsBar: {
     flexDirection: 'row',
