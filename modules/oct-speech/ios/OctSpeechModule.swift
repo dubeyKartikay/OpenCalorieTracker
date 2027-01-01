@@ -7,6 +7,8 @@ public final class OctSpeechModule: Module {
   private let audioEngine = AVAudioEngine()
   private let tapLock = NSLock()
   private var tapRequest: SFSpeechAudioBufferRecognitionRequest?
+  private var tapBuffering: Bool = false
+  private var pendingBuffers: [AVAudioPCMBuffer] = []
   private var tapSessionId: Int = 0
   private var tapListening: Bool = false
 
@@ -27,13 +29,23 @@ public final class OctSpeechModule: Module {
   private var taskStartedAt: TimeInterval = 0
   private var hadSpeechInTask: Bool = false
   private var consecutiveRapidEmptyErrors: Int = 0
-  private var consecutiveTransientErrors: Int = 0
+  private var consecutiveServiceErrors: Int = 0
 
   private var restartWorkItem: DispatchWorkItem?
   private var stopTimeoutWorkItem: DispatchWorkItem?
   private var observersInstalled: Bool = false
 
   private static let rapidEmptyWindowSeconds: TimeInterval = 0.6
+  private static let maxServiceRetries = 4
+  private static let maxPendingBuffers = 120
+
+  private enum SpeechErrorDisposition {
+    case silence
+    case onDeviceUnavailable
+    case taskDurationLimit
+    case transientService
+    case fatal
+  }
 
   public func definition() -> ModuleDefinition {
     Name("OctSpeech")
@@ -106,10 +118,6 @@ public final class OctSpeechModule: Module {
         }
 
         do {
-          let audioSession = AVAudioSession.sharedInstance()
-          try audioSession.setCategory(.record, mode: .measurement, options: [])
-          try audioSession.setActive(true)
-
           self.activeRecognizer = recognizer
           self.useOnDeviceForSession = recognizer.supportsOnDeviceRecognition && ((options?["preferOffline"] as? Bool) ?? true)
           self.sessionActive = true
@@ -119,26 +127,10 @@ public final class OctSpeechModule: Module {
           self.currentTaskTranscript = ""
           self.hadSpeechInTask = false
           self.consecutiveRapidEmptyErrors = 0
-          self.consecutiveTransientErrors = 0
+          self.consecutiveServiceErrors = 0
 
+          try self.configureAndStartAudioEngine(for: sessionId)
           self.startRecognitionTask(for: sessionId)
-
-          let inputNode = self.audioEngine.inputNode
-          let format = inputNode.outputFormat(forBus: 0)
-          inputNode.removeTap(onBus: 0)
-          inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self = self else { return }
-            self.tapLock.lock()
-            let activeRequest = (self.tapSessionId == sessionId && self.tapListening) ? self.tapRequest : nil
-            self.tapLock.unlock()
-            guard let request = activeRequest else { return }
-            request.append(buffer)
-            let level = Self.computeBufferLevel(buffer)
-            self.sendEvent("onSpeechVolume", ["level": level, "sessionId": sessionId])
-          }
-
-          self.audioEngine.prepare()
-          try self.audioEngine.start()
           self.sendEvent("onSpeechState", ["state": "listening", "sessionId": sessionId])
           promise.resolve(["sessionId": sessionId])
         } catch {
@@ -162,7 +154,7 @@ public final class OctSpeechModule: Module {
         self.clearRestartWorkItem()
         self.userStopped = true
         self.isListening = false
-        self.updateTapState(request: nil, sessionId: sessionId, listening: false)
+        self.updateTapState(request: nil, buffering: false, clearPending: true, sessionId: sessionId, listening: false)
         if self.audioEngine.isRunning {
           self.audioEngine.stop()
         }
@@ -225,6 +217,12 @@ public final class OctSpeechModule: Module {
     )
     NotificationCenter.default.addObserver(
       self,
+      selector: #selector(handleAudioEngineConfigurationChange(_:)),
+      name: .AVAudioEngineConfigurationChange,
+      object: audioEngine
+    )
+    NotificationCenter.default.addObserver(
+      self,
       selector: #selector(handleDidEnterBackground),
       name: UIApplication.didEnterBackgroundNotification,
       object: nil
@@ -235,6 +233,7 @@ public final class OctSpeechModule: Module {
     guard observersInstalled else { return }
     observersInstalled = false
     NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+    NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: audioEngine)
     NotificationCenter.default.removeObserver(self, name: UIApplication.didEnterBackgroundNotification, object: nil)
   }
 
@@ -251,6 +250,30 @@ public final class OctSpeechModule: Module {
     }
   }
 
+  @objc private func handleAudioEngineConfigurationChange(_ notification: Notification) {
+    DispatchQueue.main.async {
+      guard self.sessionActive, self.isListening, !self.userStopped else { return }
+      let sessionId = self.activeSessionId
+      self.clearRestartWorkItem()
+      self.commitCurrentTaskTranscript(for: sessionId)
+      self.finishCurrentTaskOnly()
+      // Format may have changed (e.g., Bluetooth/headset route switch); drop incompatible buffers and rebuild.
+      self.updateTapState(request: nil, buffering: false, clearPending: true, sessionId: sessionId, listening: true)
+      do {
+        try self.configureAndStartAudioEngine(for: sessionId)
+        self.startRecognitionTask(for: sessionId)
+      } catch {
+        self.sendEvent("onSpeechError", [
+          "code": (error as NSError).code,
+          "message": "Microphone input changed and could not be restored.",
+          "recoverable": false,
+          "sessionId": sessionId
+        ])
+        self.teardown(emitEnded: true)
+      }
+    }
+  }
+
   @objc private func handleDidEnterBackground() {
     DispatchQueue.main.async {
       guard self.sessionActive else { return }
@@ -259,11 +282,92 @@ public final class OctSpeechModule: Module {
     }
   }
 
-  private func updateTapState(request: SFSpeechAudioBufferRecognitionRequest?, sessionId: Int, listening: Bool) {
+  private func configureAndStartAudioEngine(for sessionId: Int) throws {
+    let audioSession = AVAudioSession.sharedInstance()
+    try audioSession.setCategory(.record, mode: .measurement, options: [])
+    try audioSession.setActive(true)
+
+    if audioEngine.isRunning {
+      audioEngine.stop()
+    }
+    let inputNode = audioEngine.inputNode
+    inputNode.removeTap(onBus: 0)
+    let format = inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0 && format.channelCount > 0 else {
+      throw NSError(
+        domain: AVFoundationErrorDomain,
+        code: -11800,
+        userInfo: [NSLocalizedDescriptionKey: "Microphone audio input is unavailable."]
+      )
+    }
+
+    inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+      guard let self = self else { return }
+      self.tapLock.lock()
+      let isCurrent = self.tapSessionId == sessionId && self.tapListening
+      let activeRequest = isCurrent ? self.tapRequest : nil
+      let shouldBuffer = isCurrent && activeRequest == nil && self.tapBuffering
+      if shouldBuffer, let copy = Self.copyPCMBuffer(buffer) {
+        if self.pendingBuffers.count >= Self.maxPendingBuffers {
+          self.pendingBuffers.removeFirst()
+        }
+        self.pendingBuffers.append(copy)
+      }
+      self.tapLock.unlock()
+
+      if let request = activeRequest {
+        request.append(buffer)
+      }
+      if isCurrent {
+        let level = Self.computeBufferLevel(buffer)
+        self.sendEvent("onSpeechVolume", ["level": level, "sessionId": sessionId])
+      }
+    }
+
+    audioEngine.prepare()
+    try audioEngine.start()
+  }
+
+  private func updateTapState(
+    request: SFSpeechAudioBufferRecognitionRequest?,
+    buffering: Bool,
+    clearPending: Bool,
+    sessionId: Int,
+    listening: Bool
+  ) {
     tapLock.lock()
     tapRequest = request
+    tapBuffering = buffering
+    if clearPending {
+      pendingBuffers.removeAll()
+    }
     tapSessionId = sessionId
     tapListening = listening
+    tapLock.unlock()
+  }
+
+  private func attachRequestAndReplayPending(_ request: SFSpeechAudioBufferRecognitionRequest, for sessionId: Int) {
+    // Drain initial handoff buffers outside the lock so the audio thread stays unblocked.
+    tapLock.lock()
+    let initialReplay = pendingBuffers
+    pendingBuffers.removeAll()
+    tapLock.unlock()
+
+    for buf in initialReplay {
+      request.append(buf)
+    }
+
+    // Atomically drain any buffer that arrived during replay and switch live tap delivery to `request`.
+    tapLock.lock()
+    let tailReplay = pendingBuffers
+    pendingBuffers.removeAll()
+    for buf in tailReplay {
+      request.append(buf)
+    }
+    tapRequest = request
+    tapBuffering = false
+    tapSessionId = sessionId
+    tapListening = true
     tapLock.unlock()
   }
 
@@ -298,6 +402,17 @@ public final class OctSpeechModule: Module {
     guard activeSessionId == sessionId, sessionActive, isListening, !userStopped else {
       return
     }
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+          AVAudioSession.sharedInstance().recordPermission == .granted else {
+      sendEvent("onSpeechError", [
+        "code": 1700,
+        "message": "Microphone and speech permissions are required for voice dictation.",
+        "recoverable": false,
+        "sessionId": sessionId
+      ])
+      teardown(emitEnded: true)
+      return
+    }
     guard let recognizer = activeRecognizer, recognizer.isAvailable else {
       sendEvent("onSpeechError", [
         "code": -1,
@@ -307,6 +422,21 @@ public final class OctSpeechModule: Module {
       ])
       teardown(emitEnded: true)
       return
+    }
+
+    if !audioEngine.isRunning {
+      do {
+        try configureAndStartAudioEngine(for: sessionId)
+      } catch {
+        sendEvent("onSpeechError", [
+          "code": (error as NSError).code,
+          "message": "Microphone audio input could not be restored.",
+          "recoverable": false,
+          "sessionId": sessionId
+        ])
+        teardown(emitEnded: true)
+        return
+      }
     }
 
     finishCurrentTaskOnly()
@@ -325,7 +455,7 @@ public final class OctSpeechModule: Module {
     currentTaskTranscript = ""
     hadSpeechInTask = false
     taskStartedAt = ProcessInfo.processInfo.systemUptime
-    updateTapState(request: request, sessionId: sessionId, listening: true)
+    attachRequestAndReplayPending(request, for: sessionId)
 
     recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
       DispatchQueue.main.async {
@@ -336,7 +466,7 @@ public final class OctSpeechModule: Module {
           if !transcript.isEmpty {
             self.hadSpeechInTask = true
             self.consecutiveRapidEmptyErrors = 0
-            self.consecutiveTransientErrors = 0
+            self.consecutiveServiceErrors = 0
             self.currentTaskTranscript = transcript
             if !result.isFinal {
               let cumulative = Self.mergeTranscript(self.committedTranscript, transcript)
@@ -350,7 +480,7 @@ public final class OctSpeechModule: Module {
             if self.userStopped || !self.sessionActive || !self.isListening {
               self.teardown(emitEnded: true)
             } else {
-              self.scheduleTaskRestart(for: sessionId, delay: 0.08)
+              self.scheduleTaskRestart(for: sessionId, delay: 0.05)
             }
             return
           }
@@ -367,39 +497,50 @@ public final class OctSpeechModule: Module {
 
           let nsError = error as NSError
           let elapsed = max(0, ProcessInfo.processInfo.systemUptime - self.taskStartedAt)
+          let disposition = self.classifyError(nsError, elapsed: elapsed)
 
-          // If on-device recognition failed before any speech arrived, retry with standard recognition.
-          if self.useOnDeviceForSession && !self.hadSpeechInTask && self.consecutiveTransientErrors == 0 {
-            self.useOnDeviceForSession = false
-            self.consecutiveTransientErrors += 1
-            self.scheduleTaskRestart(for: sessionId, delay: 0.15)
-            return
-          }
-
-          // Never auto-end dictation on silence, task duration limits, or transient service resets.
-          if Self.isSilenceOrNoSpeechError(nsError) {
+          switch disposition {
+          case .silence:
+            // Keep listening on the current backend; never auto-end on silence.
             let rapidEmpty = !self.hadSpeechInTask && elapsed < Self.rapidEmptyWindowSeconds
             self.consecutiveRapidEmptyErrors = rapidEmpty ? self.consecutiveRapidEmptyErrors + 1 : 0
-            self.consecutiveTransientErrors = 0
+            self.consecutiveServiceErrors = 0
             let delay: TimeInterval = !rapidEmpty
-              ? 0.12
+              ? 0.08
               : (self.consecutiveRapidEmptyErrors == 1 ? 0.25 : self.consecutiveRapidEmptyErrors == 2 ? 0.5 : 1.0)
             self.scheduleTaskRestart(for: sessionId, delay: delay)
             return
-          } else if Self.isTransientOrTimeoutError(nsError, elapsed: elapsed) {
-            let longRunReset = elapsed >= 20.0
-            self.consecutiveTransientErrors = longRunReset ? 0 : self.consecutiveTransientErrors + 1
-            let delay: TimeInterval = longRunReset
-              ? 0.1
-              : (self.consecutiveTransientErrors == 1 ? 0.25 : self.consecutiveTransientErrors == 2 ? 0.5 : 1.0)
-            self.scheduleTaskRestart(for: sessionId, delay: delay)
+
+          case .onDeviceUnavailable:
+            self.useOnDeviceForSession = false
+            self.consecutiveServiceErrors = 0
+            self.scheduleTaskRestart(for: sessionId, delay: 0.15)
             return
+
+          case .taskDurationLimit:
+            // Normal ~60s Apple speech task rollover; reset retry budget and continue seamlessly.
+            self.consecutiveServiceErrors = 0
+            self.scheduleTaskRestart(for: sessionId, delay: 0.05)
+            return
+
+          case .transientService:
+            self.consecutiveServiceErrors += 1
+            if self.consecutiveServiceErrors <= Self.maxServiceRetries {
+              let delay: TimeInterval = self.consecutiveServiceErrors == 1
+                ? 0.25
+                : (self.consecutiveServiceErrors == 2 ? 0.5 : 1.0)
+              self.scheduleTaskRestart(for: sessionId, delay: delay)
+              return
+            }
+
+          case .fatal:
+            break
           }
 
           self.sendEvent("onSpeechError", [
             "code": nsError.code,
             "message": error.localizedDescription,
-            "recoverable": true,
+            "recoverable": disposition != .fatal,
             "sessionId": sessionId
           ])
           self.teardown(emitEnded: true)
@@ -410,7 +551,8 @@ public final class OctSpeechModule: Module {
 
   private func scheduleTaskRestart(for sessionId: Int, delay: TimeInterval) {
     clearRestartWorkItem()
-    updateTapState(request: nil, sessionId: sessionId, listening: true)
+    // Buffer incoming audio frames during handoff so the start of the next phrase is never dropped.
+    updateTapState(request: nil, buffering: true, clearPending: false, sessionId: sessionId, listening: true)
     let item = DispatchWorkItem { [weak self] in
       guard let self = self, self.activeSessionId == sessionId, self.sessionActive, self.isListening, !self.userStopped else {
         return
@@ -434,8 +576,8 @@ public final class OctSpeechModule: Module {
     currentTaskTranscript = ""
     hadSpeechInTask = false
     consecutiveRapidEmptyErrors = 0
-    consecutiveTransientErrors = 0
-    updateTapState(request: nil, sessionId: 0, listening: false)
+    consecutiveServiceErrors = 0
+    updateTapState(request: nil, buffering: false, clearPending: true, sessionId: 0, listening: false)
     if audioEngine.isRunning {
       audioEngine.stop()
     }
@@ -453,20 +595,75 @@ public final class OctSpeechModule: Module {
     }
   }
 
-  private static func isSilenceOrNoSpeechError(_ error: NSError) -> Bool {
-    // kAFAssistantErrorDomain: 1110 = No speech detected, 203 = Retry / empty utterance
-    return error.code == 1110 || error.code == 203
+  private func classifyError(_ error: NSError, elapsed: TimeInterval) -> SpeechErrorDisposition {
+    if SFSpeechRecognizer.authorizationStatus() != .authorized ||
+       AVAudioSession.sharedInstance().recordPermission != .granted {
+      return .fatal
+    }
+
+    let domain = error.domain
+    let code = error.code
+
+    // Audio hardware / session failures are fatal regardless of elapsed duration.
+    if domain == AVFoundationErrorDomain || domain == NSOSStatusErrorDomain {
+      return .fatal
+    }
+
+    // Assistant / Speech framework authorization, disabled dictation, or hardware codes are fatal.
+    let fatalAssistantCodes: Set<Int> = [201, 1102, 1103, 1700]
+    if fatalAssistantCodes.contains(code) {
+      return .fatal
+    }
+
+    // Classify silence BEFORE on-device fallback so an ordinary pause never drops offline mode.
+    if code == 1110 || code == 203 {
+      return .silence
+    }
+
+    // If on-device recognition failed before producing any speech with a non-silence, non-fatal error,
+    // fall back to standard recognition once.
+    if useOnDeviceForSession && !hadSpeechInTask {
+      return .onDeviceUnavailable
+    }
+
+    let rolloverAndServiceCodes: Set<Int> = [209, 216, 301, 1100, 1101, 1107]
+    if domain == NSURLErrorDomain {
+      return .transientService
+    }
+    if rolloverAndServiceCodes.contains(code) {
+      return elapsed >= 20.0 ? .taskDurationLimit : .transientService
+    }
+
+    return .fatal
   }
 
-  private static func isTransientOrTimeoutError(_ error: NSError, elapsed: TimeInterval) -> Bool {
-    if elapsed >= 20.0 {
-      // Apple speech tasks hit an internal ~60s ceiling; restart seamlessly to continue dictating.
-      return true
+  private static func copyPCMBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    guard buffer.frameLength > 0,
+          let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {
+      return nil
     }
-    // Common transient SFSpeechRecognizer / Assistant error codes:
-    // 209, 216, 301 (canceled), 1100, 1101, 1107 (service connection reset).
-    let transientCodes: Set<Int> = [209, 216, 301, 1100, 1101, 1107]
-    return transientCodes.contains(error.code)
+    copy.frameLength = buffer.frameLength
+    let channelCount = Int(buffer.format.channelCount)
+    let frameCount = Int(buffer.frameLength)
+    if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
+      for ch in 0..<channelCount {
+        dst[ch].update(from: src[ch], count: frameCount)
+      }
+      return copy
+    }
+    if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
+      for ch in 0..<channelCount {
+        dst[ch].update(from: src[ch], count: frameCount)
+      }
+      return copy
+    }
+    if let src = buffer.int32ChannelData, let dst = copy.int32ChannelData {
+      for ch in 0..<channelCount {
+        dst[ch].update(from: src[ch], count: frameCount)
+      }
+      return copy
+    }
+    return nil
   }
 
   private static func cleanTranscript(_ text: String) -> String {

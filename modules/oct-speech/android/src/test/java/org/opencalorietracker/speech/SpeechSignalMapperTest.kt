@@ -45,31 +45,38 @@ class SpeechSignalMapperTest {
   }
 
   @Test
-  fun neverAutoEndsOnNormalOrRepeatedSilencePauses() {
+  fun neverAutoEndsOnNormalOrRepeatedSilencePausesAndPreservesErrorBudgets() {
     val normalPause = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_SPEECH_TIMEOUT,
       segmentDurationMs = 4500L,
+      becameReadyInSegment = true,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 2,
-      consecutiveTransientErrors = 1,
+      consecutiveRecognizerErrors = 2,
+      consecutiveNetworkErrors = 1,
       usingOnDevice = false,
       onDeviceAvailable = true,
+      usingSegmentedMode = true,
     )
     assertTrue(normalPause.shouldRestart)
-    assertEquals(120L, normalPause.delayMs)
+    assertEquals(0L, normalPause.delayMs)
     assertFalse(normalPause.recreateRecognizer)
+    assertFalse(normalPause.disableSegmentedMode)
     assertEquals(0, normalPause.nextRapidEmptyErrors)
-    assertEquals(0, normalPause.nextTransientErrors)
+    assertEquals(0, normalPause.nextRecognizerErrors)
+    assertEquals(1, normalPause.nextNetworkErrors)
 
-    // Even repeated rapid silence/no-match errors back off cleanly to 1s without auto-ending.
     val repeatedRapid = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_NO_MATCH,
       segmentDurationMs = 100L,
+      becameReadyInSegment = true,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 10,
-      consecutiveTransientErrors = 0,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = 0,
       usingOnDevice = false,
       onDeviceAvailable = false,
+      usingSegmentedMode = false,
     )
     assertTrue(repeatedRapid.shouldRestart)
     assertTrue(repeatedRapid.recreateRecognizer)
@@ -77,19 +84,58 @@ class SpeechSignalMapperTest {
   }
 
   @Test
-  fun keepsListeningAcrossRecognizerResetsWithCappedBackoff() {
-    val busy = SpeechSignalMapper.decideErrorRecovery(
-      code = SpeechSignalMapper.ERROR_RECOGNIZER_BUSY,
+  fun keepsRecognizerAndNetworkRetryBudgetsIndependentAndBoundsUnreadyFailures() {
+    // 4 recognizer-busy retries do not consume the network retry budget.
+    val firstNetworkAfterBusy = SpeechSignalMapper.decideErrorRecovery(
+      code = SpeechSignalMapper.ERROR_NETWORK,
       segmentDurationMs = 500L,
+      becameReadyInSegment = false,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 0,
-      consecutiveTransientErrors = 5,
-      usingOnDevice = true,
-      onDeviceAvailable = true,
+      consecutiveRecognizerErrors = 4,
+      consecutiveNetworkErrors = 0,
+      usingOnDevice = false,
+      onDeviceAvailable = false,
+      usingSegmentedMode = false,
     )
-    assertTrue(busy.shouldRestart)
-    assertTrue(busy.recreateRecognizer)
-    assertEquals(1_000L, busy.delayMs)
+    assertTrue(firstNetworkAfterBusy.shouldRestart)
+    assertEquals(4, firstNetworkAfterBusy.nextRecognizerErrors)
+    assertEquals(1, firstNetworkAfterBusy.nextNetworkErrors)
+
+    // Repeated unready ERROR_CLIENT failures eventually stop instead of looping forever.
+    val exhaustedRecognizer = SpeechSignalMapper.decideErrorRecovery(
+      code = SpeechSignalMapper.ERROR_CLIENT,
+      segmentDurationMs = 50L,
+      becameReadyInSegment = false,
+      hadSpeechInSegment = false,
+      consecutiveRapidEmptyErrors = 0,
+      consecutiveRecognizerErrors = SpeechSignalMapper.MAX_RECOGNIZER_ERRORS,
+      consecutiveNetworkErrors = 0,
+      usingOnDevice = false,
+      onDeviceAvailable = false,
+      usingSegmentedMode = false,
+    )
+    assertFalse(exhaustedRecognizer.shouldRestart)
+  }
+
+  @Test
+  fun fallsBackFromSegmentedModeWhenProviderFailsBeforeReady() {
+    val fallback = SpeechSignalMapper.decideErrorRecovery(
+      code = SpeechSignalMapper.ERROR_CLIENT,
+      segmentDurationMs = 50L,
+      becameReadyInSegment = false,
+      hadSpeechInSegment = false,
+      consecutiveRapidEmptyErrors = 0,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = 0,
+      usingOnDevice = false,
+      onDeviceAvailable = false,
+      usingSegmentedMode = true,
+    )
+    assertTrue(fallback.shouldRestart)
+    assertTrue(fallback.disableSegmentedMode)
+    assertTrue(fallback.recreateRecognizer)
+    assertEquals(0, fallback.nextRecognizerErrors)
   }
 
   @Test
@@ -97,25 +143,31 @@ class SpeechSignalMapperTest {
     val fallback = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_NETWORK,
       segmentDurationMs = 1500L,
+      becameReadyInSegment = true,
       hadSpeechInSegment = true,
       consecutiveRapidEmptyErrors = 0,
-      consecutiveTransientErrors = 0,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = 0,
       usingOnDevice = false,
       onDeviceAvailable = true,
+      usingSegmentedMode = false,
     )
     assertTrue(fallback.shouldRestart)
     assertTrue(fallback.recreateRecognizer)
     assertTrue(fallback.switchToOnDevice)
-    assertEquals(0, fallback.nextTransientErrors)
+    assertEquals(0, fallback.nextNetworkErrors)
 
     val exhausted = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_NETWORK,
       segmentDurationMs = 500L,
+      becameReadyInSegment = true,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 0,
-      consecutiveTransientErrors = SpeechSignalMapper.MAX_NETWORK_RETRIES,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = SpeechSignalMapper.MAX_NETWORK_RETRIES,
       usingOnDevice = false,
       onDeviceAvailable = false,
+      usingSegmentedMode = false,
     )
     assertFalse(exhausted.shouldRestart)
   }
@@ -125,22 +177,28 @@ class SpeechSignalMapperTest {
     val perm = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_INSUFFICIENT_PERMISSIONS,
       segmentDurationMs = 1000L,
+      becameReadyInSegment = false,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 0,
-      consecutiveTransientErrors = 0,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = 0,
       usingOnDevice = false,
       onDeviceAvailable = true,
+      usingSegmentedMode = true,
     )
     assertFalse(perm.shouldRestart)
 
     val audio = SpeechSignalMapper.decideErrorRecovery(
       code = SpeechSignalMapper.ERROR_AUDIO,
       segmentDurationMs = 1000L,
+      becameReadyInSegment = false,
       hadSpeechInSegment = false,
       consecutiveRapidEmptyErrors = 0,
-      consecutiveTransientErrors = 0,
+      consecutiveRecognizerErrors = 0,
+      consecutiveNetworkErrors = 0,
       usingOnDevice = false,
       onDeviceAvailable = true,
+      usingSegmentedMode = true,
     )
     assertFalse(audio.shouldRestart)
   }
