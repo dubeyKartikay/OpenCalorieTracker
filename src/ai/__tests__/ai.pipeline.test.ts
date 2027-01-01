@@ -236,6 +236,31 @@ describe('direct OpenAI Responses provider', () => {
 });
 
 describe('tool-driven meal drafts', () => {
+  it('limits online searches to three distinct eligible local queries and still permits an estimate', async () => {
+    const queries = ['Brand cake', 'Brand  CAKE', 'Brand wafer', 'Brand bar', 'Brand roll', 'user@example.com'];
+    const searchOff = vi.fn(async (_query: string) => []);
+    const completeWithTools = vi.fn<NonNullable<AIProvider['completeWithTools']>>();
+    const call = (name: string, args: unknown) => [{ type: 'function_call', name, call_id: generateId(), arguments: JSON.stringify(args) }];
+    completeWithTools.mockResolvedValueOnce(call('search_foods', { queries: queries.map(query => ({ query })) }));
+    for (let index = 1; index <= 5; index++) {
+      completeWithTools.mockResolvedValueOnce(call('search_open_food_facts', { query_ref: `query_${index}` }));
+    }
+    completeWithTools
+      .mockResolvedValueOnce(call('set_draft', {
+        items: [{ ...item({ query: 'Brand cake', display_name: 'Brand cake', amount: 50, unit: 'g' }), candidate_ref: null, food_form: 'other' }],
+        clarification_needs: [],
+      }))
+      .mockResolvedValueOnce(call('finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }));
+    const draft = await captureMealDraft({
+      provider: { ...provider(), completeWithTools }, meal: 'Snack', text: '50 g Brand cake',
+      catalog: { search: async () => ({ yours: [], database: [] }) }, searchOff,
+    });
+    const local = JSON.parse(String(completeWithTools.mock.calls[1]![0].history[1]?.output));
+    expect(local.results.at(-1)).not.toHaveProperty('query_ref');
+    expect(searchOff.mock.calls.map(([query]) => query)).toEqual(['Brand cake', 'Brand wafer', 'Brand bar']);
+    expect(draft.items[0]?.provenance_kind).toBe('ai_estimate');
+  });
+
   it.each(['api_key', 'chatgpt_oauth'] as const)('rejects the shake-to-powder substitution and publishes only the reviewed revision using %s', async authMode => {
     const candidate = (record: ReturnType<typeof food>): SearchCandidate => ({
       food: record, sourceLabel: 'Fixture catalog', bucket: 'database', packPriority: 0,

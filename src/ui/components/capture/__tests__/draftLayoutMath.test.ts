@@ -11,12 +11,22 @@ import {
   liveToolCount,
   promptWrapThreshold,
   reelMotion,
+  searchActivityLabel,
   shouldExpandPromptField,
   suggestDraft,
 } from '../draftLayoutMath';
 import { consumePendingMealInput, setPendingMealInput } from '../pendingMealInput';
 
 describe('draftLayoutMath', () => {
+  it('distinguishes Open Food Facts outages from empty and successful searches', () => {
+    const label = (candidates: string[], unavailable = false) => searchActivityLabel({
+      kind: 'search', tool: 'search_open_food_facts', rows: [{ query: 'cake', candidates, unavailable }],
+    }, true);
+    expect(label(['Cake'])).toEqual({ name: 'Open Food Facts', badge: '1 hit', unavailable: false });
+    expect(label([]).badge).toBe('0 hits');
+    expect(label([], true)).toMatchObject({ badge: 'unavailable', unavailable: true });
+  });
+
   it('builds unique sorted low/mid/high range presets', () => {
     expect(buildRangePresets({ min_g: 50, max_g: 80 })).toEqual([50, 65, 80]);
     expect(buildRangePresets({ min_g: 50, max_g: 150 })).toEqual([50, 100, 150]);

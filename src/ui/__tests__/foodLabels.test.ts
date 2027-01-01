@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SqlitePackAdapter } from '../../catalog/sqlitePackAdapter';
 import { foodRecordSchema } from '../../domain';
 import { buildFixturePack, meta, resources } from '../../storage/__tests__/fixtures';
-import { foodRowLabel, foodSource, packPrompt } from '../foodLabels';
+import { foodPackSource, foodRowLabel, foodSource, packPrompt } from '../foodLabels';
 import { decimalSeparator, energy, formatDraftNumber, parseDecimalInput } from '../format';
 
 const food = foodRecordSchema.parse({
@@ -34,6 +34,13 @@ describe('food result labels', () => {
       `Add McChicken Burger, McDonald’s India · 2022 guide, 173 g, ${energy(401)}, In Lunch`,
       `Add McChicken Burger, McDonald’s India · 2025 guide, 173 g, ${energy(397)}, In Lunch`,
     ]));
+  });
+
+  it('keeps live Open Food Facts attribution in draft and confirmed food details without an installed pack', () => {
+    const live = { ...food, source_pack_id: 'open-food-facts-live' };
+    for (const label of ['Open Food Facts', live.source_pack_id, undefined]) {
+      expect(foodPackSource(live, label)).toBe('Open Food Facts · ODbL-1.0');
+    }
   });
 
   it('uses the cuisine, custom brand or saved meal without exposing a pack ID', () => {

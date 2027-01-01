@@ -1,5 +1,4 @@
-import { foodBrand } from '../src/ui/foodLabels';
-import { packDisplayName } from '../src/catalog/packPresentation';
+import { foodBrand, foodPackSource } from '../src/ui/foodLabels';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -1303,7 +1302,7 @@ export default function FoodDetailScreen() {
       const portions = pricePortionCandidates(food, unique);
       const kind = kindOf(food);
       const packMeta = food.source_pack_id ? packs.find(item => item.pack_id === food.source_pack_id) : undefined;
-      const sourceName = kind === 'meal' ? 'Saved meal' : packMeta ? packDisplayName(packMeta.meta) : food.source_pack_id ? 'Food pack' : 'Your food';
+      const sourceName = kind === 'meal' ? 'Saved meal' : foodPackSource(food, packMeta?.meta.name) || 'Food pack';
 
       return {
         food,

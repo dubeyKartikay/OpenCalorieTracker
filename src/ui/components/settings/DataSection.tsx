@@ -33,6 +33,7 @@ function AirGapSchematic({
   healthPendingPermission,
   healthAvailable,
   barcodeOff,
+  aiProductSearch,
   aiLive,
   aiConsentOff,
 }: {
@@ -41,6 +42,7 @@ function AirGapSchematic({
   healthPendingPermission: boolean;
   healthAvailable: boolean;
   barcodeOff: boolean;
+  aiProductSearch: boolean;
   aiLive: boolean;
   aiConsentOff: boolean;
 }) {
@@ -65,10 +67,12 @@ function AirGapSchematic({
     },
     {
       y: 92,
-      active: barcodeOff,
+      active: barcodeOff || aiProductSearch,
       activeColor: colors.warning,
       title: 'Open Food Facts',
-      subtitle: barcodeOff ? 'Barcode lookup on' : 'Offline',
+      subtitle: aiProductSearch
+        ? barcodeOff ? 'Barcodes + AI search' : 'AI search on'
+        : barcodeOff ? 'Barcode lookup on' : 'Offline',
     },
     {
       y: 146,
@@ -272,6 +276,7 @@ export function DataSection({ preferences }: DataSectionProps) {
   const healthPendingPermission =
     available && ((healthWrite && !healthWriteGranted) || (healthRead && !healthReadGranted));
   const barcodeOff = preferences?.allowLiveOffLookup ?? false;
+  const aiProductSearch = preferences?.allowAIProductSearch ?? false;
   const aiHasCredentials = ai.value != null && ai.value.mode !== 'disconnected';
   const aiLive = aiHasCredentials && Boolean(ai.value?.consentAccepted);
   const aiConsentOff = aiHasCredentials && !ai.value?.consentAccepted;
@@ -387,6 +392,7 @@ export function DataSection({ preferences }: DataSectionProps) {
             healthPendingPermission={healthPendingPermission}
             healthAvailable={available}
             barcodeOff={barcodeOff}
+            aiProductSearch={aiProductSearch}
             aiLive={aiLive}
             aiConsentOff={aiConsentOff}
           />
@@ -419,7 +425,7 @@ export function DataSection({ preferences }: DataSectionProps) {
             />
           </FlatRow>
 
-          <FlatRow last>
+          <FlatRow>
             <Text style={styles.rowTitle}>Look up barcodes online</Text>
             <HardwareSwitch
               value={barcodeOff}
@@ -427,6 +433,23 @@ export function DataSection({ preferences }: DataSectionProps) {
               accessibilityLabel="Look up unknown barcodes on Open Food Facts"
               onValueChange={allowLiveOffLookup =>
                 void action.run(() => controller.updatePreferences({ allowLiveOffLookup }))
+              }
+            />
+          </FlatRow>
+
+          <FlatRow last>
+            <View style={styles.searchDescription}>
+              <Text style={styles.rowTitle}>AI product search</Text>
+              <Text style={styles.microText}>
+                When local matches fall short, AI can send brand and product names to Open Food Facts.
+              </Text>
+            </View>
+            <HardwareSwitch
+              value={aiProductSearch}
+              disabled={!preferences || action.busy}
+              accessibilityLabel="Allow AI to search Open Food Facts for unmatched products"
+              onValueChange={allowAIProductSearch =>
+                void action.run(() => controller.updatePreferences({ allowAIProductSearch }))
               }
             />
           </FlatRow>
@@ -814,6 +837,7 @@ const styles = StyleSheet.create({
     width: '100%',
     marginBottom: 6,
   },
+  searchDescription: { flex: 1, gap: 4 },
   rowTitle: {
     flexShrink: 1,
     ...fontFace('bold'),

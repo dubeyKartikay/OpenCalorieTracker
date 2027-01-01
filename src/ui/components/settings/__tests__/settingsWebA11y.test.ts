@@ -6,6 +6,7 @@ import { CalorieTickRuler } from '../CalorieTickRuler';
 import { MacroPresets } from '../MacroPresets';
 import { MACRO_PRESETS } from '../settingsMath';
 import { BarePill, HardwareSwitch } from '../shared';
+import { DataSection } from '../DataSection';
 import { PacksSection } from '../PacksSection';
 import { TargetsSection } from '../TargetsSection';
 import { ChatGPTConnectionCard, resolveModelRadioKeyIndex } from '../../capture/ChatGPTCards';
@@ -62,11 +63,15 @@ vi.mock('../../doop', () => ({
   NumericEditor: () => React.createElement('div', { 'data-testid': 'numeric-editor' }),
 }));
 
+vi.mock('expo-router', () => ({ Link: ({ children }: React.PropsWithChildren) => children }));
+
 vi.mock('expo-document-picker', () => ({
   getDocumentAsync: async () => ({ canceled: true, assets: [] }),
 }));
 
 vi.mock('../../../../app/AppRuntimeContext', () => ({
+  useHealthStatus: () => ({ value: null }),
+  useAIStatus: () => ({ value: null }),
   useAppRuntime: () => ({
     controller: {
       getDataResetGeneration: () => 0,
@@ -272,24 +277,35 @@ describe('Settings Web ARIA output', () => {
     expect(overrideHtml).toContain('Manual override 1,300 kcal (below 1,500 kcal guided minimum)');
   });
 
-  it('renders TargetsSection with a clear Daily calorie target switch, macro presets, and no redundant Use TDEE button', () => {
-    const basePreferences = {
-      onboardingCompleted: true,
-      ageConfirmed18Plus: true,
-      energyUnit: 'kcal' as const,
-      weightUnit: 'kg' as const,
-      leadMetric: 'calories' as const,
-      mealSections: ['Breakfast', 'Lunch', 'Dinner'],
-      healthNutritionWriteEnabled: false,
-      healthWeightReadEnabled: false,
-      allowLiveOffLookup: false,
-      aiModel: 'gpt-4.1-mini',
-      aiModelPinnedByUser: false,
-      aiConsentAccepted: false,
-      packCatalogUrl: null,
-      dismissedBundledPackIds: [],
-    };
+  const basePreferences = {
+    onboardingCompleted: true,
+    ageConfirmed18Plus: true,
+    energyUnit: 'kcal' as const,
+    weightUnit: 'kg' as const,
+    leadMetric: 'calories' as const,
+    mealSections: ['Breakfast', 'Lunch', 'Dinner'],
+    healthNutritionWriteEnabled: false,
+    healthWeightReadEnabled: false,
+    allowLiveOffLookup: false,
+    allowAIProductSearch: false,
+    aiModel: 'gpt-4.1-mini',
+    aiModelPinnedByUser: false,
+    aiConsentAccepted: false,
+    packCatalogUrl: null,
+    dismissedBundledPackIds: [],
+  };
 
+  it('discloses AI product searches separately from barcode lookup', () => {
+    const html = renderToStaticMarkup(React.createElement(DataSection, {
+      preferences: { ...basePreferences, allowAIProductSearch: true },
+    }));
+    expect(html).toContain('Open Food Facts, enabled, AI search on');
+    expect(html).toContain('AI can send brand and product names to Open Food Facts');
+    expect(html).toContain('Allow AI to search Open Food Facts for unmatched products');
+    expect(html).toContain('Look up unknown barcodes on Open Food Facts');
+  });
+
+  it('renders TargetsSection with a clear Daily calorie target switch, macro presets, and no redundant Use TDEE button', () => {
     const activeHtml = renderToStaticMarkup(
       React.createElement(TargetsSection, {
         goal: {
@@ -361,25 +377,10 @@ describe('Settings Web ARIA output', () => {
   });
 
   it('renders PacksSection with a clear HTTPS-required notice for legacy HTTP sources while keeping installed packs intact', () => {
-    const basePreferences = {
-      onboardingCompleted: true,
-      ageConfirmed18Plus: true,
-      energyUnit: 'kcal' as const,
-      weightUnit: 'kg' as const,
-      leadMetric: 'calories' as const,
-      mealSections: ['Breakfast', 'Lunch', 'Dinner'],
-      healthNutritionWriteEnabled: false,
-      healthWeightReadEnabled: false,
-      allowLiveOffLookup: false,
-      aiModel: 'gpt-4.1-mini',
-      aiModelPinnedByUser: false,
-      aiConsentAccepted: false,
-      packCatalogUrl: 'http://legacy.lan:8787/packs-catalog.v1.json',
-      dismissedBundledPackIds: [],
-    };
+    const legacyPreferences = { ...basePreferences, packCatalogUrl: 'http://legacy.lan:8787/packs-catalog.v1.json' };
 
     const legacyHtml = renderToStaticMarkup(
-      React.createElement(PacksSection, { preferences: basePreferences }),
+      React.createElement(PacksSection, { preferences: legacyPreferences }),
     );
     expect(legacyHtml).toContain('Home Kitchen Pack');
     expect(legacyHtml).toContain('legacy.lan:8787');

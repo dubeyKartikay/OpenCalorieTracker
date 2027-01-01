@@ -122,8 +122,9 @@ foods_fts     VIRTUAL TABLE USING fts5(name, brand, aliases, content='', tokeniz
 
 1. Typing searches the local catalog. **Log with AI** starts a tool loop with the meal text, photo, or both.
 2. `search_foods` searches the local food catalog and returns candidate references with their serving units, nutrition, and provenance. The model can refine the searches and choose food records.
-3. `set_draft` lets the model add, replace, and remove rows in an in-memory draft. The app validates candidate references and units, then calculates and returns nutrients for the chosen portions. The model can also propose foods explicitly marked as estimates.
-4. `finalize_draft` accepts the latest calculated revision after the model reviews it and supplies choices for each material uncertainty it flagged. The user sees up to two questions above the draft and can choose an answer or keep the current estimate. The user confirms the diary and library writes. The loop permits up to eight model requests and 75 seconds per capture.
+3. **Settings → Data → Connections → AI product search** enables `search_open_food_facts` independently of barcode lookup. It defaults to off. If local matches fall short, the model can repeat a previous product query directly against Open Food Facts. The app sends the search terms and filters out listings with incomplete nutrition. It allows up to three distinct online queries per capture and ten per minute across captures. If the service is unavailable or no product fits, the model can draft a labelled estimate.
+4. `set_draft` lets the model add, replace, and remove rows in an in-memory draft. The app validates candidate references and units, then calculates and returns nutrients for the chosen portions. The model can also propose foods explicitly marked as estimates.
+5. `finalize_draft` accepts the latest calculated revision after the model reviews it and supplies choices for each material uncertainty it flagged. The user sees up to two questions above the draft and can choose an answer or keep the current estimate. The user confirms the diary and library writes. The loop permits up to eight model requests and 75 seconds per capture.
 
 Tool calls and results stay in the client-held request history for the current capture. ChatGPT plan requests group the functions in the `meal_draft` namespace.
 

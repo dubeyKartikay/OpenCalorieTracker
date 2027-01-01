@@ -13,6 +13,7 @@ export function foodBrand(food: FoodRecord) {
 }
 
 export function foodPackSource(food: FoodRecord, sourceLabel?: string) {
+  if (food.source_pack_id === 'open-food-facts-live') return 'Open Food Facts · ODbL-1.0';
   const name = sourceLabel?.trim();
   if (!food.source_pack_id) return 'Your food';
   return name && name !== food.source_pack_id ? packDisplayName({ pack_id: food.source_pack_id, name }) : '';
