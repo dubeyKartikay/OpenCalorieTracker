@@ -7,7 +7,7 @@ import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraf
 import type { SqlDatabase } from '../storage';
 import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
-import { BarcodeResolver, parseNutritionLabelText } from '../barcode';
+import { BarcodeResolver, parseNutritionLabelText, searchOpenFoodFacts } from '../barcode';
 import type { BarcodeResolution } from '../barcode';
 import { AIError, AI_MODEL_OPTIONS, BUNDLED_AI_MODEL_MANIFEST, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, reviseMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
 import type { AIAuthMode, AIModelManifest, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, DraftActivity, DraftTurn, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
@@ -134,7 +134,8 @@ const preferencesSchema = z.strictObject({
   onboardingCompleted: z.boolean().default(false), ageConfirmed18Plus: z.boolean().default(false),
   energyUnit: z.enum(['kcal', 'kJ']).default('kcal'), weightUnit: z.enum(['kg', 'lb']).default('kg'),
   mealSections: z.array(z.string().trim().min(1)).min(1).default(() => [...MEALS]),
-  allowLiveOffLookup: z.boolean().default(false), aiModel: z.string().trim().min(1).default(DEFAULT_AI_MODEL),
+  allowLiveOffLookup: z.boolean().default(false), allowAIProductSearch: z.boolean().default(false),
+  aiModel: z.string().trim().min(1).default(DEFAULT_AI_MODEL),
   aiModelPinnedByUser: z.boolean().default(false),
   aiConsentAccepted: z.boolean().default(false),
   leadMetric: z.enum(['calories', 'protein', 'fiber', 'water']).default('calories'),
@@ -2191,7 +2192,15 @@ export class AppController {
         knownModels,
         fetch: this.deps.aiFetch,
       });
-    return { provider, model: effectiveModel, knownModels };
+    const searchOff = async (query: string, searchSignal: AbortSignal) => {
+      const current = await this.getPreferences();
+      if (!current.allowAIProductSearch || !current.aiConsentAccepted || !canSend() || searchSignal.aborted) {
+        throw new AIError('refusal');
+      }
+      const products = await searchOpenFoodFacts(query, { signal: searchSignal });
+      return products.map(product => product.food);
+    };
+    return { provider, model: effectiveModel, knownModels, ...(preferences.allowAIProductSearch ? { searchOff } : {}) };
   }
   async captureMealWithAI(input: DraftCaptureInput): Promise<MealDraftProposal> {
     const started = Date.now();

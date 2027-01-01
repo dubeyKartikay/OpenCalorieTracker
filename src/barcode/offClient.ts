@@ -8,7 +8,7 @@ export class OffLookupError extends Error {
     super(message); this.name = 'OffLookupError';
   }
 }
-export interface OffLookupOptions { fetchImpl?: typeof fetch; timeoutMs?: number; userAgent?: string }
+export interface OffLookupOptions { fetchImpl?: typeof fetch; timeoutMs?: number; userAgent?: string; signal?: AbortSignal }
 export const OFF_USER_AGENT = 'OpenCalorieTracker/0.1 (https://github.com/dubeyKartikay/OpenCalorieTracker)';
 const fields = 'code,product_name,brands,quantity,serving_size,serving_quantity,nutriments,nutrition_data_per';
 function object(value: unknown): Record<string, unknown> {
@@ -21,7 +21,7 @@ function number(value: unknown): number | null {
   return Number.isFinite(result) && result >= 0 ? result : null;
 }
 
-function mapProduct(value: unknown, normalized: NormalizedBarcode): OffProduct {
+function mapProduct(value: unknown, fallbackCode: string): OffProduct {
   const product = object(value);
   const nutriments = object(product.nutriments);
   const declaration = text(product.nutrition_data_per)?.toLowerCase().replace(/\s/g, '') ?? '';
@@ -49,7 +49,7 @@ function mapProduct(value: unknown, normalized: NormalizedBarcode): OffProduct {
   const positive = amount !== null && amount > 0 ? amount : null;
   const serving_g = positive !== null && (unit === 'g' || unit === 'kg') ? positive * (unit === 'kg' ? 1000 : 1) : null;
   const serving_ml = positive !== null && (unit === 'ml' || unit === 'cl' || unit === 'l') ? positive * (unit === 'l' ? 1000 : unit === 'cl' ? 10 : 1) : null;
-  const code = text(product.code) ?? lookupCode(normalized);
+  const code = text(product.code) ?? fallbackCode;
   const food = foodRecordSchema.safeParse({
     id: `off:${code}`, name: text(product.product_name) ?? `Open Food Facts ${code}`, brand: text(product.brands),
     prep_state: 'unknown', basis, serving_g, serving_ml,
@@ -75,28 +75,68 @@ function lookupCode(normalized: NormalizedBarcode): string {
   return normalized.rawCode.trim();
 }
 
-export async function fetchOpenFoodFactsProduct(normalized: NormalizedBarcode, options: OffLookupOptions = {}): Promise<OffProduct | null> {
+async function requestOff(url: string, options: OffLookupOptions): Promise<Record<string, unknown> | null> {
+  if (options.signal?.aborted) throw new OffLookupError('timeout', 'Open Food Facts lookup cancelled');
   const timeoutMs = options.timeoutMs ?? 8000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new OffLookupError('timeout', 'OFF timeout must be a positive finite duration');
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = () => controller.abort();
+  options.signal?.addEventListener('abort', abort, { once: true });
   const timeout = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new OffLookupError('timeout', 'Open Food Facts lookup cancelled')), { once: true });
     timer = setTimeout(() => { reject(new OffLookupError('timeout', 'Open Food Facts lookup timed out')); controller.abort(); }, timeoutMs);
   });
   try {
     return await Promise.race([timeout, (async () => {
-      const response = await (options.fetchImpl ?? fetch)(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(lookupCode(normalized))}.json?fields=${fields}`, {
+      const response = await (options.fetchImpl ?? fetch)(url, {
         headers: { 'User-Agent': options.userAgent ?? OFF_USER_AGENT }, signal: controller.signal,
       });
       if (response.status === 404) return null;
       if (!response.ok) throw new OffLookupError('http', `Open Food Facts HTTP ${response.status}`, response.status);
-      const body = object(await response.json());
-      if (body.status === 0) return null;
-      return mapProduct(body.product, normalized);
+      return object(await response.json());
     })()]);
   } catch (error) {
     if (error instanceof OffLookupError) throw error;
     if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw new OffLookupError('timeout', 'Open Food Facts lookup timed out');
     throw new OffLookupError('network', error instanceof Error ? error.message : 'Open Food Facts network lookup failed');
-  } finally { if (timer !== undefined) clearTimeout(timer); }
+  } finally {
+    options.signal?.removeEventListener('abort', abort);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function fetchOpenFoodFactsProduct(normalized: NormalizedBarcode, options: OffLookupOptions = {}): Promise<OffProduct | null> {
+  const code = lookupCode(normalized);
+  const body = await requestOff(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`, options);
+  return !body || body.status === 0 ? null : mapProduct(body.product, code);
+}
+
+// Full-text searches use the CGI endpoint. The v2 search endpoint only supports structured filters.
+// Keep a rolling budget across drafts without retaining any product names.
+const searchTimes: number[] = [];
+export async function searchOpenFoodFacts(query: string, options: OffLookupOptions = {}): Promise<OffProduct[]> {
+  const terms = query.trim().replace(/\s+/g, ' ');
+  if (!terms || terms.length > 160 || options.signal?.aborted) return [];
+  const now = Date.now();
+  while (searchTimes.length && searchTimes[0]! <= now - 60_000) searchTimes.shift();
+  if (searchTimes.length >= 10) throw new OffLookupError('http', 'Open Food Facts search limit reached', 429);
+  searchTimes.push(now);
+  const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(terms)}&search_simple=1&action=process&json=1&page_size=20&fields=${fields}`;
+  const body = await requestOff(url, { timeoutMs: 5000, ...options });
+  if (!Array.isArray(body?.products)) throw new OffLookupError('invalid_product', 'Invalid Open Food Facts search response');
+  const results = new Map<string, OffProduct>();
+  for (const row of body.products) {
+    const product = object(row);
+    const code = text(product.code);
+    if (!code || !/^\d{4,14}$/.test(code) || !text(product.product_name) || results.has(code)) continue;
+    try {
+      results.set(code, mapProduct(product, code));
+      if (results.size === 6) break;
+    } catch (error) {
+      // A listing without complete macros shouldn't hide other usable matches.
+      if (!(error instanceof OffLookupError && error.kind === 'invalid_product')) throw error;
+    }
+  }
+  return [...results.values()];
 }

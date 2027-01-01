@@ -8,7 +8,7 @@ import { LibraryRepo } from '../../storage/repos/libraryRepo';
 import { PacksRepo } from '../../storage/repos/packsRepo';
 import {
   BarcodeResolver, createBarcodeScanTelemetry, fetchOpenFoodFactsProduct, getCachedOffProduct,
-  getFossScannerCapability, initOffCache, OFF_USER_AGENT, OffLookupError, parseNutritionLabelText, putCachedOffProduct,
+  getFossScannerCapability, initOffCache, OFF_USER_AGENT, OffLookupError, parseNutritionLabelText, putCachedOffProduct, searchOpenFoodFacts,
 } from '..';
 
 const scope = resources();
@@ -183,6 +183,28 @@ describe('direct Open Food Facts mapping', () => {
     await vi.advanceTimersByTimeAsync(25);
     await rejected;
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe('Open Food Facts product search', () => {
+  it('sends an encoded product query and skips unusable or duplicate products', async () => {
+    const product = { code: unknown.rawCode, product_name: 'Chocolate & vanilla', brands: 'Example', nutriments: core };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ products: [
+      null, { ...product, code: '' }, { ...product, product_name: '' }, { ...product, nutriments: {} }, product, product,
+    ] }));
+    const results = await searchOpenFoodFacts('Chocolate & vanilla', { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledWith(expect.stringContaining('https://world.openfoodfacts.org/cgi/search.pl?search_terms=Chocolate%20%26%20vanilla&'),
+      expect.objectContaining({ headers: { 'User-Agent': OFF_USER_AGENT } }));
+    expect(results).toMatchObject([{ food: { source_id: product.code, brand: 'Example', nutrients: { kcal: 123 } } }]);
+  });
+
+  it('cancels a stalled fetch when the draft is cancelled', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
+    const pending = searchOpenFoodFacts('Havmor', { signal: controller.signal, fetchImpl });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ kind: 'timeout' });
+    expect(fetchImpl.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 });
 

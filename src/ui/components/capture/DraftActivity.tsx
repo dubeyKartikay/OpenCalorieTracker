@@ -37,7 +37,7 @@ const verbs = [
   'Noodling',
 ];
 const stageLabels: Record<Exclude<MealCaptureStage, 'extracting'>, string> = {
-  matching: 'Scanning packs',
+  matching: 'Finding foods',
   calculating: 'Crunching macros',
   verifying: 'Plating draft',
 };
@@ -107,7 +107,7 @@ function MatchReel({
   const reelStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: -(travel.value % length) * rowHeight }],
   }));
-  const results = !names.length ? 'No matches' : names.length === 1 ? '1 match' : names.length + ' matches';
+  const results = row.unavailable ? 'Unavailable' : !names.length ? 'No matches' : names.length === 1 ? '1 match' : names.length + ' matches';
 
   return (
     <Animated.View
@@ -162,19 +162,20 @@ function Tool({ event, unit, live, onSearchDone }: { event: DraftActivity; unit:
   }, []);
 
   const hits = event.kind === 'search' ? event.rows.reduce((n, row) => n + (row.candidates?.length ?? 0), 0) : 0;
+  const unavailable = event.kind === 'search' && event.rows.some(row => row.unavailable);
   const name = event.kind === 'search'
-    ? (event.tool ?? 'catalog') + '(' + event.rows.length + ')'
+    ? event.tool === 'search_open_food_facts' ? 'Open Food Facts' : (event.tool ?? 'catalog') + '(' + event.rows.length + ')'
     : event.kind === 'calculate'
       ? (event.tool ?? 'portions') + '()'
       : 'finalize_draft()';
   const n = event.kind === 'calculate' ? event.nutrients : null;
   const badge = event.kind === 'search'
-    ? (!allReelsLanded ? `scanning ${totalRows}…` : hits + (hits === 1 ? ' hit' : ' hits'))
+    ? (!allReelsLanded ? `scanning ${totalRows}…` : unavailable ? 'unavailable' : hits + (hits === 1 ? ' hit' : ' hits'))
     : event.kind === 'calculate'
       ? (event.estimated ? '~' : '') + number(energyValue(n?.kcal, unit)) + ' ' + unit
       : event.count + (event.count === 1 ? ' item' : ' items');
   const active = event.kind === 'search' && !allReelsLanded;
-  const dotColor = active ? colors.accent : colors.success;
+  const dotColor = active ? colors.accent : unavailable ? colors.warning : colors.success;
 
   return (
     <DraftReveal enabled={live} duration={200}>

@@ -8,7 +8,7 @@ export type AIAuthMode = 'disconnected' | 'chatgpt_oauth' | 'api_key';
 export type AIModelsCatalogState = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
 export type MealCaptureStage = 'extracting' | 'matching' | 'calculating' | 'verifying';
 export type DraftActivity =
-  | { kind: 'search'; tool?: 'search_foods'; rows: { query: string; candidates: string[] | null }[] }
+  | { kind: 'search'; tool?: 'search_foods' | 'search_open_food_facts'; rows: { query: string; candidates: string[] | null; unavailable?: boolean }[] }
   | { kind: 'calculate'; tool?: 'set_draft'; nutrients: NutrientAggregate['nutrients']; count: number; estimated: number }
   | { kind: 'verify'; count: number };
 export type DraftTurn = { text: string; activity: DraftActivity[]; elapsedMs: number };
