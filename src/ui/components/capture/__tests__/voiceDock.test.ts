@@ -9,6 +9,29 @@ import type {
 
 const platformState = vi.hoisted(() => ({ OS: 'web' as 'web' | 'android' | 'ios' }));
 
+const appStateMock = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    currentState: 'active' as string,
+    addEventListener(_event: string, listener: (state: string) => void) {
+      listeners.add(listener);
+      return {
+        remove() {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit(nextState: string) {
+      this.currentState = nextState;
+      for (const fn of listeners) fn(nextState);
+    },
+    reset() {
+      this.currentState = 'active';
+      listeners.clear();
+    },
+  };
+});
+
 type ListenerMap = {
   onSpeechState: Set<(e: SpeechStateEvent) => void>;
   onSpeechVolume: Set<(e: SpeechVolumeEvent) => void>;
@@ -29,6 +52,7 @@ const nativeState = vi.hoisted(() => ({
   startCalls: [] as (SpeechStartOptions | undefined)[],
   stopCalls: [] as (number | null | undefined)[],
   cancelCalls: [] as (number | null | undefined)[],
+  onGetPermission: null as null | (() => Promise<boolean>),
   onStartListening: null as null | ((options?: SpeechStartOptions) => Promise<{ sessionId: number }>),
 }));
 
@@ -114,6 +138,7 @@ vi.mock('react', () => ({
 }));
 
 vi.mock('react-native', () => ({
+  AppState: appStateMock,
   Platform: platformState,
   Keyboard: { dismiss() {} },
   Pressable: 'Pressable',
@@ -153,7 +178,7 @@ vi.mock('expo-modules-core', () => ({
         platform: platformState.OS === 'ios' ? 'ios' : 'android',
         reason: null,
       }),
-      getPermissionAsync: async () => true,
+      getPermissionAsync: async () => (nativeState.onGetPermission ? nativeState.onGetPermission() : true),
       requestPermissionAsync: async () => true,
       startListeningAsync: async (options?: SpeechStartOptions) => {
         nativeState.startCalls.push(options);
@@ -180,7 +205,7 @@ vi.mock('expo-modules-core', () => ({
 
 class FakeWebSpeechRecognition {
   static instances: FakeWebSpeechRecognition[] = [];
-  static syncEndOnStop = false;
+  static autoStart = true;
   continuous = false;
   interimResults = false;
   lang = '';
@@ -198,14 +223,13 @@ class FakeWebSpeechRecognition {
 
   start() {
     this.started = true;
-    this.onstart?.();
+    if (FakeWebSpeechRecognition.autoStart) {
+      this.onstart?.();
+    }
   }
 
   stop() {
     this.stopped = true;
-    if (FakeWebSpeechRecognition.syncEndOnStop) {
-      this.onend?.();
-    }
   }
 
   abort() {
@@ -255,19 +279,22 @@ function createFakeBrowserGlobals() {
 beforeEach(() => {
   vi.resetModules();
   hookRuntime.reset();
+  appStateMock.reset();
   platformState.OS = 'web';
   nativeState.linked = false;
   nativeState.startCalls = [];
   nativeState.stopCalls = [];
   nativeState.cancelCalls = [];
+  nativeState.onGetPermission = null;
   nativeState.onStartListening = null;
   for (const set of Object.values(nativeState.listeners)) set.clear();
   FakeWebSpeechRecognition.instances = [];
-  FakeWebSpeechRecognition.syncEndOnStop = false;
+  FakeWebSpeechRecognition.autoStart = true;
 });
 
 afterEach(() => {
   hookRuntime.reset();
+  appStateMock.reset();
   vi.useRealTimers();
   delete (globalThis as Record<string, unknown>).SpeechRecognition;
   delete (globalThis as Record<string, unknown>).document;
@@ -311,7 +338,7 @@ describe('oct-speech guarded bridge', () => {
 });
 
 describe('useVoiceDictation continuous sessions', () => {
-  it('receives native events emitted before startListeningAsync resolves and stays active across segments', async () => {
+  it('receives native events emitted before startListeningAsync resolves, stays active across segments, and settles stopping flush', async () => {
     platformState.OS = 'android';
     nativeState.linked = true;
 
@@ -365,10 +392,19 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(texts.at(-1)).toBe('Breakfast: two eggs and toast');
     expect(errors).toEqual([]);
 
-    // User taps Stop -> calls stopListeningAsync once and accepts final flush until 'ended'.
+    // User taps Stop -> transitions to 'stopping' (active=false, stopping=true) until native emits 'ended'.
     useHarness().stop();
     expect(nativeState.stopCalls).toEqual([assignedSessionId]);
-    expect(useHarness().status).toBe('idle');
+    expect(useHarness().status).toBe('stopping');
+    expect(useHarness().active).toBe(false);
+    expect(useHarness().stopping).toBe(true);
+
+    let settled = false;
+    const waitPromise = useHarness().waitUntilStopped().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
 
     for (const fn of nativeState.listeners.onSpeechResult) {
       fn({ text: 'two eggs and toast with coffee', sessionId: assignedSessionId! });
@@ -376,7 +412,10 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(texts.at(-1)).toBe('Breakfast: two eggs and toast with coffee');
 
     for (const fn of nativeState.listeners.onSpeechState) fn({ state: 'ended', sessionId: assignedSessionId! });
+    await waitPromise;
+    expect(settled).toBe(true);
     expect(useHarness().status).toBe('idle');
+    expect(useHarness().stopping).toBe(false);
   });
 
   it('does not revive a native session that ended before startListeningAsync resolves and sends Stop at most once', async () => {
@@ -407,7 +446,6 @@ describe('useVoiceDictation continuous sessions', () => {
     resolveFirst({ sessionId: sid1 });
     expect(await firstPromise).toBe(false);
 
-    // Late stale event for sid1 must be ignored because the finished session was NOT revived.
     for (const fn of nativeState.listeners.onSpeechPartial) fn({ text: 'stale text', sessionId: sid1 });
     expect(texts).toEqual([]);
     expect(useHarness().status).toBe('idle');
@@ -429,19 +467,50 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(nativeState.stopCalls).toEqual([sid2]);
   });
 
-  it('keeps web dictation alive across no-speech pauses, preserves late post-Stop final phrases, and never revives retracted interim text', async () => {
+  it('aborts pending native startup if the app moves to background during permission check', async () => {
+    platformState.OS = 'android';
+    nativeState.linked = true;
+
+    const { useVoiceDictation } = await import('../VoiceDock');
+    const errors: string[] = [];
+    const useHarness = () => {
+      hookRuntime.beginRender();
+      return useVoiceDictation({ onText: () => {}, onError: m => errors.push(m) });
+    };
+
+    let resolvePermission!: (granted: boolean) => void;
+    nativeState.onGetPermission = () => new Promise(resolve => {
+      resolvePermission = resolve;
+    });
+
+    const startPromise = useHarness().start('');
+    expect(useHarness().status).toBe('starting');
+
+    // App enters background before permission resolves.
+    appStateMock.emit('background');
+    resolvePermission(true);
+
+    expect(await startPromise).toBe(false);
+    expect(nativeState.startCalls).toHaveLength(0);
+    expect(useHarness().status).toBe('idle');
+    expect(errors).toEqual([]);
+  });
+
+  it('keeps web dictation alive across no-speech pauses, exposes starting during reconnect, preserves late post-Stop final phrases on immediate restart, and never revives retracted interim text', async () => {
     vi.useFakeTimers();
     platformState.OS = 'web';
     (globalThis as Record<string, unknown>).SpeechRecognition = FakeWebSpeechRecognition;
 
     const { useVoiceDictation } = await import('../VoiceDock');
-    const texts: string[] = [];
+    let latestText = '';
     const errors: string[] = [];
 
     const useHarness = () => {
       hookRuntime.beginRender();
       return useVoiceDictation({
-        onText: v => texts.push(v),
+        onText: v => {
+          latestText = v;
+        },
         onError: m => errors.push(m),
       });
     };
@@ -454,15 +523,19 @@ describe('useVoiceDictation continuous sessions', () => {
 
     // Interim hypothesis retracted to empty snapshot must NOT resurrect on onend restart.
     first.onresult?.({ results: [{ 0: { transcript: 'umm' }, isFinal: false }] });
-    expect(texts.at(-1)).toBe('umm');
+    expect(latestText).toBe('umm');
     first.onresult?.({ results: [] });
-    expect(texts.at(-1)).toBe('');
+    expect(latestText).toBe('');
 
+    // During restart backoff gap, status is 'starting' (not falsely 'listening') until onstart fires.
     vi.advanceTimersByTime(2000);
     first.onerror?.({ error: 'no-speech' });
     first.onend?.();
+    expect(useHarness().status).toBe('starting');
+
     vi.advanceTimersByTime(200);
     expect(FakeWebSpeechRecognition.instances).toHaveLength(2);
+    expect(useHarness().status).toBe('listening');
     const second = FakeWebSpeechRecognition.instances[1]!;
 
     // Earlier phrase finalized, followed by interim phrase while user taps Stop.
@@ -472,31 +545,63 @@ describe('useVoiceDictation continuous sessions', () => {
         { 0: { transcript: 'with two' }, isFinal: false },
       ],
     });
-    expect(texts.at(-1)).toBe('two eggs with two');
+    expect(latestText).toBe('two eggs with two');
 
-    // User taps Stop; browser delivers revised interim then final phrase asynchronously before onend.
+    // User taps Stop, then IMMEDIATELY taps Mic again before onend arrives.
     useHarness().stop();
     expect(second.stopped).toBe(true);
-    expect(useHarness().status).toBe('idle');
+    expect(useHarness().status).toBe('stopping');
+    const restartPromise = useHarness().start(() => latestText);
 
-    second.onresult?.({
-      results: [
-        { 0: { transcript: 'two eggs' }, isFinal: true },
-        { 0: { transcript: 'with two slices' }, isFinal: false },
-      ],
-    });
+    // Old recognizer is NOT aborted yet; it finishes delivering the final phrase before onend.
+    expect(second.aborted).toBe(false);
+    expect(FakeWebSpeechRecognition.instances).toHaveLength(2);
+
     second.onresult?.({
       results: [
         { 0: { transcript: 'two eggs' }, isFinal: true },
         { 0: { transcript: 'with two slices of toast' }, isFinal: true },
       ],
     });
-    expect(texts.at(-1)).toBe('two eggs with two slices of toast');
+    expect(latestText).toBe('two eggs with two slices of toast');
 
     second.onend?.();
-    vi.advanceTimersByTime(2000);
-    expect(FakeWebSpeechRecognition.instances).toHaveLength(2);
+    expect(await restartPromise).toBe(true);
+    expect(FakeWebSpeechRecognition.instances).toHaveLength(3);
+
+    // New session appends onto the flushed final phrase cleanly.
+    const third = FakeWebSpeechRecognition.instances[2]!;
+    third.onresult?.({ results: [{ 0: { transcript: 'and coffee' }, isFinal: true }] });
+    expect(latestText).toBe('two eggs with two slices of toast and coffee');
     expect(errors).toEqual([]);
+  });
+
+  it('ignores late web onstart after Stop and restores idle if fallback aborts', async () => {
+    vi.useFakeTimers();
+    platformState.OS = 'web';
+    FakeWebSpeechRecognition.autoStart = false;
+    (globalThis as Record<string, unknown>).SpeechRecognition = FakeWebSpeechRecognition;
+
+    const { useVoiceDictation } = await import('../VoiceDock');
+    const useHarness = () => {
+      hookRuntime.beginRender();
+      return useVoiceDictation({ onText: () => {} });
+    };
+
+    await useHarness().start('');
+    const instance = FakeWebSpeechRecognition.instances[0]!;
+    expect(useHarness().status).toBe('starting');
+
+    // Stop before onstart fires, then browser delivers a queued onstart without ever firing onend.
+    useHarness().stop();
+    expect(useHarness().status).toBe('stopping');
+    instance.onstart?.();
+    expect(useHarness().status).toBe('stopping');
+
+    vi.advanceTimersByTime(1500);
+    expect(instance.aborted).toBe(true);
+    expect(useHarness().status).toBe('idle');
+    expect(useHarness().active).toBe(false);
   });
 
   it('cancels web dictation and queued restarts when the tab becomes hidden or pagehide fires', async () => {
@@ -515,7 +620,6 @@ describe('useVoiceDictation continuous sessions', () => {
 
     await useHarness().start('');
     const first = FakeWebSpeechRecognition.instances[0]!;
-    // Trigger backoff restart timer, then hide the tab before timer fires.
     vi.advanceTimersByTime(100);
     first.onend?.();
     doc.visibilityState = 'hidden';
@@ -524,11 +628,9 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(FakeWebSpeechRecognition.instances).toHaveLength(1);
     expect(useHarness().status).toBe('idle');
 
-    // Starting while already hidden is refused.
     expect(await useHarness().start('')).toBe(false);
     expect(FakeWebSpeechRecognition.instances).toHaveLength(1);
 
-    // Visible again -> starts cleanly, then pagehide aborts the live recognizer.
     doc.visibilityState = 'visible';
     expect(await useHarness().start('')).toBe(true);
     const second = FakeWebSpeechRecognition.instances[1]!;
@@ -554,7 +656,6 @@ describe('useVoiceDictation continuous sessions', () => {
     };
 
     await useHarness().start('');
-    // 2 transient network drops recover without ending dictation.
     for (let i = 0; i < 2; i += 1) {
       const current = FakeWebSpeechRecognition.instances.at(-1)!;
       current.onerror?.({ error: 'network' });
@@ -564,12 +665,10 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(useHarness().status).toBe('listening');
     expect(errors).toEqual([]);
 
-    // Receiving speech resets the network retry budget.
     FakeWebSpeechRecognition.instances.at(-1)!.onresult?.({
       results: [{ 0: { transcript: 'oatmeal' }, isFinal: true }],
     });
 
-    // 4 consecutive network drops exhaust the 3-retry budget and surface a clear network error.
     for (let i = 0; i < 4; i += 1) {
       const current = FakeWebSpeechRecognition.instances.at(-1)!;
       current.onerror?.({ error: 'network' });
@@ -610,7 +709,6 @@ describe('useVoiceDictation continuous sessions', () => {
 
     useHarness().stop();
     const stoppingInstance = FakeWebSpeechRecognition.instances.at(-1)!;
-    // Even if the browser never fires onend, the bounded abort fallback cleans it up cleanly.
     vi.advanceTimersByTime(1500);
     expect(stoppingInstance.aborted).toBe(true);
     expect(useHarness().status).toBe('idle');

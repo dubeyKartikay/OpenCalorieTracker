@@ -36,6 +36,7 @@ public final class OctSpeechModule: Module {
   private var observersInstalled: Bool = false
 
   private static let rapidEmptyWindowSeconds: TimeInterval = 0.6
+  private static let taskRolloverMinimumSeconds: TimeInterval = 50.0
   private static let maxServiceRetries = 4
   private static let maxPendingBuffers = 120
 
@@ -96,6 +97,10 @@ public final class OctSpeechModule: Module {
 
     AsyncFunction("startListeningAsync") { (options: [String: Any]?, promise: Promise) in
       DispatchQueue.main.async {
+        guard UIApplication.shared.applicationState != .background else {
+          promise.reject("E_BACKGROUND", "Voice dictation can only start while the app is open.")
+          return
+        }
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               AVAudioSession.sharedInstance().recordPermission == .granted else {
           promise.reject("E_PERMISSION", "Microphone and speech permissions are required for voice dictation.")
@@ -154,25 +159,25 @@ public final class OctSpeechModule: Module {
         self.clearRestartWorkItem()
         self.userStopped = true
         self.isListening = false
-        self.updateTapState(request: nil, buffering: false, clearPending: true, sessionId: sessionId, listening: false)
+        // Stop live capture without discarding buffered handoff frames yet.
+        self.updateTapState(request: nil, buffering: false, clearPending: false, sessionId: sessionId, listening: false)
         if self.audioEngine.isRunning {
           self.audioEngine.stop()
         }
         self.audioEngine.inputNode.removeTap(onBus: 0)
 
         if self.activeTaskId > 0, let request = self.recognitionRequest {
+          self.clearPendingBuffers()
           request.endAudio()
-          self.clearStopTimeoutWorkItem()
-          let timeout = DispatchWorkItem { [weak self] in
-            guard let self = self, self.activeSessionId == sessionId, self.sessionActive else { return }
+          self.scheduleStopTimeout(for: sessionId)
+        } else {
+          let buffered = self.drainPendingBuffers()
+          if !buffered.isEmpty, self.startFinalDrainTask(for: sessionId, buffers: buffered) {
+            self.scheduleStopTimeout(for: sessionId)
+          } else {
             self.commitCurrentTaskTranscript(for: sessionId)
             self.teardown(emitEnded: true)
           }
-          self.stopTimeoutWorkItem = timeout
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: timeout)
-        } else {
-          self.commitCurrentTaskTranscript(for: sessionId)
-          self.teardown(emitEnded: true)
         }
         promise.resolve(nil)
       }
@@ -346,13 +351,23 @@ public final class OctSpeechModule: Module {
     tapLock.unlock()
   }
 
-  private func attachRequestAndReplayPending(_ request: SFSpeechAudioBufferRecognitionRequest, for sessionId: Int) {
-    // Drain initial handoff buffers outside the lock so the audio thread stays unblocked.
+  private func drainPendingBuffers() -> [AVAudioPCMBuffer] {
     tapLock.lock()
-    let initialReplay = pendingBuffers
+    let drained = pendingBuffers
     pendingBuffers.removeAll()
     tapLock.unlock()
+    return drained
+  }
 
+  private func clearPendingBuffers() {
+    tapLock.lock()
+    pendingBuffers.removeAll()
+    tapLock.unlock()
+  }
+
+  private func attachRequestAndReplayPending(_ request: SFSpeechAudioBufferRecognitionRequest, for sessionId: Int) {
+    // Drain initial handoff buffers outside the lock so the audio thread stays unblocked.
+    let initialReplay = drainPendingBuffers()
     for buf in initialReplay {
       request.append(buf)
     }
@@ -369,6 +384,63 @@ public final class OctSpeechModule: Module {
     tapSessionId = sessionId
     tapListening = true
     tapLock.unlock()
+  }
+
+  private func scheduleStopTimeout(for sessionId: Int) {
+    clearStopTimeoutWorkItem()
+    let timeout = DispatchWorkItem { [weak self] in
+      guard let self = self, self.activeSessionId == sessionId, self.sessionActive else { return }
+      self.commitCurrentTaskTranscript(for: sessionId)
+      self.teardown(emitEnded: true)
+    }
+    stopTimeoutWorkItem = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: timeout)
+  }
+
+  private func startFinalDrainTask(for sessionId: Int, buffers: [AVAudioPCMBuffer]) -> Bool {
+    guard let recognizer = activeRecognizer, recognizer.isAvailable else { return false }
+    finishCurrentTaskOnly()
+
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.taskHint = .dictation
+    if useOnDeviceForSession && recognizer.supportsOnDeviceRecognition {
+      request.requiresOnDeviceRecognition = true
+    }
+    for buf in buffers {
+      request.append(buf)
+    }
+    request.endAudio()
+
+    taskCounter += 1
+    let taskId = taskCounter
+    activeTaskId = taskId
+    recognitionRequest = request
+    currentTaskTranscript = ""
+
+    recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+      DispatchQueue.main.async {
+        guard let self = self, self.activeSessionId == sessionId, self.activeTaskId == taskId else { return }
+        if let result = result {
+          let transcript = Self.cleanTranscript(result.bestTranscription.formattedString)
+          if !transcript.isEmpty {
+            self.currentTaskTranscript = transcript
+          }
+          if result.isFinal {
+            self.activeTaskId = 0
+            self.commitCurrentTaskTranscript(for: sessionId)
+            self.teardown(emitEnded: true)
+            return
+          }
+        }
+        if error != nil {
+          self.activeTaskId = 0
+          self.commitCurrentTaskTranscript(for: sessionId)
+          self.teardown(emitEnded: true)
+        }
+      }
+    }
+    return true
   }
 
   private func clearRestartWorkItem() {
@@ -402,6 +474,11 @@ public final class OctSpeechModule: Module {
     guard activeSessionId == sessionId, sessionActive, isListening, !userStopped else {
       return
     }
+    guard UIApplication.shared.applicationState != .background else {
+      commitCurrentTaskTranscript(for: sessionId)
+      teardown(emitEnded: true)
+      return
+    }
     guard SFSpeechRecognizer.authorizationStatus() == .authorized,
           AVAudioSession.sharedInstance().recordPermission == .granted else {
       sendEvent("onSpeechError", [
@@ -414,13 +491,22 @@ public final class OctSpeechModule: Module {
       return
     }
     guard let recognizer = activeRecognizer, recognizer.isAvailable else {
-      sendEvent("onSpeechError", [
-        "code": -1,
-        "message": "Speech recognition became unavailable.",
-        "recoverable": true,
-        "sessionId": sessionId
-      ])
-      teardown(emitEnded: true)
+      // Transient recognizer unavailability (e.g. route/network blip) uses bounded recovery.
+      consecutiveServiceErrors += 1
+      if consecutiveServiceErrors <= Self.maxServiceRetries {
+        let delay: TimeInterval = consecutiveServiceErrors == 1
+          ? 0.25
+          : (consecutiveServiceErrors == 2 ? 0.5 : 1.0)
+        scheduleTaskRestart(for: sessionId, delay: delay)
+      } else {
+        sendEvent("onSpeechError", [
+          "code": -1,
+          "message": "Speech recognition became unavailable.",
+          "recoverable": true,
+          "sessionId": sessionId
+        ])
+        teardown(emitEnded: true)
+      }
       return
     }
 
@@ -504,7 +590,6 @@ public final class OctSpeechModule: Module {
             // Keep listening on the current backend; never auto-end on silence.
             let rapidEmpty = !self.hadSpeechInTask && elapsed < Self.rapidEmptyWindowSeconds
             self.consecutiveRapidEmptyErrors = rapidEmpty ? self.consecutiveRapidEmptyErrors + 1 : 0
-            self.consecutiveServiceErrors = 0
             let delay: TimeInterval = !rapidEmpty
               ? 0.08
               : (self.consecutiveRapidEmptyErrors == 1 ? 0.25 : self.consecutiveRapidEmptyErrors == 2 ? 0.5 : 1.0)
@@ -518,8 +603,7 @@ public final class OctSpeechModule: Module {
             return
 
           case .taskDurationLimit:
-            // Normal ~60s Apple speech task rollover; reset retry budget and continue seamlessly.
-            self.consecutiveServiceErrors = 0
+            // Expected ~60s Apple speech task ceiling after demonstrated speech; continue seamlessly.
             self.scheduleTaskRestart(for: sessionId, delay: 0.05)
             return
 
@@ -615,8 +699,8 @@ public final class OctSpeechModule: Module {
       return .fatal
     }
 
-    // Classify silence BEFORE on-device fallback so an ordinary pause never drops offline mode.
-    if code == 1110 || code == 203 {
+    // Only 1110 ("No speech detected") is pure silence; keep on the current backend.
+    if code == 1110 {
       return .silence
     }
 
@@ -626,12 +710,16 @@ public final class OctSpeechModule: Module {
       return .onDeviceUnavailable
     }
 
-    let rolloverAndServiceCodes: Set<Int> = [209, 216, 301, 1100, 1101, 1107]
-    if domain == NSURLErrorDomain {
-      return .transientService
+    // Expected ~60s task ceiling only applies to task-limit/cancel codes after sustained speech,
+    // never to speech-process disconnects (1101/1107) or generic recognition errors (203).
+    let taskRolloverCodes: Set<Int> = [209, 216, 301]
+    if hadSpeechInTask && elapsed >= Self.taskRolloverMinimumSeconds && taskRolloverCodes.contains(code) {
+      return .taskDurationLimit
     }
-    if rolloverAndServiceCodes.contains(code) {
-      return elapsed >= 20.0 ? .taskDurationLimit : .transientService
+
+    let transientServiceCodes: Set<Int> = [203, 209, 216, 301, 1100, 1101, 1107]
+    if domain == NSURLErrorDomain || transientServiceCodes.contains(code) {
+      return .transientService
     }
 
     return .fatal

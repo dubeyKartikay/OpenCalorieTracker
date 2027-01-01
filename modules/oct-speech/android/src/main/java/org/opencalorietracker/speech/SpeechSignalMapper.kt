@@ -18,6 +18,7 @@ object SpeechSignalMapper {
   const val ERROR_LANGUAGE_UNAVAILABLE = 13
 
   const val RAPID_EMPTY_ERROR_WINDOW_MS = 600L
+  const val HEALTHY_READY_WINDOW_MS = 2_000L
   const val MAX_RECOGNIZER_ERRORS = 6
   const val MAX_NETWORK_RETRIES = 3
 
@@ -78,13 +79,15 @@ object SpeechSignalMapper {
 
   /**
    * Keeps dictation alive across pauses until the user explicitly stops it, while maintaining
-   * separate bounded budgets for recognizer failures and network failures.
+   * separate bounded budgets for recognizer failures and network failures that only reset on
+   * demonstrated recovery (transcript received or sustained healthy ready listening).
    */
   fun decideErrorRecovery(
     code: Int,
     segmentDurationMs: Long,
+    readyDurationMs: Long,
     becameReadyInSegment: Boolean,
-    hadSpeechInSegment: Boolean,
+    hadTranscriptInSegment: Boolean,
     consecutiveRapidEmptyErrors: Int,
     consecutiveRecognizerErrors: Int,
     consecutiveNetworkErrors: Int,
@@ -93,9 +96,11 @@ object SpeechSignalMapper {
     usingSegmentedMode: Boolean,
   ): RecoveryDecision {
     val shouldFallbackFromSegmented = usingSegmentedMode && !becameReadyInSegment
+    val demonstratedRecognizerRecovery =
+      hadTranscriptInSegment || (becameReadyInSegment && readyDurationMs >= HEALTHY_READY_WINDOW_MS)
     return when (classifyError(code)) {
       ErrorAction.SILENCE_RESTART -> {
-        val rapidEmpty = !hadSpeechInSegment && segmentDurationMs < RAPID_EMPTY_ERROR_WINDOW_MS
+        val rapidEmpty = !hadTranscriptInSegment && segmentDurationMs < RAPID_EMPTY_ERROR_WINDOW_MS
         val nextRapid = if (rapidEmpty) consecutiveRapidEmptyErrors + 1 else 0
         val delay = when {
           !rapidEmpty -> 0L
@@ -110,13 +115,14 @@ object SpeechSignalMapper {
           switchToOnDevice = false,
           disableSegmentedMode = shouldFallbackFromSegmented,
           nextRapidEmptyErrors = nextRapid,
-          nextRecognizerErrors = if (becameReadyInSegment) 0 else consecutiveRecognizerErrors,
-          nextNetworkErrors = consecutiveNetworkErrors,
+          nextRecognizerErrors = if (demonstratedRecognizerRecovery) 0 else consecutiveRecognizerErrors,
+          nextNetworkErrors = if (hadTranscriptInSegment) 0 else consecutiveNetworkErrors,
         )
       }
 
       ErrorAction.RECOGNIZER_RESET -> {
-        val nextRecognizer = if (shouldFallbackFromSegmented) 0 else consecutiveRecognizerErrors + 1
+        val baseRecognizerErrors = if (demonstratedRecognizerRecovery) 0 else consecutiveRecognizerErrors
+        val nextRecognizer = if (shouldFallbackFromSegmented) baseRecognizerErrors else baseRecognizerErrors + 1
         if (nextRecognizer > MAX_RECOGNIZER_ERRORS) {
           RecoveryDecision(
             shouldRestart = false,
@@ -126,7 +132,7 @@ object SpeechSignalMapper {
             disableSegmentedMode = shouldFallbackFromSegmented,
             nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
             nextRecognizerErrors = nextRecognizer,
-            nextNetworkErrors = consecutiveNetworkErrors,
+            nextNetworkErrors = if (hadTranscriptInSegment) 0 else consecutiveNetworkErrors,
           )
         } else {
           val delay = when {
@@ -143,7 +149,7 @@ object SpeechSignalMapper {
             disableSegmentedMode = shouldFallbackFromSegmented,
             nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
             nextRecognizerErrors = nextRecognizer,
-            nextNetworkErrors = consecutiveNetworkErrors,
+            nextNetworkErrors = if (hadTranscriptInSegment) 0 else consecutiveNetworkErrors,
           )
         }
       }
@@ -158,11 +164,12 @@ object SpeechSignalMapper {
             switchToOnDevice = true,
             disableSegmentedMode = shouldFallbackFromSegmented,
             nextRapidEmptyErrors = 0,
-            nextRecognizerErrors = consecutiveRecognizerErrors,
+            nextRecognizerErrors = if (demonstratedRecognizerRecovery) 0 else consecutiveRecognizerErrors,
             nextNetworkErrors = 0,
           )
         } else {
-          val nextNetwork = consecutiveNetworkErrors + 1
+          val baseNetworkErrors = if (hadTranscriptInSegment) 0 else consecutiveNetworkErrors
+          val nextNetwork = baseNetworkErrors + 1
           if (nextNetwork > MAX_NETWORK_RETRIES) {
             RecoveryDecision(
               shouldRestart = false,
@@ -171,7 +178,7 @@ object SpeechSignalMapper {
               switchToOnDevice = false,
               disableSegmentedMode = shouldFallbackFromSegmented,
               nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
-              nextRecognizerErrors = consecutiveRecognizerErrors,
+              nextRecognizerErrors = if (demonstratedRecognizerRecovery) 0 else consecutiveRecognizerErrors,
               nextNetworkErrors = nextNetwork,
             )
           } else {
@@ -187,7 +194,7 @@ object SpeechSignalMapper {
               switchToOnDevice = false,
               disableSegmentedMode = shouldFallbackFromSegmented,
               nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
-              nextRecognizerErrors = consecutiveRecognizerErrors,
+              nextRecognizerErrors = if (demonstratedRecognizerRecovery) 0 else consecutiveRecognizerErrors,
               nextNetworkErrors = nextNetwork,
             )
           }

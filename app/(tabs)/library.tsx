@@ -71,10 +71,15 @@ export default function Library() {
   const scrollOffsetRef = useRef(0);
   const keyboardHeight = useKeyboardHeight();
   const ensureVisible = useScrollAboveKeyboard(scrollRef, scrollOffsetRef);
+  const queryRef = useRef('');
+  const setQueryTracked = useCallback((next: string) => {
+    queryRef.current = next;
+    setQuery(next);
+  }, []);
   const voiceSession = useVoiceDictation({
     onText: next => {
       collapseExpanded();
-      setQuery(next);
+      setQueryTracked(next);
     },
     onError: message => setNotice(message),
   });
@@ -278,11 +283,11 @@ export default function Library() {
         <View style={[styles.search, (typing || focused || voiceSession.active) && styles.searchActive]}>
           <DoopIcon name="search" size={18} color={colors.muted} />
           <TextInput ref={input} accessibilityLabel="Search library" placeholder="Search" placeholderTextColor={colors.muted} value={query}
-            onChangeText={next => { search.markInput(next.trim()); collapseExpanded(); setQuery(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
-          {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); collapseExpanded(); setQuery(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
+            onChangeText={next => { search.markInput(next.trim()); collapseExpanded(); setQueryTracked(next); }} showSoftInputOnFocus={!voiceSession.active} onPressIn={() => { if (voiceSession.active) voiceSession.stop(); }} onFocus={() => { setChooserAnchor(null); setFocused(true); }} onBlur={() => setFocused(false)} autoCapitalize="none" autoCorrect={false} style={styles.input} />
+          {typing && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => { voiceSession.cancel(); collapseExpanded(); setQueryTracked(''); input.current?.focus(); }} style={styles.clear}><DoopIcon name="close" size={16} color={colors.muted} /></Pressable>}
           <View style={styles.capturePair}>
             <Pressable accessibilityRole="button" accessibilityLabel="Open camera for barcode or photo" onPress={() => { voiceSession.cancel(); router.push({ pathname: '/barcode', params: { meal, date: targetDate, mode: 'barcode', returnTo: 'library' } }); }} style={styles.captureHit}><DoopIcon name="camera" size={20} color={colors.muted} /></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Search by voice'} accessibilityState={{ selected: voiceSession.active }} onPress={() => { if (voiceSession.active) voiceSession.stop(); else { setNotice(''); input.current?.blur(); Keyboard.dismiss(); void voiceSession.start(query); } }} style={styles.captureHit}><View style={[styles.micWrap, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={34} borderRadius={17} /><DoopIcon name="mic" size={20} color={voiceSession.active ? colors.onAccent : colors.muted} /></View></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={voiceSession.active ? 'Stop voice dictation' : 'Search by voice'} accessibilityState={{ selected: voiceSession.active }} onPress={() => { if (voiceSession.active) voiceSession.stop(); else { setNotice(''); input.current?.blur(); Keyboard.dismiss(); void voiceSession.start(() => queryRef.current); } }} style={styles.captureHit}><View style={[styles.micWrap, voiceSession.active && styles.micActive]}><VoiceMicRing active={voiceSession.active} size={34} borderRadius={17} /><DoopIcon name="mic" size={20} color={voiceSession.active ? colors.onAccent : colors.muted} /></View></Pressable>
           </View>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => { voiceSession.cancel(); router.push('/settings'); }} style={styles.gear}><DoopIcon name="settings" size={22} color={colors.muted} /></Pressable>
@@ -410,7 +415,7 @@ export default function Library() {
       </View>
     </AnchoredPopover>
     <View pointerEvents="box-none" style={styles.toast}><UndoToast /></View>
-    <VoiceDock visible={voiceSession.active} level={voiceSession.level} onStop={voiceSession.stop} flushMarginHorizontal={0} flushMarginBottom={0} />
+    <VoiceDock visible={voiceSession.active} listening={voiceSession.status === 'listening'} level={voiceSession.level} onStop={voiceSession.stop} flushMarginHorizontal={0} flushMarginBottom={0} />
   </SafeAreaView>
   </MealProfiler>;
 }
