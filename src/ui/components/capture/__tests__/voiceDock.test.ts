@@ -467,8 +467,8 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(nativeState.stopCalls).toEqual([sid2]);
   });
 
-  it('aborts pending native startup if the app moves to background during permission check', async () => {
-    platformState.OS = 'android';
+  it('aborts pending native startup on background but preserves iOS inactive permission prompts', async () => {
+    platformState.OS = 'ios';
     nativeState.linked = true;
 
     const { useVoiceDictation } = await import('../VoiceDock');
@@ -478,6 +478,22 @@ describe('useVoiceDictation continuous sessions', () => {
       return useVoiceDictation({ onText: () => {}, onError: m => errors.push(m) });
     };
 
+    // Case 1: iOS transitions to 'inactive' during system permission prompt -> must NOT cancel startup.
+    let resolvePrompt!: (granted: boolean) => void;
+    nativeState.onGetPermission = () => new Promise(resolve => {
+      resolvePrompt = resolve;
+    });
+
+    const promptStart = useHarness().start('');
+    expect(useHarness().status).toBe('starting');
+    appStateMock.emit('inactive');
+    resolvePrompt(true);
+    expect(await promptStart).toBe(true);
+    expect(nativeState.startCalls).toHaveLength(1);
+    appStateMock.emit('active');
+    useHarness().cancel();
+
+    // Case 2: App enters 'background' before permission resolves -> cancels startup cleanly.
     let resolvePermission!: (granted: boolean) => void;
     nativeState.onGetPermission = () => new Promise(resolve => {
       resolvePermission = resolve;
@@ -486,12 +502,11 @@ describe('useVoiceDictation continuous sessions', () => {
     const startPromise = useHarness().start('');
     expect(useHarness().status).toBe('starting');
 
-    // App enters background before permission resolves.
     appStateMock.emit('background');
     resolvePermission(true);
 
     expect(await startPromise).toBe(false);
-    expect(nativeState.startCalls).toHaveLength(0);
+    expect(nativeState.startCalls).toHaveLength(1);
     expect(useHarness().status).toBe('idle');
     expect(errors).toEqual([]);
   });

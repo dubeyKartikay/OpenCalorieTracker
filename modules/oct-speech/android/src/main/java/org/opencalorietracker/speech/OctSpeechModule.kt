@@ -32,6 +32,7 @@ class OctSpeechModule : Module() {
   private var segmentInFlight: Boolean = false
   private var userStoppedSessionId: Int = 0
   private var readyForSpeech: Boolean = false
+  private var lastEmittedState: String = ""
   private var isActivityInForeground: Boolean = true
 
   private var sessionLocale: String = Locale.getDefault().toLanguageTag()
@@ -43,6 +44,7 @@ class OctSpeechModule : Module() {
   private var lastPartialTranscript: String? = null
   private var segmentStartedAtMs: Long = 0L
   private var readyAtMs: Long = 0L
+  private var endOfSpeechAtMs: Long = 0L
   private var becameReadyInSegment: Boolean = false
   private var hadTranscriptInSegment: Boolean = false
   private var consecutiveRapidEmptyErrors: Int = 0
@@ -114,9 +116,11 @@ class OctSpeechModule : Module() {
     sessionActive = false
     isListening = false
     readyForSpeech = false
+    lastEmittedState = ""
     committedTranscript = ""
     lastPartialTranscript = null
     readyAtMs = 0L
+    endOfSpeechAtMs = 0L
     becameReadyInSegment = false
     hadTranscriptInSegment = false
     consecutiveRapidEmptyErrors = 0
@@ -126,6 +130,7 @@ class OctSpeechModule : Module() {
   }
 
   private fun emitState(state: String, sessionId: Int) {
+    lastEmittedState = state
     sendEvent("onSpeechState", mapOf("state" to state, "sessionId" to sessionId))
   }
 
@@ -188,6 +193,7 @@ class OctSpeechModule : Module() {
     hadTranscriptInSegment = false
     readyForSpeech = false
     readyAtMs = 0L
+    endOfSpeechAtMs = 0L
     segmentStartedAtMs = SystemClock.elapsedRealtime()
     segmentInFlight = true
     instance.startListening(buildRecognitionIntent())
@@ -200,8 +206,8 @@ class OctSpeechModule : Module() {
     recreateRecognizer: Boolean,
   ) {
     clearRestartLocked()
-    if (readyForSpeech) {
-      readyForSpeech = false
+    readyForSpeech = false
+    if (lastEmittedState != "starting") {
       // Expose the brief non-ready handoff while keeping the voice dock visible ('starting').
       emitState("starting", sessionId)
     }
@@ -266,6 +272,9 @@ class OctSpeechModule : Module() {
 
       override fun onEndOfSpeech() {
         if (activeSessionId != sessionId || !sessionActive) return
+        if (endOfSpeechAtMs == 0L) {
+          endOfSpeechAtMs = SystemClock.elapsedRealtime()
+        }
         sendEvent("onSpeechVolume", mapOf("level" to 0.0, "sessionId" to sessionId))
       }
 
@@ -293,7 +302,12 @@ class OctSpeechModule : Module() {
 
         val now = SystemClock.elapsedRealtime()
         val elapsedMs = (now - segmentStartedAtMs).coerceAtLeast(0L)
-        val readyDurationMs = if (becameReadyInSegment && readyAtMs > 0L) (now - readyAtMs).coerceAtLeast(0L) else 0L
+        val captureEndMs = if (endOfSpeechAtMs > 0L) endOfSpeechAtMs else now
+        val readyDurationMs = if (becameReadyInSegment && readyAtMs > 0L) {
+          (captureEndMs - readyAtMs).coerceAtLeast(0L)
+        } else {
+          0L
+        }
         val decision = SpeechSignalMapper.decideErrorRecovery(
           code = error,
           segmentDurationMs = elapsedMs,
@@ -366,8 +380,10 @@ class OctSpeechModule : Module() {
         if (committed) {
           hadTranscriptInSegment = true
         }
+        val now = SystemClock.elapsedRealtime()
+        val captureEndMs = if (endOfSpeechAtMs > 0L) endOfSpeechAtMs else now
         val readyDurationMs = if (becameReadyInSegment && readyAtMs > 0L) {
-          (SystemClock.elapsedRealtime() - readyAtMs).coerceAtLeast(0L)
+          (captureEndMs - readyAtMs).coerceAtLeast(0L)
         } else {
           0L
         }
@@ -408,8 +424,10 @@ class OctSpeechModule : Module() {
           consecutiveRecognizerErrors = 0
           consecutiveNetworkErrors = 0
         } else {
+          val now = SystemClock.elapsedRealtime()
+          val captureEndMs = if (endOfSpeechAtMs > 0L) endOfSpeechAtMs else now
           val readyDurationMs = if (becameReadyInSegment && readyAtMs > 0L) {
-            (SystemClock.elapsedRealtime() - readyAtMs).coerceAtLeast(0L)
+            (captureEndMs - readyAtMs).coerceAtLeast(0L)
           } else {
             0L
           }

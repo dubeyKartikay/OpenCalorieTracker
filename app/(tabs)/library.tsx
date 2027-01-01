@@ -36,6 +36,11 @@ export default function Library() {
   const meal = requestedMeal || meals[0] || 'Breakfast';
   const chooserMeals = mealsForDay(meals, [], [meal]);
   const [query, setQuery] = useState(params.q ?? '');
+  const queryRef = useRef(params.q ?? '');
+  const setQueryTracked = useCallback((next: string) => {
+    queryRef.current = next;
+    setQuery(next);
+  }, []);
   const [exactQueryOverride, setExactQueryOverride] = useState<string | null>(null);
   const [lastParamQ, setLastParamQ] = useState(params.q);
   if (params.q !== lastParamQ) {
@@ -45,6 +50,9 @@ export default function Library() {
       setExactQueryOverride(null);
     }
   }
+  useEffect(() => {
+    queryRef.current = query;
+  }, [query]);
   const [focused, setFocused] = useState(false);
   const [filter, setFilter] = useState<string>(params.filter ?? 'All');
   const [lastFilterParam, setLastFilterParam] = useState(params.filter);
@@ -71,11 +79,6 @@ export default function Library() {
   const scrollOffsetRef = useRef(0);
   const keyboardHeight = useKeyboardHeight();
   const ensureVisible = useScrollAboveKeyboard(scrollRef, scrollOffsetRef);
-  const queryRef = useRef('');
-  const setQueryTracked = useCallback((next: string) => {
-    queryRef.current = next;
-    setQuery(next);
-  }, []);
   const voiceSession = useVoiceDictation({
     onText: next => {
       collapseExpanded();

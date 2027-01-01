@@ -76,6 +76,11 @@ export function useMealInlineComposer({
   const onNoticeRef = useRef(onNotice);
   const onTargetDateChangeRef = useRef(onTargetDateChange);
   useEffect(() => {
+    descriptionRef.current = description;
+    revisionTextRef.current = revisionText;
+  }, [description, revisionText]);
+
+  useEffect(() => {
     dateRef.current = date;
     onNoticeRef.current = onNotice;
     onTargetDateChangeRef.current = onTargetDateChange;
@@ -351,6 +356,7 @@ export function useMealInlineComposer({
       if (composerSessionRef.current !== activeSession || captureRunIdRef.current !== runId) return;
       if (proposal) {
         if (resolvedInput.revision) {
+          revisionTextRef.current = '';
           setRevisionText('');
           hapticMedium();
         } else if (options.inStage) {

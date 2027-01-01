@@ -33,6 +33,9 @@ public final class OctSpeechModule: Module {
 
   private var restartWorkItem: DispatchWorkItem?
   private var stopTimeoutWorkItem: DispatchWorkItem?
+  private var stopDrainRetryWorkItem: DispatchWorkItem?
+  private var pendingStopDrainBuffers: [AVAudioPCMBuffer] = []
+  private var lastEmittedState: String = ""
   private var observersInstalled: Bool = false
 
   private static let rapidEmptyWindowSeconds: TimeInterval = 0.6
@@ -136,7 +139,7 @@ public final class OctSpeechModule: Module {
 
           try self.configureAndStartAudioEngine(for: sessionId)
           self.startRecognitionTask(for: sessionId)
-          self.sendEvent("onSpeechState", ["state": "listening", "sessionId": sessionId])
+          self.emitState("listening", sessionId: sessionId)
           promise.resolve(["sessionId": sessionId])
         } catch {
           self.teardown(emitEnded: false)
@@ -169,11 +172,19 @@ public final class OctSpeechModule: Module {
         if self.activeTaskId > 0, let request = self.recognitionRequest {
           self.clearPendingBuffers()
           request.endAudio()
-          self.scheduleStopTimeout(for: sessionId)
+          self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: false)
         } else {
           let buffered = self.drainPendingBuffers()
-          if !buffered.isEmpty, self.startFinalDrainTask(for: sessionId, buffers: buffered) {
-            self.scheduleStopTimeout(for: sessionId)
+          if !buffered.isEmpty {
+            self.pendingStopDrainBuffers = buffered
+            if self.startFinalDrainTask(for: sessionId, buffers: buffered) {
+              self.pendingStopDrainBuffers.removeAll()
+              self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: false)
+            } else {
+              // Recognizer is temporarily unavailable; keep retrying briefly until it returns or stop timeout fires.
+              self.scheduleStopDrainRetry(for: sessionId)
+              self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: true)
+            }
           } else {
             self.commitCurrentTaskTranscript(for: sessionId)
             self.teardown(emitEnded: true)
@@ -386,15 +397,48 @@ public final class OctSpeechModule: Module {
     tapLock.unlock()
   }
 
-  private func scheduleStopTimeout(for sessionId: Int) {
+  private func emitState(_ state: String, sessionId: Int) {
+    lastEmittedState = state
+    sendEvent("onSpeechState", ["state": state, "sessionId": sessionId])
+  }
+
+  private func scheduleStopTimeout(for sessionId: Int, reportUnflushedOnTimeout: Bool) {
     clearStopTimeoutWorkItem()
     let timeout = DispatchWorkItem { [weak self] in
       guard let self = self, self.activeSessionId == sessionId, self.sessionActive else { return }
+      self.clearStopDrainRetryWorkItem()
+      let hadUnflushedBuffers = !self.pendingStopDrainBuffers.isEmpty
+      self.pendingStopDrainBuffers.removeAll()
       self.commitCurrentTaskTranscript(for: sessionId)
+      if reportUnflushedOnTimeout && hadUnflushedBuffers {
+        self.sendEvent("onSpeechError", [
+          "code": -1,
+          "message": "Speech recognition was temporarily unavailable to finish transcribing.",
+          "recoverable": true,
+          "sessionId": sessionId
+        ])
+      }
       self.teardown(emitEnded: true)
     }
     stopTimeoutWorkItem = timeout
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: timeout)
+  }
+
+  private func scheduleStopDrainRetry(for sessionId: Int) {
+    clearStopDrainRetryWorkItem()
+    let retry = DispatchWorkItem { [weak self] in
+      guard let self = self, self.activeSessionId == sessionId, self.sessionActive, self.userStopped else { return }
+      self.stopDrainRetryWorkItem = nil
+      guard !self.pendingStopDrainBuffers.isEmpty else { return }
+      let buffers = self.pendingStopDrainBuffers
+      if self.startFinalDrainTask(for: sessionId, buffers: buffers) {
+        self.pendingStopDrainBuffers.removeAll()
+      } else {
+        self.scheduleStopDrainRetry(for: sessionId)
+      }
+    }
+    stopDrainRetryWorkItem = retry
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: retry)
   }
 
   private func startFinalDrainTask(for sessionId: Int, buffers: [AVAudioPCMBuffer]) -> Bool {
@@ -453,6 +497,11 @@ public final class OctSpeechModule: Module {
     stopTimeoutWorkItem = nil
   }
 
+  private func clearStopDrainRetryWorkItem() {
+    stopDrainRetryWorkItem?.cancel()
+    stopDrainRetryWorkItem = nil
+  }
+
   private func commitCurrentTaskTranscript(for sessionId: Int) {
     let merged = Self.mergeTranscript(committedTranscript, currentTaskTranscript)
     currentTaskTranscript = ""
@@ -494,6 +543,9 @@ public final class OctSpeechModule: Module {
       // Transient recognizer unavailability (e.g. route/network blip) uses bounded recovery.
       consecutiveServiceErrors += 1
       if consecutiveServiceErrors <= Self.maxServiceRetries {
+        if lastEmittedState != "starting" {
+          emitState("starting", sessionId: sessionId)
+        }
         let delay: TimeInterval = consecutiveServiceErrors == 1
           ? 0.25
           : (consecutiveServiceErrors == 2 ? 0.5 : 1.0)
@@ -542,6 +594,9 @@ public final class OctSpeechModule: Module {
     hadSpeechInTask = false
     taskStartedAt = ProcessInfo.processInfo.systemUptime
     attachRequestAndReplayPending(request, for: sessionId)
+    if lastEmittedState != "listening" {
+      emitState("listening", sessionId: sessionId)
+    }
 
     recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
       DispatchQueue.main.async {
@@ -652,6 +707,9 @@ public final class OctSpeechModule: Module {
     let endedSession = activeSessionId
     clearRestartWorkItem()
     clearStopTimeoutWorkItem()
+    clearStopDrainRetryWorkItem()
+    pendingStopDrainBuffers.removeAll()
+    lastEmittedState = ""
     sessionActive = false
     isListening = false
     userStopped = false

@@ -82,8 +82,8 @@ function isWebPageHidden(): boolean {
 
 function isNativeAppForeground(): boolean {
   if (Platform.OS === 'web') return true;
-  const state = AppState?.currentState;
-  return !state || state === 'active';
+  // iOS emits 'inactive' during system permission prompts; only 'background' means backgrounded.
+  return AppState?.currentState !== 'background';
 }
 
 function getWebSpeechRecognitionCtor(): WebSpeechRecognitionCtor | null {
@@ -352,7 +352,7 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
       };
     }
     const sub = AppState?.addEventListener?.('change', nextState => {
-      if (nextState !== 'active') {
+      if (nextState === 'background') {
         cancel();
       }
     });
