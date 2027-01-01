@@ -16,7 +16,7 @@ import type { ActiveCaptureState, CaptureOutcome } from '../../../app/AppRuntime
 import { hapticLight, hapticMedium, hapticSelection } from '../../haptics';
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DraftReveal, LockFlash, SpringPressable } from './DraftMotion';
-import { emptyReelMotion, liveToolCount, reelMotion } from './draftLayoutMath';
+import { emptyReelMotion, liveToolCount, reelMotion, searchActivityLabel } from './draftLayoutMath';
 import { DoopIcon } from '../DoopIcons';
 import { energyValue, number } from '../primitives';
 
@@ -161,21 +161,14 @@ function Tool({ event, unit, live, onSearchDone }: { event: DraftActivity; unit:
     setLockedCount(count => count + 1);
   }, []);
 
-  const hits = event.kind === 'search' ? event.rows.reduce((n, row) => n + (row.candidates?.length ?? 0), 0) : 0;
-  const unavailable = event.kind === 'search' && event.rows.some(row => row.unavailable);
-  const name = event.kind === 'search'
-    ? event.tool === 'search_open_food_facts' ? 'Open Food Facts' : (event.tool ?? 'catalog') + '(' + event.rows.length + ')'
-    : event.kind === 'calculate'
-      ? (event.tool ?? 'portions') + '()'
-      : 'finalize_draft()';
+  const search = event.kind === 'search' ? searchActivityLabel(event, allReelsLanded) : null;
+  const name = search?.name ?? (event.kind === 'calculate' ? (event.tool ?? 'portions') + '()' : 'finalize_draft()');
   const n = event.kind === 'calculate' ? event.nutrients : null;
-  const badge = event.kind === 'search'
-    ? (!allReelsLanded ? `scanning ${totalRows}…` : unavailable ? 'unavailable' : hits + (hits === 1 ? ' hit' : ' hits'))
-    : event.kind === 'calculate'
-      ? (event.estimated ? '~' : '') + number(energyValue(n?.kcal, unit)) + ' ' + unit
-      : event.count + (event.count === 1 ? ' item' : ' items');
+  const badge = event.kind === 'calculate'
+    ? (event.estimated ? '~' : '') + number(energyValue(n?.kcal, unit)) + ' ' + unit
+    : event.kind === 'verify' ? event.count + (event.count === 1 ? ' item' : ' items') : search?.badge;
   const active = event.kind === 'search' && !allReelsLanded;
-  const dotColor = active ? colors.accent : unavailable ? colors.warning : colors.success;
+  const dotColor = active ? colors.accent : search?.unavailable ? colors.warning : colors.success;
 
   return (
     <DraftReveal enabled={live} duration={200}>

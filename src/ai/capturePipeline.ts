@@ -177,7 +177,7 @@ async function preserveCompositeCoverage(
   }));
 }
 export interface CaptureMealDraftOptions {
-  searchOff?: (query: string, signal: AbortSignal) => Promise<FoodRecord[]>;
+  searchOff?: (query: string, signal: AbortSignal, onStart: () => void) => Promise<FoodRecord[] | null>;
   provider: AIProvider; catalog: MealCaptureCatalog; text: string; imageDataUrl?: string;
   model?: string; knownModels?: readonly AIModelOption[] | undefined; meal: string; signal?: AbortSignal;
   onActivity?: ((event: DraftActivity) => void) | undefined;
@@ -405,11 +405,14 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
           const key = query.toLowerCase().replace(/\s+/g, ' ');
           if (onlineQueries.has(key) || onlineQueries.size >= 3) throw new DraftToolError('Use previous results or estimate this item.');
           onlineQueries.add(key);
-          onStage?.('matching');
-          options.onActivity?.({ kind: 'search', tool: 'search_open_food_facts', rows: [{ query, candidates: null }] });
-          const foods = await raceAbort(options.searchOff(query, controller.signal), controller.signal).catch(() => null);
+          let started = false;
+          const foods = await raceAbort(options.searchOff(query, controller.signal, () => {
+            started = true;
+            onStage?.('matching');
+            options.onActivity?.({ kind: 'search', tool: 'search_open_food_facts', rows: [{ query, candidates: null }] });
+          }), controller.signal);
           checkActive();
-          options.onActivity?.({ kind: 'search', tool: 'search_open_food_facts', rows: [{
+          if (started) options.onActivity?.({ kind: 'search', tool: 'search_open_food_facts', rows: [{
             query, candidates: foods?.map(food => food.name) ?? [], unavailable: !foods,
           }] });
           result = { query, unavailable: !foods, candidates: (foods ?? []).map((food, withinPackRank) => describeCandidate({

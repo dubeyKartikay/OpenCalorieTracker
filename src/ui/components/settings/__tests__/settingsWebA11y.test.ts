@@ -63,7 +63,7 @@ vi.mock('../../doop', () => ({
   NumericEditor: () => React.createElement('div', { 'data-testid': 'numeric-editor' }),
 }));
 
-vi.mock('expo-router', () => ({ Link: 'a' }));
+vi.mock('expo-router', () => ({ Link: ({ children }: React.PropsWithChildren) => children }));
 
 vi.mock('expo-document-picker', () => ({
   getDocumentAsync: async () => ({ canceled: true, assets: [] }),

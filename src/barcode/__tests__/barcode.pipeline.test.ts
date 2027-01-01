@@ -8,7 +8,7 @@ import { LibraryRepo } from '../../storage/repos/libraryRepo';
 import { PacksRepo } from '../../storage/repos/packsRepo';
 import {
   BarcodeResolver, createBarcodeScanTelemetry, fetchOpenFoodFactsProduct, getCachedOffProduct,
-  getFossScannerCapability, initOffCache, OFF_USER_AGENT, OffLookupError, parseNutritionLabelText, putCachedOffProduct, searchOpenFoodFacts,
+  getFossScannerCapability, initOffCache, OFF_USER_AGENT, OffLookupError, parseNutritionLabelText, putCachedOffProduct, createOpenFoodFactsSearch,
 } from '..';
 
 const scope = resources();
@@ -187,6 +187,39 @@ describe('direct Open Food Facts mapping', () => {
 });
 
 describe('Open Food Facts product search', () => {
+  const searchOpenFoodFacts = createOpenFoodFactsSearch();
+
+  it('limits each client to ten requests per rolling minute and ignores pre-cancelled requests', async () => {
+    let now = 0;
+    const search = createOpenFoodFactsSearch(() => now);
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ products: [] }));
+    const controller = new AbortController();
+    controller.abort();
+    await expect(search('cake', { fetchImpl, signal: controller.signal })).rejects.toMatchObject({ kind: 'timeout' });
+    for (let i = 0; i < 10; i++) await search('cake', { fetchImpl });
+    now = 59_999;
+    await expect(search('cake', { fetchImpl })).rejects.toMatchObject({ status: 429 });
+    expect(fetchImpl).toHaveBeenCalledTimes(10);
+    await expect(createOpenFoodFactsSearch(() => now)('cake', { fetchImpl })).resolves.toEqual([]);
+    now = 60_000;
+    await expect(search('cake', { fetchImpl })).resolves.toEqual([]);
+  });
+
+  it('limits results and bounds crowd-sourced labels before they reach the assistant', async () => {
+    const products = Array.from({ length: 8 }, (_, i) => ({
+      code: String(1000 + i), product_name: 'Ice\ncream' + 'x'.repeat(250), brands: 'A\u0000B',
+      serving_size: 'One\tslice (50 g)', nutriments: core,
+    }));
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      products: [{ ...products[0], code: 'abc123' }, ...products],
+    }));
+    const results = await searchOpenFoodFacts('ice cream', { fetchImpl });
+    expect(results).toHaveLength(6);
+    expect(results[0]?.food).toMatchObject({ source_id: '1000', brand: 'A B', serving_g: 50, units: [{ label: 'One slice (50 g)' }] });
+    expect(results[0]?.food.name).toHaveLength(160);
+    expect(results[0]?.food.name).toMatch(/^Ice cream/);
+  });
+
   it('sends an encoded product query and skips unusable or duplicate products', async () => {
     const product = { code: unknown.rawCode, product_name: 'Chocolate & vanilla', brands: 'Example', nutriments: core };
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ products: [

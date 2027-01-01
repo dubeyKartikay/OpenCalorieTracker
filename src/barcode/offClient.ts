@@ -112,16 +112,27 @@ export async function fetchOpenFoodFactsProduct(normalized: NormalizedBarcode, o
   return !body || body.status === 0 ? null : mapProduct(body.product, code);
 }
 
+// Share a rolling budget across drafts in this app, without retaining product names.
+export function createOpenFoodFactsSearch(now = () => performance.now()) {
+  const searchTimes: number[] = [];
+  return async (query: string, options: OffLookupOptions = {}): Promise<OffProduct[]> => {
+    if (options.signal?.aborted) throw new OffLookupError('timeout', 'Open Food Facts lookup cancelled');
+    const terms = query.trim().replace(/\s+/g, ' ');
+    if (!terms || terms.length > 160) return [];
+    const time = now();
+    while (searchTimes.length && searchTimes[0]! <= time - 60_000) searchTimes.shift();
+    if (searchTimes.length >= 10) throw new OffLookupError('http', 'Open Food Facts search limit reached', 429);
+    searchTimes.push(time);
+    return searchProducts(terms, options);
+  };
+}
+
+function productLabel(value: unknown): string | null {
+  return text(value)?.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 160) || null;
+}
+
 // Full-text searches use the CGI endpoint. The v2 search endpoint only supports structured filters.
-// Keep a rolling budget across drafts without retaining any product names.
-const searchTimes: number[] = [];
-export async function searchOpenFoodFacts(query: string, options: OffLookupOptions = {}): Promise<OffProduct[]> {
-  const terms = query.trim().replace(/\s+/g, ' ');
-  if (!terms || terms.length > 160 || options.signal?.aborted) return [];
-  const now = Date.now();
-  while (searchTimes.length && searchTimes[0]! <= now - 60_000) searchTimes.shift();
-  if (searchTimes.length >= 10) throw new OffLookupError('http', 'Open Food Facts search limit reached', 429);
-  searchTimes.push(now);
+async function searchProducts(terms: string, options: OffLookupOptions): Promise<OffProduct[]> {
   const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(terms)}&search_simple=1&action=process&json=1&page_size=20&fields=${fields}`;
   const body = await requestOff(url, { timeoutMs: 5000, ...options });
   if (!Array.isArray(body?.products)) throw new OffLookupError('invalid_product', 'Invalid Open Food Facts search response');
@@ -129,9 +140,12 @@ export async function searchOpenFoodFacts(query: string, options: OffLookupOptio
   for (const row of body.products) {
     const product = object(row);
     const code = text(product.code);
-    if (!code || !/^\d{4,14}$/.test(code) || !text(product.product_name) || results.has(code)) continue;
+    const name = productLabel(product.product_name);
+    if (!code || !/^\d{4,14}$/.test(code) || !name || results.has(code)) continue;
     try {
-      results.set(code, mapProduct(product, code));
+      results.set(code, mapProduct({
+        ...product, product_name: name, brands: productLabel(product.brands), serving_size: productLabel(product.serving_size),
+      }, code));
       if (results.size === 6) break;
     } catch (error) {
       // A listing without complete macros shouldn't hide other usable matches.

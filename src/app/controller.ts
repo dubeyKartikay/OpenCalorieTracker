@@ -7,7 +7,7 @@ import { DiaryRepo, GoalsRepo, HealthSyncRepo, LibraryRepo, PacksRepo, PhotoDraf
 import type { SqlDatabase } from '../storage';
 import { createUnavailableHealthPort, HealthSyncEngine } from '../health';
 import type { HealthCapability, HealthPermissionsState, HealthPermissionScope, HealthPlatformPort, HealthWeightImportResult } from '../health';
-import { BarcodeResolver, parseNutritionLabelText, searchOpenFoodFacts } from '../barcode';
+import { BarcodeResolver, createOpenFoodFactsSearch, OffLookupError, parseNutritionLabelText } from '../barcode';
 import type { BarcodeResolution } from '../barcode';
 import { AIError, AI_MODEL_OPTIONS, BUNDLED_AI_MODEL_MANIFEST, DEFAULT_AGENT_NAME_HINT, DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, LEGACY_RETIRED_AI_MODELS, OAUTH_CALLBACK_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS, OPENAI_DYNAMIC_CLIENT_ID, OAuthTokenError, OpenAIResponsesProvider, applyClarifyingAnswer, buildAuthorizationUrl, captureMealDraft, reviseMealDraft, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken, verifyOAuthIdToken } from '../ai';
 import type { AIAuthMode, AIModelManifest, AIModelOption, AIModelsCatalogState, AIProvider, LoopbackAuthPort, DraftActivity, DraftTurn, MealCaptureStage, MealDraftProposal, NutritionLabelExtraction, PkceCryptoProvider } from '../ai';
@@ -223,6 +223,8 @@ export class AppController {
   private aiConsentGeneration = 0;
   private credentialAbortController = new AbortController();
   private aiRequestAbortController = new AbortController();
+  private productSearchAbortController = new AbortController();
+  private readonly searchOpenFoodFacts = createOpenFoodFactsSearch();
   private modelDiscoveryAbortController = new AbortController();
   private credentialOpChain: Promise<void> = Promise.resolve();
   private oauthConnectAttempt = 0;
@@ -260,7 +262,12 @@ export class AppController {
       await Promise.allSettled([...this.activeDiaryOps, ...this.entryHealthChains.values()]);
     }
   }
+  private abortProductSearches() {
+    this.productSearchAbortController.abort();
+    this.productSearchAbortController = new AbortController();
+  }
   private abortActiveAIRequests() {
+    this.abortProductSearches();
     this.aiRequestAbortController.abort();
     this.aiRequestAbortController = new AbortController();
   }
@@ -727,6 +734,8 @@ export class AppController {
       : patch;
     if (normalizedPatch.aiConsentAccepted === false) {
       this.invalidateAIConsent();
+    } else if (normalizedPatch.allowAIProductSearch === false) {
+      this.abortProductSearches();
     }
     const value = await this.deps.userDb.withTransactionAsync(tx => writePreferences(tx, normalizedPatch));
     if (normalizedPatch.healthNutritionWriteEnabled) await this.flushPendingHealthDeletes();
@@ -2086,6 +2095,7 @@ export class AppController {
     const capturedConsentGen = this.aiConsentGeneration;
     const capturedResetGen = this.dataResetGeneration;
     const authAbortSignal = this.aiRequestAbortController.signal;
+    const productSearchSignal = this.productSearchAbortController.signal;
     const assertInferenceAllowed = () => {
       if (this.pendingCredentialMutations > 0 || this.credentialGeneration !== capturedGen) throw new AIError('not_connected');
       if (this.closed || this.resetDepth > 0 || this.dataResetGeneration !== capturedResetGen || this.aiConsentGeneration !== capturedConsentGen) {
@@ -2192,13 +2202,30 @@ export class AppController {
         knownModels,
         fetch: this.deps.aiFetch,
       });
-    const searchOff = async (query: string, searchSignal: AbortSignal) => {
+    const searchOff = async (query: string, searchSignal: AbortSignal, onStart: () => void) => {
       const current = await this.getPreferences();
-      if (!current.allowAIProductSearch || !current.aiConsentAccepted || !canSend() || searchSignal.aborted) {
-        throw new AIError('refusal');
+      assertInferenceAllowed();
+      if (!current.aiConsentAccepted || !isEffectiveModelAllowedNow()) throw new AIError('refusal');
+      if (searchSignal.aborted) throw new AIError('timeout');
+      if (!current.allowAIProductSearch || productSearchSignal.aborted) return null;
+      const request = new AbortController();
+      const cancel = () => request.abort();
+      productSearchSignal.addEventListener('abort', cancel, { once: true });
+      searchSignal.addEventListener('abort', cancel, { once: true });
+      try {
+        onStart();
+        const products = await this.searchOpenFoodFacts(query, { signal: request.signal });
+        assertInferenceAllowed();
+        return productSearchSignal.aborted ? null : products.map(product => product.food);
+      } catch (error) {
+        // Sign-out and AI revocation end the whole draft. An OFF opt-out only ends this lookup.
+        assertInferenceAllowed();
+        if (error instanceof OffLookupError) return null;
+        throw error;
+      } finally {
+        productSearchSignal.removeEventListener('abort', cancel);
+        searchSignal.removeEventListener('abort', cancel);
       }
-      const products = await searchOpenFoodFacts(query, { signal: searchSignal });
-      return products.map(product => product.food);
     };
     return { provider, model: effectiveModel, knownModels, ...(preferences.allowAIProductSearch ? { searchOff } : {}) };
   }
@@ -2676,6 +2703,7 @@ export class AppController {
   }
   async close() {
     this.closed = true;
+    this.abortActiveAIRequests();
     this.dataResetGeneration++;
     this.clearUndoTimer();
     await this.waitForActivePackOps();

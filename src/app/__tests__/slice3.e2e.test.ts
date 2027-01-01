@@ -190,7 +190,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(await app.exportJson()).not.toContain('Opt-in food');
   });
 
-  it.each(['disabled', 'revoked', 'match', 'incomplete', 'offline'] as const)(
+  it.each(['disabled', 'revoked', 'unknown reference', 'match', 'incomplete', 'offline'] as const)(
     'searches Open Food Facts after local AI results and preserves provenance on confirmation (%s)', async scenario => {
       const query = 'Havmor ice cream cake';
       const fetch = vi.fn<typeof globalThis.fetch>();
@@ -216,7 +216,7 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
           expect(results[0].query_ref).toBeUndefined();
           expect(Boolean(results[1].query_ref)).toBe(scenario !== 'disabled');
           if (scenario === 'revoked') await app.updatePreferences({ allowAIProductSearch: false });
-          return call('search_open_food_facts', { query_ref: results[1].query_ref ?? 'query_1' });
+          return call('search_open_food_facts', { query_ref: scenario === 'unknown reference' ? 'unknown' : results[1].query_ref ?? 'query_1' });
         })
         .mockImplementationOnce(async ({ history }) => {
           const output = JSON.parse(String(history.at(-1)?.output));
@@ -231,8 +231,10 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
         })
         .mockResolvedValueOnce(call('finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }));
       const draft = await app.captureMealWithAI({ text: 'My private meal note, 50 g Havmor icecream cake', meal: 'Snack', date: DATE });
-      if (scenario === 'disabled' || scenario === 'revoked') expect(fetch).not.toHaveBeenCalled();
-      else {
+      if (scenario === 'disabled' || scenario === 'revoked' || scenario === 'unknown reference') {
+        expect(fetch).not.toHaveBeenCalled();
+        expect(app.getActiveDraft()?.turns[0]?.activity).not.toContainEqual(expect.objectContaining({ tool: 'search_open_food_facts' }));
+      } else {
         expect(fetch).toHaveBeenCalledOnce();
         const url = new URL(String(fetch.mock.calls[0]![0]));
         expect(url.searchParams.get('search_terms')).toBe(query);
@@ -247,6 +249,43 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
       expect(entry?.provenance_kind).toBe(match ? 'database' : 'ai_estimate');
       if (match) expect(entry?.food).toMatchObject({ source_pack_id: 'open-food-facts-live', source_id: '4006381333931' });
       expect((await app.day(DATE)).totals.nutrients?.kcal).toBe(match ? 120 : 100);
+    },
+  );
+
+  it.each(['consent', 'disconnect', 'reset', 'product search'] as const)(
+    'aborts an in-flight product request when revoking %s', async reason => {
+      const started = Promise.withResolvers<AbortSignal>();
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation((_url, init) => {
+        started.resolve(init!.signal!);
+        return new Promise(() => {});
+      }));
+      const query = 'Havmor ice cream cake';
+      const call = (name: string, args: unknown) => [{ type: 'function_call', name, call_id: name, arguments: JSON.stringify(args) }];
+      const completeWithTools = vi.fn<NonNullable<AIProvider['completeWithTools']>>()
+        .mockResolvedValueOnce(call('search_foods', { queries: [{ query }] }))
+        .mockResolvedValueOnce(call('search_open_food_facts', { query_ref: 'query_1' }))
+        .mockResolvedValueOnce(call('set_draft', { clarification_needs: [], items: [{
+          query, display_name: query, candidate_ref: null, food_form: 'other', prep_state: 'unknown',
+          amount: 50, unit: 'g', portion_certainty: 'stated',
+          estimated_fallback_per_100g: { kcal: 200, protein_g: 4, carbs_g: 28, fat_g: 8, fiber_g: null },
+        }] }))
+        .mockResolvedValueOnce(call('finalize_draft', { reviewed_revision: 1, clarifying_questions: [] }));
+      const { app } = await open({ aiProviderFactory: () => ({ ...mockAI(), completeWithTools }) });
+      await connect(app);
+      await app.updatePreferences({ allowAIProductSearch: true });
+      const pending = app.captureMealWithAI({ text: query, meal: 'Snack', date: DATE });
+      const signal = await started.promise;
+      expect(signal.aborted).toBe(false);
+      const outcome = reason === 'product search'
+        ? expect(pending).resolves.toMatchObject({ items: [{ provenance_kind: 'ai_estimate' }] })
+        : expect(pending).rejects.toMatchObject({ code: reason === 'consent' ? 'refusal' : 'not_connected' });
+      if (reason === 'consent') await app.setAIConsent(false);
+      if (reason === 'disconnect') await app.disconnectAI();
+      if (reason === 'reset') await app.deleteLocalData();
+      if (reason === 'product search') await app.updatePreferences({ allowAIProductSearch: false });
+      expect(signal.aborted).toBe(true);
+      await outcome;
+      expect(completeWithTools).toHaveBeenCalledTimes(reason === 'product search' ? 4 : 2);
     },
   );
 

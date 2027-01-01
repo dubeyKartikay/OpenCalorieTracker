@@ -98,6 +98,14 @@ export function ingredientDelay(index: number) {
   return 295 + Math.min(index, 6) * 115;
 }
 
+export function searchActivityLabel(event: Extract<DraftActivity, { kind: 'search' }>, settled: boolean) {
+  const name = event.tool === 'search_open_food_facts' ? 'Open Food Facts' : `${event.tool ?? 'catalog'}(${event.rows.length})`;
+  if (!settled) return { name, badge: `scanning ${event.rows.length}…`, unavailable: false };
+  if (event.rows.some(row => row.unavailable)) return { name, badge: 'unavailable', unavailable: true };
+  const hits = event.rows.reduce((n, row) => n + (row.candidates?.length ?? 0), 0);
+  return { name, badge: hits === 1 ? '1 hit' : `${hits} hits`, unavailable: false };
+}
+
 // Pace live search batches one at a time so earlier spinning reels stay in view
 // until they settle, and hold downstream calculate/verify cards until every reel lands.
 export function liveToolCount(activity: readonly Pick<DraftActivity, 'kind'>[], settled: number) {
