@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -23,11 +24,28 @@ import java.util.concurrent.atomic.AtomicInteger
 class OctSpeechModule : Module() {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val sessionCounter = AtomicInteger(0)
+
   private var recognizer: SpeechRecognizer? = null
   private var activeSessionId: Int = 0
+  private var sessionActive: Boolean = false
   private var isListening: Boolean = false
+  private var segmentInFlight: Boolean = false
   private var userStoppedSessionId: Int = 0
+  private var hasEmittedListening: Boolean = false
+
+  private var sessionLocale: String = Locale.getDefault().toLanguageTag()
+  private var useOnDeviceForSession: Boolean = false
+  private var preferOfflineForSession: Boolean = false
+
+  private var committedTranscript: String = ""
+  private var lastPartialTranscript: String? = null
+  private var segmentStartedAtMs: Long = 0L
+  private var hadSpeechInSegment: Boolean = false
+  private var consecutiveRapidEmptyErrors: Int = 0
+  private var consecutiveTransientErrors: Int = 0
+
   private var stopTimeoutRunnable: Runnable? = null
+  private var restartRunnable: Runnable? = null
 
   private fun requireContext(): Context =
     appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -44,6 +62,14 @@ class OctSpeechModule : Module() {
     else mainHandler.post(block)
   }
 
+  private fun allocateSessionId(requested: Int?): Int {
+    if (requested != null && requested > 0) {
+      sessionCounter.updateAndGet { current -> maxOf(current, requested) }
+      return requested
+    }
+    return sessionCounter.incrementAndGet()
+  }
+
   private fun clearStopTimeoutLocked() {
     val runnable = stopTimeoutRunnable
     stopTimeoutRunnable = null
@@ -52,9 +78,16 @@ class OctSpeechModule : Module() {
     }
   }
 
-  private fun destroyRecognizerLocked() {
-    clearStopTimeoutLocked()
-    isListening = false
+  private fun clearRestartLocked() {
+    val runnable = restartRunnable
+    restartRunnable = null
+    if (runnable != null) {
+      mainHandler.removeCallbacks(runnable)
+    }
+  }
+
+  private fun destroyRecognizerOnlyLocked() {
+    segmentInFlight = false
     val current = recognizer
     recognizer = null
     if (current != null) {
@@ -69,9 +102,242 @@ class OctSpeechModule : Module() {
     }
   }
 
+  private fun teardownSessionLocked() {
+    clearStopTimeoutLocked()
+    clearRestartLocked()
+    sessionActive = false
+    isListening = false
+    hasEmittedListening = false
+    committedTranscript = ""
+    lastPartialTranscript = null
+    hadSpeechInSegment = false
+    consecutiveRapidEmptyErrors = 0
+    consecutiveTransientErrors = 0
+    destroyRecognizerOnlyLocked()
+  }
+
   private fun emitState(state: String, sessionId: Int) {
     sendEvent("onSpeechState", mapOf("state" to state, "sessionId" to sessionId))
   }
+
+  private fun buildRecognitionIntent(): Intent =
+    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      putExtra(RecognizerIntent.EXTRA_LANGUAGE, sessionLocale)
+      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+      // Do not ask Android to auto-end on short pauses; keep the stream open until the user taps Stop.
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 60_000L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 60_000L)
+      if (preferOfflineForSession || useOnDeviceForSession) {
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+      }
+    }
+
+  private fun commitSegmentTextLocked(sessionId: Int, segmentText: String?): Boolean {
+    val merged = SpeechSignalMapper.mergeTranscript(committedTranscript, segmentText)
+    lastPartialTranscript = null
+    if (merged.isEmpty() || merged == committedTranscript) return false
+    committedTranscript = merged
+    sendEvent("onSpeechResult", mapOf("text" to committedTranscript, "sessionId" to sessionId))
+    return true
+  }
+
+  private fun createRecognizerInstanceLocked(context: Context, sessionId: Int): SpeechRecognizer {
+    val instance = if (useOnDeviceForSession && isOnDeviceAvailable(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+    } else {
+      SpeechRecognizer.createSpeechRecognizer(context)
+    }
+    instance.setRecognitionListener(createRecognitionListener(context, sessionId))
+    recognizer = instance
+    return instance
+  }
+
+  private fun startSegmentLocked(context: Context, sessionId: Int, recreateRecognizer: Boolean) {
+    if (activeSessionId != sessionId || !sessionActive || !isListening || userStoppedSessionId == sessionId) {
+      return
+    }
+    if (recreateRecognizer) {
+      destroyRecognizerOnlyLocked()
+    }
+    val instance = recognizer ?: createRecognizerInstanceLocked(context, sessionId)
+    lastPartialTranscript = null
+    hadSpeechInSegment = false
+    segmentStartedAtMs = SystemClock.elapsedRealtime()
+    segmentInFlight = true
+    instance.startListening(buildRecognitionIntent())
+  }
+
+  private fun scheduleRestartLocked(
+    context: Context,
+    sessionId: Int,
+    delayMs: Long,
+    recreateRecognizer: Boolean,
+  ) {
+    clearRestartLocked()
+    val runnable = Runnable {
+      restartRunnable = null
+      if (activeSessionId != sessionId || !sessionActive || !isListening || userStoppedSessionId == sessionId) {
+        return@Runnable
+      }
+      try {
+        startSegmentLocked(context, sessionId, recreateRecognizer)
+      } catch (error: Throwable) {
+        teardownSessionLocked()
+        sendEvent(
+          "onSpeechError",
+          mapOf(
+            "code" to SpeechSignalMapper.ERROR_CLIENT,
+            "message" to (error.message ?: "Voice dictation stopped unexpectedly."),
+            "recoverable" to true,
+            "sessionId" to sessionId,
+          ),
+        )
+        emitState("ended", sessionId)
+      }
+    }
+    restartRunnable = runnable
+    mainHandler.postDelayed(runnable, delayMs)
+  }
+
+  private fun createRecognitionListener(context: Context, sessionId: Int): RecognitionListener =
+    object : RecognitionListener {
+      override fun onReadyForSpeech(params: Bundle?) {
+        if (activeSessionId != sessionId || !sessionActive || !isListening || !segmentInFlight) return
+        if (!hasEmittedListening) {
+          hasEmittedListening = true
+          emitState("listening", sessionId)
+        }
+      }
+
+      override fun onBeginningOfSpeech() {
+        if (activeSessionId != sessionId || !sessionActive || !segmentInFlight) return
+        hadSpeechInSegment = true
+        consecutiveRapidEmptyErrors = 0
+        consecutiveTransientErrors = 0
+      }
+
+      override fun onRmsChanged(rmsdB: Float) {
+        if (activeSessionId != sessionId || !sessionActive || !isListening || !segmentInFlight) return
+        sendEvent(
+          "onSpeechVolume",
+          mapOf("level" to SpeechSignalMapper.normalizeRmsDb(rmsdB), "sessionId" to sessionId),
+        )
+      }
+
+      override fun onBufferReceived(buffer: ByteArray?) {}
+
+      override fun onEndOfSpeech() {
+        if (activeSessionId != sessionId || !sessionActive) return
+        sendEvent("onSpeechVolume", mapOf("level" to 0.0, "sessionId" to sessionId))
+      }
+
+      override fun onError(error: Int) {
+        if (activeSessionId != sessionId || !segmentInFlight) return
+        segmentInFlight = false
+        val stoppedByUser = userStoppedSessionId == sessionId
+
+        // Preserve any spoken partial words from the interrupted segment.
+        commitSegmentTextLocked(sessionId, lastPartialTranscript)
+
+        if (stoppedByUser) {
+          teardownSessionLocked()
+          emitState("ended", sessionId)
+          return
+        }
+
+        if (!sessionActive || !isListening) {
+          teardownSessionLocked()
+          emitState("ended", sessionId)
+          return
+        }
+
+        val elapsedMs = (SystemClock.elapsedRealtime() - segmentStartedAtMs).coerceAtLeast(0L)
+        val decision = SpeechSignalMapper.decideErrorRecovery(
+          code = error,
+          segmentDurationMs = elapsedMs,
+          hadSpeechInSegment = hadSpeechInSegment,
+          consecutiveRapidEmptyErrors = consecutiveRapidEmptyErrors,
+          consecutiveTransientErrors = consecutiveTransientErrors,
+          usingOnDevice = useOnDeviceForSession,
+          onDeviceAvailable = isOnDeviceAvailable(context),
+        )
+        consecutiveRapidEmptyErrors = decision.nextRapidEmptyErrors
+        consecutiveTransientErrors = decision.nextTransientErrors
+
+        if (decision.shouldRestart) {
+          if (decision.switchToOnDevice) {
+            useOnDeviceForSession = true
+          }
+          if (decision.recreateRecognizer) {
+            destroyRecognizerOnlyLocked()
+          }
+          scheduleRestartLocked(
+            context = context,
+            sessionId = sessionId,
+            delayMs = decision.delayMs,
+            recreateRecognizer = decision.recreateRecognizer,
+          )
+          return
+        }
+
+        teardownSessionLocked()
+        val mapped = SpeechSignalMapper.mapError(error)
+        sendEvent(
+          "onSpeechError",
+          mapOf(
+            "code" to error,
+            "message" to mapped.message,
+            "recoverable" to mapped.recoverable,
+            "sessionId" to sessionId,
+          ),
+        )
+        emitState("ended", sessionId)
+      }
+
+      override fun onResults(results: Bundle?) {
+        if (activeSessionId != sessionId || !segmentInFlight) return
+        segmentInFlight = false
+        val stoppedByUser = userStoppedSessionId == sessionId
+        val text = SpeechSignalMapper.pickTranscript(
+          results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+        ) ?: lastPartialTranscript
+
+        commitSegmentTextLocked(sessionId, text)
+        consecutiveRapidEmptyErrors = 0
+        consecutiveTransientErrors = 0
+
+        if (stoppedByUser || !sessionActive || !isListening) {
+          teardownSessionLocked()
+          emitState("ended", sessionId)
+          return
+        }
+
+        // Continue dictating seamlessly across natural pauses until the user taps Stop.
+        scheduleRestartLocked(
+          context = context,
+          sessionId = sessionId,
+          delayMs = 120L,
+          recreateRecognizer = false,
+        )
+      }
+
+      override fun onPartialResults(partialResults: Bundle?) {
+        if (activeSessionId != sessionId || !sessionActive || !isListening || !segmentInFlight) return
+        val text = SpeechSignalMapper.pickTranscript(
+          partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+        ) ?: return
+        hadSpeechInSegment = true
+        consecutiveRapidEmptyErrors = 0
+        consecutiveTransientErrors = 0
+        lastPartialTranscript = text
+        val cumulative = SpeechSignalMapper.mergeTranscript(committedTranscript, text)
+        sendEvent("onSpeechPartial", mapOf("text" to cumulative, "sessionId" to sessionId))
+      }
+
+      override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
 
   override fun definition() = ModuleDefinition {
     Name("OctSpeech")
@@ -134,105 +400,30 @@ class OctSpeechModule : Module() {
       val locale = (options?.get("locale") as? String)?.takeIf { it.isNotBlank() }
         ?: Locale.getDefault().toLanguageTag()
       val preferOffline = (options?.get("preferOffline") as? Boolean) == true
+      val requestedSessionId = (options?.get("sessionId") as? Number)?.toInt()
 
       runOnMain {
         try {
-          destroyRecognizerLocked()
-          val sessionId = sessionCounter.incrementAndGet()
+          teardownSessionLocked()
+          val sessionId = allocateSessionId(requestedSessionId)
           activeSessionId = sessionId
-
-          val instance = if ((preferOffline || !standard) && onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-          } else {
-            SpeechRecognizer.createSpeechRecognizer(context)
-          }
-          recognizer = instance
+          userStoppedSessionId = 0
+          sessionLocale = locale
+          preferOfflineForSession = preferOffline
+          useOnDeviceForSession = (preferOffline || !standard) && onDevice
+          sessionActive = true
           isListening = true
-
-          instance.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-              if (activeSessionId != sessionId) return
-              emitState("listening", sessionId)
-            }
-
-            override fun onBeginningOfSpeech() {}
-
-            override fun onRmsChanged(rmsdB: Float) {
-              if (activeSessionId != sessionId || !isListening) return
-              sendEvent(
-                "onSpeechVolume",
-                mapOf("level" to SpeechSignalMapper.normalizeRmsDb(rmsdB), "sessionId" to sessionId),
-              )
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-              if (activeSessionId != sessionId) return
-              sendEvent("onSpeechVolume", mapOf("level" to 0.0, "sessionId" to sessionId))
-            }
-
-            override fun onError(error: Int) {
-              if (activeSessionId != sessionId) return
-              val stoppedByUser = userStoppedSessionId == sessionId
-              destroyRecognizerLocked()
-              if (stoppedByUser && (error == SpeechSignalMapper.ERROR_NO_MATCH || error == SpeechSignalMapper.ERROR_SPEECH_TIMEOUT)) {
-                emitState("ended", sessionId)
-                return
-              }
-              val mapped = SpeechSignalMapper.mapError(error)
-              sendEvent(
-                "onSpeechError",
-                mapOf(
-                  "code" to error,
-                  "message" to mapped.message,
-                  "recoverable" to mapped.recoverable,
-                  "sessionId" to sessionId,
-                ),
-              )
-              emitState("ended", sessionId)
-            }
-
-            override fun onResults(results: Bundle?) {
-              if (activeSessionId != sessionId) return
-              val text = SpeechSignalMapper.pickTranscript(
-                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
-              )
-              destroyRecognizerLocked()
-              if (text != null) {
-                sendEvent("onSpeechResult", mapOf("text" to text, "sessionId" to sessionId))
-              }
-              emitState("ended", sessionId)
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-              if (activeSessionId != sessionId || !isListening) return
-              val text = SpeechSignalMapper.pickTranscript(
-                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
-              ) ?: return
-              sendEvent("onSpeechPartial", mapOf("text" to text, "sessionId" to sessionId))
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-          })
-
-          val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            if (preferOffline) {
-              putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            }
-          }
+          hasEmittedListening = false
+          committedTranscript = ""
+          lastPartialTranscript = null
+          consecutiveRapidEmptyErrors = 0
+          consecutiveTransientErrors = 0
 
           emitState("starting", sessionId)
-          instance.startListening(intent)
+          startSegmentLocked(context, sessionId, recreateRecognizer = true)
           promise.resolve(mapOf("sessionId" to sessionId))
         } catch (error: Throwable) {
-          destroyRecognizerLocked()
+          teardownSessionLocked()
           promise.reject("E_START_FAILED", error.message ?: "Could not start voice dictation.", error)
         }
       }
@@ -240,28 +431,37 @@ class OctSpeechModule : Module() {
 
     AsyncFunction("stopListeningAsync") { targetSessionId: Int?, promise: Promise ->
       runOnMain {
-        val current = recognizer
         val sessionId = activeSessionId
         if (targetSessionId != null && targetSessionId > 0 && sessionId != targetSessionId) {
           promise.resolve(null)
           return@runOnMain
         }
-        if (current != null && isListening) {
+        if (sessionActive) {
+          clearRestartLocked()
           isListening = false
           userStoppedSessionId = sessionId
-          try {
-            current.stopListening()
-            clearStopTimeoutLocked()
-            val timeout = Runnable {
-              if (activeSessionId == sessionId && recognizer != null) {
-                destroyRecognizerLocked()
-                emitState("ended", sessionId)
+          val current = recognizer
+          if (current != null && segmentInFlight) {
+            try {
+              current.stopListening()
+              clearStopTimeoutLocked()
+              val timeout = Runnable {
+                if (activeSessionId == sessionId && sessionActive) {
+                  commitSegmentTextLocked(sessionId, lastPartialTranscript)
+                  teardownSessionLocked()
+                  emitState("ended", sessionId)
+                }
               }
+              stopTimeoutRunnable = timeout
+              mainHandler.postDelayed(timeout, 900L)
+            } catch (_: Throwable) {
+              commitSegmentTextLocked(sessionId, lastPartialTranscript)
+              teardownSessionLocked()
+              emitState("ended", sessionId)
             }
-            stopTimeoutRunnable = timeout
-            mainHandler.postDelayed(timeout, 900L)
-          } catch (_: Throwable) {
-            destroyRecognizerLocked()
+          } else {
+            commitSegmentTextLocked(sessionId, lastPartialTranscript)
+            teardownSessionLocked()
             emitState("ended", sessionId)
           }
         }
@@ -277,18 +477,20 @@ class OctSpeechModule : Module() {
           return@runOnMain
         }
         activeSessionId = sessionCounter.incrementAndGet()
-        destroyRecognizerLocked()
-        emitState("ended", sessionId)
+        teardownSessionLocked()
+        if (sessionId > 0) {
+          emitState("ended", sessionId)
+        }
         promise.resolve(null)
       }
     }
 
     OnActivityEntersBackground {
       runOnMain {
-        if (recognizer != null) {
+        if (sessionActive || recognizer != null) {
           val sessionId = activeSessionId
           activeSessionId = sessionCounter.incrementAndGet()
-          destroyRecognizerLocked()
+          teardownSessionLocked()
           emitState("ended", sessionId)
         }
       }
@@ -297,7 +499,7 @@ class OctSpeechModule : Module() {
     OnDestroy {
       runOnMain {
         activeSessionId = sessionCounter.incrementAndGet()
-        destroyRecognizerLocked()
+        teardownSessionLocked()
       }
     }
   }

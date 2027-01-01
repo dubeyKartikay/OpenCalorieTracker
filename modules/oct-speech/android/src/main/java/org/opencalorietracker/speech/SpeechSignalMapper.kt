@@ -1,6 +1,6 @@
 package org.opencalorietracker.speech
 
-/** Pure signal normalization and error mapping for Android SpeechRecognizer. */
+/** Pure signal normalization, transcript merging, and continuous-session recovery policy for Android SpeechRecognizer. */
 object SpeechSignalMapper {
   /** Android SpeechRecognizer error constants mirrored for JVM-only unit tests. */
   const val ERROR_NETWORK_TIMEOUT = 1
@@ -17,6 +17,9 @@ object SpeechSignalMapper {
   const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
   const val ERROR_LANGUAGE_UNAVAILABLE = 13
 
+  const val RAPID_EMPTY_ERROR_WINDOW_MS = 600L
+  const val MAX_NETWORK_RETRIES = 3
+
   /** Maps Android onRmsChanged dB values (typically -2..10 dB) into a clamped 0..1 bar level. */
   fun normalizeRmsDb(rmsDb: Float): Double {
     if (!rmsDb.isFinite()) return 0.0
@@ -32,6 +35,142 @@ object SpeechSignalMapper {
       if (trimmed.isNotEmpty()) return trimmed
     }
     return null
+  }
+
+  /** Cleanly joins a new utterance segment onto previously committed text in the same session. */
+  fun mergeTranscript(committed: String, addition: String?): String {
+    val base = committed.trim().replace(Regex("\\s+"), " ")
+    val next = addition?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+    if (next.isEmpty()) return base
+    if (base.isEmpty()) return next
+    return "$base $next"
+  }
+
+  enum class ErrorAction {
+    /** Silence / no-match boundary — never auto-end; restart seamlessly. */
+    SILENCE_RESTART,
+    /** Recognizer lifecycle reset — recreate recognizer and keep listening with capped backoff. */
+    RECOGNIZER_RESET,
+    /** Network / remote service failure — switch to on-device if available or retry up to limit. */
+    NETWORK_RETRY,
+    /** Permission, hardware, language, or quota error — stop and report immediately. */
+    FATAL,
+  }
+
+  fun classifyError(code: Int): ErrorAction = when (code) {
+    ERROR_NO_MATCH, ERROR_SPEECH_TIMEOUT -> ErrorAction.SILENCE_RESTART
+    ERROR_RECOGNIZER_BUSY, ERROR_CLIENT, ERROR_SERVER_DISCONNECTED -> ErrorAction.RECOGNIZER_RESET
+    ERROR_NETWORK_TIMEOUT, ERROR_NETWORK, ERROR_SERVER -> ErrorAction.NETWORK_RETRY
+    else -> ErrorAction.FATAL
+  }
+
+  data class RecoveryDecision(
+    val shouldRestart: Boolean,
+    val delayMs: Long,
+    val recreateRecognizer: Boolean,
+    val switchToOnDevice: Boolean,
+    val nextRapidEmptyErrors: Int,
+    val nextTransientErrors: Int,
+  )
+
+  /**
+   * Keeps dictation alive until the user explicitly stops it.
+   * Silence timeouts, no-match errors, and recognizer resets never automatically end transcription;
+   * they back off smoothly (capped at 1s) and restart listening.
+   */
+  fun decideErrorRecovery(
+    code: Int,
+    segmentDurationMs: Long,
+    hadSpeechInSegment: Boolean,
+    consecutiveRapidEmptyErrors: Int,
+    consecutiveTransientErrors: Int,
+    usingOnDevice: Boolean,
+    onDeviceAvailable: Boolean,
+  ): RecoveryDecision {
+    return when (classifyError(code)) {
+      ErrorAction.SILENCE_RESTART -> {
+        val rapidEmpty = !hadSpeechInSegment && segmentDurationMs < RAPID_EMPTY_ERROR_WINDOW_MS
+        val nextRapid = if (rapidEmpty) consecutiveRapidEmptyErrors + 1 else 0
+        val delay = when {
+          !rapidEmpty -> 120L
+          nextRapid == 1 -> 250L
+          nextRapid == 2 -> 500L
+          else -> 1_000L
+        }
+        RecoveryDecision(
+          shouldRestart = true,
+          delayMs = delay,
+          recreateRecognizer = nextRapid >= 2,
+          switchToOnDevice = false,
+          nextRapidEmptyErrors = nextRapid,
+          nextTransientErrors = 0,
+        )
+      }
+
+      ErrorAction.RECOGNIZER_RESET -> {
+        val nextTransient = consecutiveTransientErrors + 1
+        val delay = when (nextTransient) {
+          1 -> 250L
+          2 -> 500L
+          else -> 1_000L
+        }
+        RecoveryDecision(
+          shouldRestart = true,
+          delayMs = delay,
+          recreateRecognizer = true,
+          switchToOnDevice = false,
+          nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
+          nextTransientErrors = nextTransient,
+        )
+      }
+
+      ErrorAction.NETWORK_RETRY -> {
+        val nextTransient = consecutiveTransientErrors + 1
+        val switchOnDevice = !usingOnDevice && onDeviceAvailable
+        if (switchOnDevice) {
+          RecoveryDecision(
+            shouldRestart = true,
+            delayMs = 200L,
+            recreateRecognizer = true,
+            switchToOnDevice = true,
+            nextRapidEmptyErrors = 0,
+            nextTransientErrors = 0,
+          )
+        } else if (nextTransient > MAX_NETWORK_RETRIES) {
+          RecoveryDecision(
+            shouldRestart = false,
+            delayMs = 0L,
+            recreateRecognizer = false,
+            switchToOnDevice = false,
+            nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
+            nextTransientErrors = nextTransient,
+          )
+        } else {
+          val delay = when (nextTransient) {
+            1 -> 300L
+            2 -> 600L
+            else -> 1_000L
+          }
+          RecoveryDecision(
+            shouldRestart = true,
+            delayMs = delay,
+            recreateRecognizer = true,
+            switchToOnDevice = false,
+            nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
+            nextTransientErrors = nextTransient,
+          )
+        }
+      }
+
+      ErrorAction.FATAL -> RecoveryDecision(
+        shouldRestart = false,
+        delayMs = 0L,
+        recreateRecognizer = false,
+        switchToOnDevice = false,
+        nextRapidEmptyErrors = consecutiveRapidEmptyErrors,
+        nextTransientErrors = consecutiveTransientErrors,
+      )
+    }
   }
 
   data class MappedError(val message: String, val recoverable: Boolean)

@@ -16,6 +16,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import {
+  allocateSpeechSessionId,
   cancelNativeSpeech,
   getNativeSpeechCapability,
   getNativeSpeechPermission,
@@ -103,6 +104,19 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
   const sessionIdRef = useRef(0);
   const stoppingAttemptRef = useRef<number | null>(null);
   const webRecognitionRef = useRef<WebSpeechRecognitionInstance | null>(null);
+  const webRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webSegmentTranscriptRef = useRef('');
+  const webSegmentStartedAtRef = useRef(0);
+  const webHadSpeechRef = useRef(false);
+  const webRapidEmptyRef = useRef(0);
+  const webFatalErrorRef = useRef(false);
+
+  const clearWebRestartTimer = useCallback(() => {
+    if (webRestartTimerRef.current !== null) {
+      clearTimeout(webRestartTimerRef.current);
+      webRestartTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     onTextRef.current = onText;
@@ -116,7 +130,7 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
         if (event.sessionId !== sessionIdRef.current) return;
         const isStopping = stoppingAttemptRef.current === attemptIdRef.current;
         if (event.state === 'ended') {
-          if (isStopping) sessionIdRef.current = 0;
+          sessionIdRef.current = 0;
           stoppingAttemptRef.current = null;
           setStatus('idle');
           setLevel(0);
@@ -159,6 +173,8 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
     attemptIdRef.current += 1;
     sessionIdRef.current = 0;
     stoppingAttemptRef.current = null;
+    clearWebRestartTimer();
+    webSegmentTranscriptRef.current = '';
     setStatus('idle');
     setLevel(0);
     if (webRecognitionRef.current) {
@@ -177,12 +193,13 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
     if (isNativeSpeechLinked() && activeSession > 0) {
       void cancelNativeSpeech(activeSession);
     }
-  }, []);
+  }, [clearWebRestartTimer]);
 
   const stop = useCallback(() => {
     const activeAttempt = attemptIdRef.current;
     const activeSession = sessionIdRef.current;
     stoppingAttemptRef.current = activeAttempt;
+    clearWebRestartTimer();
     setStatus('idle');
     setLevel(0);
     if (webRecognitionRef.current) {
@@ -204,16 +221,20 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
         void stopNativeSpeech(activeSession);
       }
     }
-  }, []);
+  }, [clearWebRestartTimer]);
 
   useEffect(() => cancel, [cancel]);
 
   const start = useCallback(async (initialText = ''): Promise<boolean> => {
     Keyboard.dismiss();
+    clearWebRestartTimer();
     const myAttempt = ++attemptIdRef.current;
     sessionIdRef.current = 0;
     stoppingAttemptRef.current = null;
     prefixRef.current = initialText;
+    webSegmentTranscriptRef.current = '';
+    webRapidEmptyRef.current = 0;
+    webFatalErrorRef.current = false;
 
     if (Platform.OS === 'web') {
       const Ctor = getWebSpeechRecognitionCtor();
@@ -221,79 +242,130 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
         onErrorRef.current?.('Voice dictation is not supported in this browser.');
         return false;
       }
-      if (webRecognitionRef.current) {
-        const prior = webRecognitionRef.current;
-        webRecognitionRef.current = null;
-        prior.onstart = null;
-        prior.onend = null;
-        prior.onerror = null;
-        prior.onresult = null;
-        try {
-          prior.abort();
-        } catch {
-          // Ignore prior session cleanup errors.
+      const launchWebSegment = (isInitial: boolean): boolean => {
+        if (webRecognitionRef.current) {
+          const prior = webRecognitionRef.current;
+          webRecognitionRef.current = null;
+          prior.onstart = null;
+          prior.onend = null;
+          prior.onerror = null;
+          prior.onresult = null;
+          try {
+            prior.abort();
+          } catch {
+            // Ignore prior session cleanup errors.
+          }
         }
-      }
-      const recognition = new Ctor();
-      recognition.continuous = false;
-      recognition.interimResults = true;
-      recognition.onstart = () => {
-        if (attemptIdRef.current !== myAttempt || webRecognitionRef.current !== recognition) return;
-        setStatus('listening');
-      };
-      recognition.onend = () => {
-        if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
-        if (attemptIdRef.current !== myAttempt) return;
-        stoppingAttemptRef.current = null;
-        setStatus('idle');
-        setLevel(0);
-      };
-      recognition.onerror = event => {
-        if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
-        if (attemptIdRef.current !== myAttempt) return;
-        const wasStopping = stoppingAttemptRef.current === myAttempt;
-        stoppingAttemptRef.current = null;
-        setStatus('idle');
-        setLevel(0);
-        if (!wasStopping && event.error !== 'aborted') {
-          onErrorRef.current?.(
-            event.error === 'not-allowed'
-              ? 'Microphone permission is required for voice dictation.'
-              : 'Voice dictation could not hear speech. Tap the mic to try again.',
-          );
-        }
-      };
-      recognition.onresult = event => {
-        if (attemptIdRef.current !== myAttempt) return;
-        const isStopping = stoppingAttemptRef.current === myAttempt;
-        const parts: string[] = [];
-        let hasFinal = false;
-        for (let i = 0; i < event.results.length; i += 1) {
-          const item = event.results[i];
-          const transcript = item?.[0]?.transcript;
-          if (transcript) parts.push(transcript);
-          if (item?.isFinal) hasFinal = true;
-        }
-        if (isStopping && !hasFinal) return;
-        onTextRef.current(mergeDictatedTranscript(prefixRef.current, parts.join(' ')));
-        if (isStopping) {
+        const recognition = new Ctor();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        webSegmentTranscriptRef.current = '';
+        webHadSpeechRef.current = false;
+        webFatalErrorRef.current = false;
+        webSegmentStartedAtRef.current = Date.now();
+
+        recognition.onstart = () => {
+          if (attemptIdRef.current !== myAttempt || webRecognitionRef.current !== recognition) return;
+          webSegmentStartedAtRef.current = Date.now();
+          setStatus('listening');
+        };
+        recognition.onend = () => {
+          if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
+          if (attemptIdRef.current !== myAttempt) return;
+          const wasStopping = stoppingAttemptRef.current === myAttempt;
+          if (wasStopping || webFatalErrorRef.current) {
+            stoppingAttemptRef.current = null;
+            webSegmentTranscriptRef.current = '';
+            setStatus('idle');
+            setLevel(0);
+            return;
+          }
+          if (webSegmentTranscriptRef.current) {
+            prefixRef.current = mergeDictatedTranscript(prefixRef.current, webSegmentTranscriptRef.current);
+            webSegmentTranscriptRef.current = '';
+          }
+          const elapsed = Date.now() - webSegmentStartedAtRef.current;
+          const rapidEmpty = !webHadSpeechRef.current && elapsed < 600;
+          webRapidEmptyRef.current = rapidEmpty ? webRapidEmptyRef.current + 1 : 0;
+          const delay = !rapidEmpty
+            ? 120
+            : webRapidEmptyRef.current === 1
+              ? 250
+              : webRapidEmptyRef.current === 2
+                ? 500
+                : 1000;
+          setLevel(0);
+          clearWebRestartTimer();
+          webRestartTimerRef.current = setTimeout(() => {
+            webRestartTimerRef.current = null;
+            if (attemptIdRef.current !== myAttempt || stoppingAttemptRef.current === myAttempt) return;
+            if (!launchWebSegment(false)) {
+              setStatus('idle');
+              setLevel(0);
+            }
+          }, delay);
+        };
+        recognition.onerror = event => {
+          if (attemptIdRef.current !== myAttempt) return;
+          const wasStopping = stoppingAttemptRef.current === myAttempt;
+          if (wasStopping) return;
+          // Natural pauses emit 'no-speech'; keep dictating via onend restart.
+          if (event.error === 'no-speech') return;
+          webFatalErrorRef.current = true;
+          if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
           stoppingAttemptRef.current = null;
-          attemptIdRef.current += 1;
-        } else {
-          setLevel(0.65);
+          setStatus('idle');
+          setLevel(0);
+          if (event.error !== 'aborted') {
+            onErrorRef.current?.(
+              event.error === 'not-allowed' || event.error === 'service-not-allowed'
+                ? 'Microphone permission is required for voice dictation.'
+                : 'Voice dictation could not hear speech. Tap the mic to try again.',
+            );
+          }
+        };
+        recognition.onresult = event => {
+          if (attemptIdRef.current !== myAttempt) return;
+          const isStopping = stoppingAttemptRef.current === myAttempt;
+          const parts: string[] = [];
+          let hasFinal = false;
+          for (let i = 0; i < event.results.length; i += 1) {
+            const item = event.results[i];
+            const transcript = item?.[0]?.transcript;
+            if (transcript) parts.push(transcript);
+            if (item?.isFinal) hasFinal = true;
+          }
+          const spoken = parts.join(' ').trim();
+          if (spoken) {
+            webHadSpeechRef.current = true;
+            webRapidEmptyRef.current = 0;
+            webSegmentTranscriptRef.current = spoken;
+          }
+          if (isStopping && !hasFinal) return;
+          onTextRef.current(mergeDictatedTranscript(prefixRef.current, spoken));
+          if (isStopping) {
+            stoppingAttemptRef.current = null;
+            attemptIdRef.current += 1;
+          } else {
+            setLevel(0.65);
+          }
+        };
+        webRecognitionRef.current = recognition;
+        if (isInitial) setStatus('starting');
+        try {
+          recognition.start();
+          return true;
+        } catch {
+          if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
+          if (attemptIdRef.current === myAttempt) {
+            setStatus('idle');
+            setLevel(0);
+          }
+          onErrorRef.current?.('Could not start browser voice dictation.');
+          return false;
         }
       };
-      webRecognitionRef.current = recognition;
-      setStatus('starting');
-      try {
-        recognition.start();
-        return true;
-      } catch {
-        if (webRecognitionRef.current === recognition) webRecognitionRef.current = null;
-        if (attemptIdRef.current === myAttempt) setStatus('idle');
-        onErrorRef.current?.('Could not start browser voice dictation.');
-        return false;
-      }
+      return launchWebSegment(true);
     }
 
     if (!isNativeSpeechLinked()) {
@@ -326,22 +398,30 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
       }
 
       Keyboard.dismiss();
-      const sessionId = await startNativeSpeech();
+      const clientSessionId = allocateSpeechSessionId();
+      sessionIdRef.current = clientSessionId;
+      const sessionId = await startNativeSpeech({ sessionId: clientSessionId });
       if (attemptIdRef.current !== myAttempt) {
+        if (sessionIdRef.current === clientSessionId) sessionIdRef.current = 0;
         void cancelNativeSpeech(sessionId);
         return false;
       }
       sessionIdRef.current = sessionId;
+      if (stoppingAttemptRef.current === myAttempt) {
+        void stopNativeSpeech(sessionId);
+        return false;
+      }
       return true;
     } catch (error) {
       if (attemptIdRef.current === myAttempt) {
+        sessionIdRef.current = 0;
         setStatus('idle');
         setLevel(0);
         onErrorRef.current?.(error instanceof Error ? error.message : 'Could not start voice dictation.');
       }
       return false;
     }
-  }, []);
+  }, [clearWebRestartTimer]);
 
   return {
     status,
