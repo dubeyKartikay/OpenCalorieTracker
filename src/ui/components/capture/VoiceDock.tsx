@@ -216,7 +216,7 @@ export function useVoiceDictation({ onText, onError }: UseVoiceDictationOptions)
         setStatus('idle');
         setLevel(0);
         finishStoppingFlush();
-        if (!wasStopping && event.message) {
+        if (event.message && (!wasStopping || event.code === -1)) {
           onErrorRef.current?.(event.message);
         }
       },

@@ -416,6 +416,23 @@ describe('useVoiceDictation continuous sessions', () => {
     expect(settled).toBe(true);
     expect(useHarness().status).toBe('idle');
     expect(useHarness().stopping).toBe(false);
+
+    // Explicit unflushed-audio error during Stop (code -1) is surfaced instead of silently swallowed.
+    nativeState.onStartListening = null;
+    expect(await useHarness().start('')).toBe(true);
+    const sid2 = nativeState.startCalls.at(-1)!.sessionId!;
+    useHarness().stop();
+    expect(useHarness().status).toBe('stopping');
+    for (const fn of nativeState.listeners.onSpeechError) {
+      fn({
+        code: -1,
+        message: 'Speech recognition was temporarily unavailable to finish transcribing.',
+        recoverable: true,
+        sessionId: sid2,
+      });
+    }
+    expect(useHarness().status).toBe('idle');
+    expect(errors).toEqual(['Speech recognition was temporarily unavailable to finish transcribing.']);
   });
 
   it('does not revive a native session that ended before startListeningAsync resolves and sends Stop at most once', async () => {

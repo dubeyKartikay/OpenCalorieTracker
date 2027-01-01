@@ -35,6 +35,7 @@ public final class OctSpeechModule: Module {
   private var stopTimeoutWorkItem: DispatchWorkItem?
   private var stopDrainRetryWorkItem: DispatchWorkItem?
   private var pendingStopDrainBuffers: [AVAudioPCMBuffer] = []
+  private var awaitingFinalDrainCompletion: Bool = false
   private var lastEmittedState: String = ""
   private var observersInstalled: Bool = false
 
@@ -139,7 +140,6 @@ public final class OctSpeechModule: Module {
 
           try self.configureAndStartAudioEngine(for: sessionId)
           self.startRecognitionTask(for: sessionId)
-          self.emitState("listening", sessionId: sessionId)
           promise.resolve(["sessionId": sessionId])
         } catch {
           self.teardown(emitEnded: false)
@@ -177,9 +177,10 @@ public final class OctSpeechModule: Module {
           let buffered = self.drainPendingBuffers()
           if !buffered.isEmpty {
             self.pendingStopDrainBuffers = buffered
+            self.awaitingFinalDrainCompletion = true
             if self.startFinalDrainTask(for: sessionId, buffers: buffered) {
               self.pendingStopDrainBuffers.removeAll()
-              self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: false)
+              self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: true)
             } else {
               // Recognizer is temporarily unavailable; keep retrying briefly until it returns or stop timeout fires.
               self.scheduleStopDrainRetry(for: sessionId)
@@ -407,10 +408,11 @@ public final class OctSpeechModule: Module {
     let timeout = DispatchWorkItem { [weak self] in
       guard let self = self, self.activeSessionId == sessionId, self.sessionActive else { return }
       self.clearStopDrainRetryWorkItem()
-      let hadUnflushedBuffers = !self.pendingStopDrainBuffers.isEmpty
+      let hadUnflushedAudio = !self.pendingStopDrainBuffers.isEmpty || self.awaitingFinalDrainCompletion
       self.pendingStopDrainBuffers.removeAll()
+      self.awaitingFinalDrainCompletion = false
       self.commitCurrentTaskTranscript(for: sessionId)
-      if reportUnflushedOnTimeout && hadUnflushedBuffers {
+      if reportUnflushedOnTimeout && hadUnflushedAudio {
         self.sendEvent("onSpeechError", [
           "code": -1,
           "message": "Speech recognition was temporarily unavailable to finish transcribing.",
@@ -433,6 +435,8 @@ public final class OctSpeechModule: Module {
       let buffers = self.pendingStopDrainBuffers
       if self.startFinalDrainTask(for: sessionId, buffers: buffers) {
         self.pendingStopDrainBuffers.removeAll()
+        // Give the newly started drain task a full window to finish transcribing buffered audio.
+        self.scheduleStopTimeout(for: sessionId, reportUnflushedOnTimeout: true)
       } else {
         self.scheduleStopDrainRetry(for: sessionId)
       }
@@ -472,6 +476,7 @@ public final class OctSpeechModule: Module {
           }
           if result.isFinal {
             self.activeTaskId = 0
+            self.awaitingFinalDrainCompletion = false
             self.commitCurrentTaskTranscript(for: sessionId)
             self.teardown(emitEnded: true)
             return
@@ -479,7 +484,17 @@ public final class OctSpeechModule: Module {
         }
         if error != nil {
           self.activeTaskId = 0
+          let hadText = !self.currentTaskTranscript.isEmpty
+          self.awaitingFinalDrainCompletion = false
           self.commitCurrentTaskTranscript(for: sessionId)
+          if !hadText, let nsError = error as NSError?, nsError.code != 1110 {
+            self.sendEvent("onSpeechError", [
+              "code": -1,
+              "message": "Speech recognition could not finish transcribing the last phrase.",
+              "recoverable": true,
+              "sessionId": sessionId
+            ])
+          }
           self.teardown(emitEnded: true)
         }
       }
@@ -709,6 +724,7 @@ public final class OctSpeechModule: Module {
     clearStopTimeoutWorkItem()
     clearStopDrainRetryWorkItem()
     pendingStopDrainBuffers.removeAll()
+    awaitingFinalDrainCompletion = false
     lastEmittedState = ""
     sessionActive = false
     isListening = false
