@@ -11,6 +11,7 @@ export interface SpeechCapability {
 export interface SpeechStartOptions {
   locale?: string;
   preferOffline?: boolean;
+  sessionId?: number;
 }
 
 export type SpeechStateEvent = { state: 'starting' | 'listening' | 'ended'; sessionId: number };
@@ -46,6 +47,12 @@ function findNativeSpeechModule(): NativeSpeechModule | null {
 }
 
 const nativeSpeech = findNativeSpeechModule();
+let nextClientSessionId = 1;
+
+/** Allocates a monotonically increasing session ID shared across mounted hooks before native start resolves. */
+export function allocateSpeechSessionId(): number {
+  return nextClientSessionId++;
+}
 
 function granted(value: boolean | { granted?: boolean; status?: string }): boolean {
   return typeof value === 'boolean' ? value : value.granted === true || value.status === 'granted';

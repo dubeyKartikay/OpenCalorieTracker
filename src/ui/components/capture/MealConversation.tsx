@@ -18,6 +18,7 @@ import { DraftButtonFill, DraftReveal, hiddenSubtreeProps, SpringPressable } fro
 import { ingredientDelay } from './draftLayoutMath';
 import { MealActiveDraftBlock, isDraftForMeal } from './MealDraftSection';
 import type { MealInlineComposerController } from './MealInlineComposer';
+import { VoiceMicRing } from './VoiceDock';
 
 export function MealConversation({
   composer,
@@ -32,7 +33,7 @@ export function MealConversation({
   active?: boolean;
   modeProgress?: SharedValue<number> | undefined;
 }) {
-  const { inputRef, date, unit, revisionText, photo, ai, activeDraft, blocked, changeRevisionText, closeField } = composer;
+  const { inputRef, date, unit, revisionText, photo, ai, activeDraft, voiceError, blocked, changeRevisionText, closeField } = composer;
   const draft = !photo && isDraftForMeal(activeDraft.draft, meal, date) ? activeDraft.draft : null;
   const capture = activeDraft.capturing?.meal === meal && activeDraft.capturing.date === date ? activeDraft.capturing : null;
   const error = activeDraft.actionError?.meal === meal && activeDraft.actionError.date === date ? activeDraft.actionError : null;
@@ -56,7 +57,7 @@ export function MealConversation({
       }
     },
   });
-  const visibleError = !live ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? ai.error) : null;
+  const visibleError = !live ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? voiceError ?? ai.error) : null;
   const turns = live
     ? (live.revision
       ? (finishing && matchedOutcome?.status === 'succeeded' ? draft?.turns.slice(0, -1) : draft?.turns)
@@ -169,9 +170,16 @@ export function MealConversation({
                 style={[styles.input, { height: Math.min(maxHeight, Math.max(28, revisionText ? height : 0)) }]}
               />
               <View style={styles.row}>
-                <Pressable accessibilityRole="button" accessibilityLabel="Dictate revision" disabled={blocked} style={styles.mic}
-                  onPress={() => composer.voice(meal)}>
-                  <DoopIcon name="mic" color={colors.muted} size={19} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={composer.voiceSession.active ? 'Stop voice dictation' : 'Dictate revision'}
+                  accessibilityState={{ selected: composer.voiceSession.active }}
+                  disabled={blocked}
+                  style={[styles.mic, composer.voiceSession.active && styles.micActive]}
+                  onPress={() => composer.voice(meal)}
+                >
+                  <VoiceMicRing active={composer.voiceSession.active} size={42} borderRadius={21} />
+                  <DoopIcon name="mic" color={composer.voiceSession.active ? colors.onAccent : colors.muted} size={19} />
                 </Pressable>
                 <SpringPressable
                   accessibilityRole="button" accessibilityLabel="Update draft"
@@ -208,7 +216,8 @@ const styles = StyleSheet.create({
   },
   input: { ...fontFace(), fontSize: 16, lineHeight: 23, color: colors.ink, paddingHorizontal: 4, paddingVertical: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  mic: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+  mic: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  micActive: { backgroundColor: colors.accent },
   statusDock: { marginVertical: 8 },
   saved: { ...fontFace(), color: colors.success, fontSize: 13, textAlign: 'center', paddingBottom: 8 },
   submit: {

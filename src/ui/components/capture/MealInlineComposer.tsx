@@ -58,19 +58,28 @@ export function useMealInlineComposer({
   const [conversation, setConversation] = useState(false);
   const [description, setDescription] = useState('');
   const [revisionText, setRevisionText] = useState('');
+  const descriptionRef = useRef('');
+  const revisionTextRef = useRef('');
   const [expandedFoodKey, setExpandedFoodKey] = useState<string | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const pendingAutoDraftRef = useRef<{ text: string; meal: string; date: string; session: number } | null>(null);
   const composerSessionRef = useRef(0);
   const captureRunIdRef = useRef(0);
   const activeCaptureInStageRef = useRef<{ runId: number; revision: boolean } | null>(null);
   const capturingLockRef = useRef(false);
   const voiceTargetRef = useRef<{ session: number; field: 'description' | 'revision' } | null>(null);
+  const lastVoiceTextRef = useRef<{ field: 'description' | 'revision'; value: string } | null>(null);
   const [composerSession, setComposerSession] = useState(0);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const dateRef = useRef(date);
   const onNoticeRef = useRef(onNotice);
   const onTargetDateChangeRef = useRef(onTargetDateChange);
+  useEffect(() => {
+    descriptionRef.current = description;
+    revisionTextRef.current = revisionText;
+  }, [description, revisionText]);
+
   useEffect(() => {
     dateRef.current = date;
     onNoticeRef.current = onNotice;
@@ -79,12 +88,15 @@ export function useMealInlineComposer({
 
   const bumpComposerSession = useCallback(() => {
     setConversation(false);
+    revisionTextRef.current = '';
     setRevisionText('');
     pendingAutoDraftRef.current = null;
     captureRunIdRef.current += 1;
     capturingLockRef.current = false;
     activeCaptureInStageRef.current = null;
     voiceTargetRef.current = null;
+    lastVoiceTextRef.current = null;
+    setVoiceError(null);
     composerSessionRef.current += 1;
     setComposerSession(composerSessionRef.current);
     return composerSessionRef.current;
@@ -134,12 +146,14 @@ export function useMealInlineComposer({
   const blocked = action.busy || activeDraft.busy;
 
   const applyDescription = (value: string) => {
+    descriptionRef.current = value;
     setDescription(value);
     setExpandedFoodKey(null);
     onNotice?.('');
   };
 
   const applyRevisionText = (value: string) => {
+    revisionTextRef.current = value;
     setRevisionText(value);
     onNotice?.('');
   };
@@ -148,28 +162,55 @@ export function useMealInlineComposer({
     onText: value => {
       const target = voiceTargetRef.current;
       if (!target || target.session !== composerSessionRef.current) return;
+      lastVoiceTextRef.current = { field: target.field, value };
+      setVoiceError(null);
       if (target.field === 'revision') {
         applyRevisionText(value);
       } else {
         applyDescription(value);
       }
     },
-    onError: message => onNotice?.(message),
+    onError: message => {
+      setVoiceError(message);
+      onNotice?.(message);
+    },
   });
 
   const changeDescription = (value: string) => {
+    if (
+      voiceSession.active
+      && (
+        value === description
+        || (lastVoiceTextRef.current?.field === 'description' && value === lastVoiceTextRef.current.value)
+      )
+    ) {
+      return;
+    }
     search.markInput(value.trim());
     pendingAutoDraftRef.current = null;
+    setVoiceError(null);
     if (voiceTargetRef.current || voiceSession.active) {
       voiceTargetRef.current = null;
+      lastVoiceTextRef.current = null;
       voiceSession.cancel();
     }
     applyDescription(value);
   };
 
   const changeRevisionText = (value: string) => {
+    if (
+      voiceSession.active
+      && (
+        value === revisionText
+        || (lastVoiceTextRef.current?.field === 'revision' && value === lastVoiceTextRef.current.value)
+      )
+    ) {
+      return;
+    }
+    setVoiceError(null);
     if (voiceTargetRef.current || voiceSession.active) {
       voiceTargetRef.current = null;
+      lastVoiceTextRef.current = null;
       voiceSession.cancel();
     }
     applyRevisionText(value);
@@ -193,7 +234,9 @@ export function useMealInlineComposer({
     cancelVoice();
     fieldMealRef.current = null;
     setFieldMeal(null);
+    descriptionRef.current = '';
     setDescription('');
+    revisionTextRef.current = '';
     setRevisionText('');
     setExpandedFoodKey(null);
     setPhoto(null);
@@ -207,7 +250,9 @@ export function useMealInlineComposer({
     voiceSession.cancel();
     fieldMealRef.current = meal;
     setFieldMeal(meal);
+    descriptionRef.current = '';
     setDescription('');
+    revisionTextRef.current = '';
     setRevisionText('');
     setExpandedFoodKey(null);
     setPhoto(null);
@@ -311,6 +356,7 @@ export function useMealInlineComposer({
       if (composerSessionRef.current !== activeSession || captureRunIdRef.current !== runId) return;
       if (proposal) {
         if (resolvedInput.revision) {
+          revisionTextRef.current = '';
           setRevisionText('');
           hapticMedium();
         } else if (options.inStage) {
@@ -363,12 +409,31 @@ export function useMealInlineComposer({
 
   /** One-tap draft from the top search/multiline field: immediately fires one request for current text/photo. */
   const startDraft = () => {
+    const targetMeal = fieldMeal ?? defaultMeal;
+    const currentPhoto = photo;
+    if (voiceSession.stopping) {
+      const activeSession = composerSessionRef.current;
+      void voiceSession.waitUntilStopped().then(() => {
+        if (composerSessionRef.current !== activeSession) return;
+        runDraftCapture(
+          {
+            text: descriptionRef.current,
+            revision: false,
+            ...(currentPhoto ? { imageDataUrl: currentPhoto.imageDataUrl } : {}),
+            meal: targetMeal,
+            date,
+          },
+          { inStage: true },
+        );
+      });
+      return;
+    }
     runDraftCapture(
       {
         text: description,
         revision: false,
-        ...(photo ? { imageDataUrl: photo.imageDataUrl } : {}),
-        meal: fieldMeal ?? defaultMeal,
+        ...(currentPhoto ? { imageDataUrl: currentPhoto.imageDataUrl } : {}),
+        meal: targetMeal,
         date,
       },
       { inStage: true },
@@ -379,11 +444,28 @@ export function useMealInlineComposer({
   const reviseDraft = () => {
     const hasActiveDraft = !photo && activeDraft.draft?.meal === fieldMeal && activeDraft.draft?.date === date;
     if (!hasActiveDraft) return;
+    const targetMeal = fieldMeal ?? defaultMeal;
+    if (voiceSession.stopping) {
+      const activeSession = composerSessionRef.current;
+      void voiceSession.waitUntilStopped().then(() => {
+        if (composerSessionRef.current !== activeSession) return;
+        runDraftCapture(
+          {
+            text: revisionTextRef.current,
+            revision: true,
+            meal: targetMeal,
+            date,
+          },
+          { inStage: true },
+        );
+      });
+      return;
+    }
     runDraftCapture(
       {
         text: revisionText,
         revision: true,
-        meal: fieldMeal ?? defaultMeal,
+        meal: targetMeal,
         date,
       },
       { inStage: true },
@@ -425,6 +507,7 @@ export function useMealInlineComposer({
         const session = bumpComposerSession();
         fieldMealRef.current = pending.meal;
         setFieldMeal(pending.meal);
+        descriptionRef.current = pending.text;
         setDescription(pending.text);
         setExpandedFoodKey(null);
         setPhoto(null);
@@ -443,6 +526,7 @@ export function useMealInlineComposer({
         bumpComposerSession();
         fieldMealRef.current = pending.meal;
         setFieldMeal(pending.meal);
+        descriptionRef.current = '';
         setDescription('');
       }
       setExpandedFoodKey(null);
@@ -467,24 +551,29 @@ export function useMealInlineComposer({
       && activeDraft.draft?.meal === meal
       && activeDraft.draft?.date === date;
     const targetField: 'description' | 'revision' = isRevisionTarget ? 'revision' : 'description';
-    const existing = fieldMeal === meal
-      ? (isRevisionTarget ? revisionText : description)
-      : '';
-    if (fieldMeal !== meal) {
+    const sameMeal = fieldMeal === meal;
+    if (!sameMeal) {
       bumpComposerSession();
       fieldMealRef.current = meal;
       setFieldMeal(meal);
+      descriptionRef.current = '';
       setDescription('');
       setExpandedFoodKey(null);
       setPhoto(null);
       activeDraft.clearError();
     }
     setExpandedFoodKey(null);
+    setVoiceError(null);
     onNotice?.('');
     inputRef.current?.blur();
     Keyboard.dismiss();
+    lastVoiceTextRef.current = null;
     voiceTargetRef.current = { session: composerSessionRef.current, field: targetField };
-    void voiceSession.start(existing);
+    void voiceSession.start(
+      sameMeal
+        ? () => (isRevisionTarget ? revisionTextRef.current : descriptionRef.current)
+        : '',
+    );
   };
 
   const resumeDraft = () => {
@@ -537,6 +626,7 @@ export function useMealInlineComposer({
     action,
     activeDraft,
     voiceSession,
+    voiceError,
     inputRef,
     openField,
     closeField,
@@ -1055,6 +1145,7 @@ export function MealComposerField({
     action,
     activeDraft,
     voiceSession,
+    voiceError,
     inputRef,
     closeField,
     toggleExpandedFood,
@@ -1222,7 +1313,7 @@ export function MealComposerField({
         <Button label="Save offline" quiet disabled={blocked} onPress={() => saveOfflinePhoto(meal)} />
       </RevealPanel>
 
-      <ErrorMessage message={(fill ? (action.error ?? activeDraft.error) : null) ?? search.error ?? ai.error ?? sharedError} />
+      <ErrorMessage message={(fill ? (action.error ?? activeDraft.error) : null) ?? voiceError ?? search.error ?? ai.error ?? sharedError} />
 
       {!liveQuery ? (
         fill ? (
@@ -1690,19 +1781,28 @@ export function MealComposerStage({
           )}
         </View>
 
-        {!isCapturingStage && composer.voiceSession.active && (
-          <View style={styles.stageFooter}>
-            <MealComposerFooter composer={composer} />
-          </View>
-        )}
+        <MealComposerFooter composer={composer} visible={!isCapturingStage && composer.voiceSession.active} />
       </View>
     </View>
   );
 }
 
-export function MealComposerFooter({ composer }: { composer: MealInlineComposerController }) {
+export function MealComposerFooter({
+  composer,
+  visible,
+}: {
+  composer: MealInlineComposerController;
+  visible?: boolean;
+}) {
   const { voiceSession } = composer;
-  return <VoiceDock visible={voiceSession.active} level={voiceSession.level} onStop={voiceSession.stop} />;
+  return (
+    <VoiceDock
+      visible={visible ?? voiceSession.active}
+      listening={voiceSession.status === 'listening'}
+      level={voiceSession.level}
+      onStop={voiceSession.stop}
+    />
+  );
 }
 
 const styles = StyleSheet.create({
@@ -1732,7 +1832,6 @@ const styles = StyleSheet.create({
   stageSubtitle: { ...fontFace('semibold'), color: colors.muted, fontSize: 12 },
   stageBody: { flex: 1, minHeight: 0 },
   modePane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
-  stageFooter: { paddingTop: 4 },
   stageResultsWrap: { flex: 1, minHeight: 0 },
   stageResultsScroll: { flex: 1, marginTop: 8 },
   stageResultsContent: { flexGrow: 1, paddingBottom: 24 },
