@@ -122,7 +122,7 @@ export interface MealDestinationPillsProps {
   meals: string[];
   selectedMeals?: string[] | undefined;
   suggestedMeal?: string | undefined;
-  mode?: 'log' | 'toggle' | 'move' | 'select' | undefined;
+  mode?: 'log' | 'toggle' | 'move' | 'select' | 'radio' | undefined;
   disabled?: boolean | undefined;
   wrap?: boolean | undefined;
   variant?: 'default' | 'calm' | undefined;
@@ -144,32 +144,39 @@ export function MealDestinationPills({
 }: MealDestinationPillsProps) {
   const calm = variant === 'calm';
   const selectMode = mode === 'select';
+  const radioMode = mode === 'radio';
   const shouldWrap = calm || wrap || meals.length > 4;
   return (
-    <View style={[calm ? styles.mealRowCalm : styles.mealRow, shouldWrap && styles.mealWrap, style]}>
+    <View
+      accessibilityRole={radioMode ? 'radiogroup' : undefined}
+      style={[calm ? styles.mealRowCalm : styles.mealRow, shouldWrap && styles.mealWrap, style]}
+    >
       {meals.map(meal => {
         const selected = selectedMeals.includes(meal);
         const suggested = !selected && meal === suggestedMeal;
-        const actionPrefix =
-          mode === 'move'
-            ? 'Move to '
-            : selectMode
-              ? selected
-                ? 'Deselect '
-                : 'Select '
-              : mode === 'toggle' && selected
-                ? 'Remove from '
-                : 'Add to ';
+        const label = radioMode
+          ? meal
+          : `${
+            mode === 'move'
+              ? 'Move to '
+              : selectMode
+                ? selected
+                  ? 'Deselect '
+                  : 'Select '
+                : mode === 'toggle' && selected
+                  ? 'Remove from '
+                  : 'Add to '
+          }${meal}`;
         return (
           <Pressable
             key={meal}
             hitSlop={calm ? { top: 4, bottom: 4 } : undefined}
-            accessibilityRole="button"
-            accessibilityLabel={`${actionPrefix}${meal}`}
-            accessibilityState={{ selected, disabled }}
+            accessibilityRole={radioMode ? 'radio' : 'button'}
+            accessibilityLabel={label}
+            accessibilityState={radioMode ? { checked: selected, selected, disabled } : { selected, disabled }}
             disabled={disabled}
             onPress={() => {
-              if (selectMode) hapticSelection();
+              if (selectMode || radioMode) hapticSelection();
               else if (mode === 'toggle' && selected) hapticLight();
               else hapticMedium();
               onPress(meal);

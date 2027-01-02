@@ -38,8 +38,15 @@ export { ChatGPTConnectionCard } from './ChatGPTCards';
 export type { AIModelChoice, ChatGPTConnectionCardProps } from './ChatGPTCards';
 export { pickMealImage } from './PhotoPicker';
 export type { PickedMealImage } from './PhotoPicker';
-export { consumePendingMealInput, setPendingMealInput } from './pendingMealInput';
+export {
+  consumePendingMealInput,
+  consumePendingMealNotice,
+  setPendingMealInput,
+  setPendingMealNotice,
+  subscribePendingMealInput,
+} from './pendingMealInput';
 export type { PendingMealInput } from './pendingMealInput';
+export { SharedPhotoIntakeBridge } from './SharedPhotoIntakeBridge';
 export { mergeDictatedTranscript, useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
 export type { UseVoiceDictationOptions, VoiceDictationController, VoiceDockProps, VoiceMicRingProps } from './VoiceDock';
 export { LocalFoodSearchPager, MealComposerField, MealComposerFooter, MealComposerStage, useMealInlineComposer, useScrollAboveKeyboard, useScrollNodeIntoView, useScrollToMealComposer } from './MealInlineComposer';

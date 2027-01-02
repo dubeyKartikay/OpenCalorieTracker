@@ -54,6 +54,11 @@ export default function Today() {
     returnTab: 'today',
     defaultMeal: activeMeal,
     onNotice: setNotice,
+    onExternalOpen: () => {
+      setWaterExpanded(false);
+      setHubOpen(false);
+      setFanMeal(null);
+    },
   });
 
   const meals = mealsForDay(baseMeals, [], [composer.fieldMeal]);

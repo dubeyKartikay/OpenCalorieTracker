@@ -176,10 +176,153 @@ async function preserveCompositeCoverage(
     return { ...item, unknownCount };
   }));
 }
+function normalizeAvailableMeals(defaultMeal: string, availableMeals?: readonly string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [...(availableMeals ?? []), defaultMeal]) {
+    const clean = candidate.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+  return result;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const MEAL_SECTION_SYNONYMS = new Map<string, readonly string[]>([
+  ['breakfast', ['breakfast']],
+  ['lunch', ['lunch']],
+  ['snack', ['snack', 'snacks']],
+  ['dinner', ['dinner', 'supper']],
+]);
+
+const DISH_MODIFIER_NOUN = '(?:burrito|burritos|sandwich|sandwiches|taco|tacos|bowl|bowls|wrap|wraps|plate|plates|platter|platters|cereal|cereals|bar|bars|cookie|cookies|muffin|muffins|roll|rolls|meat|meats|box|boxes|mix|mixes|pack|packs|sausage|sausages|bacon|steak|tea|blend|pizza|skillet|hash|quesadilla|scramble|toast|bagel|pastry|pastries|sausage|patty|patties|cookie|crackers|chips|cake|pie|soup|salad)';
+const NEGATION_PREFIX = '(?:not|no|never|wasn[\'’]?t|isn[\'’]?t|aren[\'’]?t|weren[\'’]?t|don[\'’]?t|didn[\'’]?t|instead\\s+of|rather\\s+than|other\\s+than|not\\s+for|not\\s+as)';
+const OPTIONAL_MODIFIERS = '(?:(?:my|a|an|the)\\s+)?(?:(?:late|early|morning|afternoon|evening|midday|midnight|post[-\\s]?workout|pre[-\\s]?workout|second|light|quick|small|big)\\s+)*';
+
+/**
+ * Deterministic prompt guard: only allow switching away from the default/selected meal
+ * when the user's own text prompt affirmatively assigns that meal section (ignoring URLs,
+ * negations like "not breakfast", and dish modifiers like "breakfast burrito").
+ */
+export function promptMentionsMeal(
+  userText: string,
+  mealSection: string,
+  options?: { caseSensitive?: boolean },
+): boolean {
+  const withoutUrls = userText.replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').trim();
+  const cleanSection = mealSection.trim();
+  if (!withoutUrls || !cleanSection) return false;
+
+  const caseSensitive = Boolean(options?.caseSensitive);
+  const flags = caseSensitive ? 'u' : 'iu';
+  const phrases = caseSensitive
+    ? [cleanSection]
+    : (MEAL_SECTION_SYNONYMS.get(cleanSection.toLowerCase()) ?? [cleanSection]);
+  const mealAlt = phrases.map(escapeRegex).join('|');
+  const wordEnd = `(?=$|[^\\p{L}\\p{N}])`;
+  // Case-insensitive helper prefix wrapper so case-sensitive slot checks still match English verbs/prepositions/dish nouns in any case.
+  const ci = (expr: string) => (
+    caseSensitive
+      ? expr.replace(/\\.|[a-z]/gi, token => (token.startsWith('\\') ? token : `[${token.toLowerCase()}${token.toUpperCase()}]`))
+      : expr
+  );
+  const notDishCompound = `(?!\\s+${ci(DISH_MODIFIER_NOUN)}${wordEnd})`;
+  const mealToken = `(?:${mealAlt})${wordEnd}${notDishCompound}`;
+  const negPrefix = ci(NEGATION_PREFIX);
+  const optMod = ci(OPTIONAL_MODIFIERS);
+
+  // Reject if any clause negates this meal section (e.g. "I don't want to log this for breakfast",
+  // "Two eggs, not intended for breakfast"). Checking per clause keeps "Not breakfast, I had this for lunch" working.
+  const negatedClausePattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${negPrefix}(?=$|[^\\p{L}\\p{N}])[^.!?;,\\n]*?(?:^|[^\\p{L}\\p{N}])(?:${mealAlt})${wordEnd}`,
+    flags,
+  );
+  const clauses = withoutUrls.split(/[.!?;,\n]+/).map(part => part.trim()).filter(Boolean);
+  if (clauses.some(clause => negatedClausePattern.test(clause))) return false;
+
+  const affirmativePatterns = [
+    // "I had this for breakfast", "log as afternoon snack", "move this to lunch", "put in dinner"
+    new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])(?:${ci('for')}|${ci('as')}|${ci('at')}|${ci('during')}|${ci('into')}|${ci('under')}|(?:${ci('move')}|${ci('log')}|${ci('add')}|${ci('put')}|${ci('switch')}|${ci('change')}|${ci('assign')})(?:\\s+(?:${ci('this')}|${ci('it')}|${ci('that')}|${ci('meal')}|${ci('draft')}))?\\s+(?:${ci('to')}|${ci('into')}|${ci('in')}|${ci('as')}|${ci('for')}|${ci('under')}))\\s+${optMod}${mealToken}`,
+      flags,
+    ),
+    // "this was breakfast", "that is my lunch", "it was a late snack"
+    new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])(?:${ci('this')}|${ci('that')}|${ci('it')})\\s+(?:${ci('was')}|${ci('is')})\\s+${optMod}${mealToken}`,
+      flags,
+    ),
+    // "Breakfast: 2 eggs", "My breakfast was oats", "Today's dinner is pasta"
+    new RegExp(
+      `(?:^|[.!?;,\\n])\\s*(?:(?:${ci('my')}|${ci('today')}['’]?${ci('s')})\\s+)?${mealToken}\\s*(?:[:\\-–—]|(?:${ci('was')}|${ci('is')})${wordEnd})`,
+      flags,
+    ),
+    // Standalone or follow-up revision: "Breakfast", "Actually, breakfast", "Make it lunch"
+    new RegExp(
+      `^\\s*(?:(?:${ci('actually')}|${ci('wait')}|${ci('oops')}|${ci('sorry')})[,\\s]+)?(?:(?:${ci('make')}|${ci('set')}|${ci('switch')}|${ci('change')})\\s+(?:${ci('it')}|${ci('this')}|${ci('that')})\\s+(?:${ci('to')}\\s+)?)?${optMod}${mealToken}\\s*[.!?]*\\s*$`,
+      flags,
+    ),
+  ];
+
+  return affirmativePatterns.some(pattern => pattern.test(withoutUrls));
+}
+
+export function resolveTargetMeal(
+  defaultMeal: string,
+  targetMeal: string | null | undefined,
+  availableMeals?: readonly string[],
+  userText?: string,
+): { meal: string; matched: boolean; reason?: 'unknown' | 'not_stated' } {
+  const trimmedDefault = defaultMeal.trim();
+  const candidate = targetMeal?.trim();
+  if (!candidate) return { meal: trimmedDefault, matched: true };
+  const meals = normalizeAvailableMeals(trimmedDefault, availableMeals);
+  const exact = meals.find(entry => entry === candidate);
+  let resolved = exact;
+  if (!resolved) {
+    const ciMatches = meals.filter(entry => entry.toLowerCase() === candidate.toLowerCase());
+    if (ciMatches.length === 1) resolved = ciMatches[0];
+  }
+  if (!resolved) return { meal: trimmedDefault, matched: false, reason: 'unknown' };
+  if (resolved === trimmedDefault) {
+    return { meal: trimmedDefault, matched: true };
+  }
+  if (userText !== undefined) {
+    const hasCasePeer = (slot: string) => meals.some(entry => entry !== slot && entry.toLowerCase() === slot.toLowerCase());
+    if (!promptMentionsMeal(userText, resolved, { caseSensitive: hasCasePeer(resolved) })) {
+      return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+    }
+    // Reject ambiguous prompts that affirmatively assign more than one meal slot
+    // (e.g. "I bought milk for breakfast, then ate this sandwich for lunch").
+    const otherMentioned = meals.some(
+      entry => entry !== resolved && promptMentionsMeal(userText, entry, { caseSensitive: hasCasePeer(entry) }),
+    );
+    if (otherMentioned) {
+      return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+    }
+  }
+  return { meal: resolved, matched: true };
+}
+
+function mealSectionGuidance(defaultMeal: string, availableMeals: readonly string[]): string {
+  const sections = availableMeals.map(section => JSON.stringify(section)).join(', ');
+  return [
+    `Current selected meal section: ${JSON.stringify(defaultMeal)}. Available meal sections: [${sections}].`,
+    'Leave target_meal null by default to keep the current selected meal section.',
+    'Only set target_meal to a different section from Available meal sections when the user explicitly states which meal this was in their own text prompt (for example, "I had this for breakfast", "for lunch", "dinner was...", "afternoon snack") and you are confident they selected the wrong meal slot.',
+    'Never change target_meal based on the type of food or text appearing inside a photo or screenshot alone.',
+  ].join(' ');
+}
+
 export interface CaptureMealDraftOptions {
   searchOff?: (query: string, signal: AbortSignal, onStart: () => void) => Promise<FoodRecord[] | null>;
   provider: AIProvider; catalog: MealCaptureCatalog; text: string; imageDataUrl?: string;
-  model?: string; knownModels?: readonly AIModelOption[] | undefined; meal: string; signal?: AbortSignal;
+  model?: string; knownModels?: readonly AIModelOption[] | undefined; meal: string;
+  availableMeals?: readonly string[] | undefined;
+  signal?: AbortSignal;
   onActivity?: ((event: DraftActivity) => void) | undefined;
   onStage?: ((stage: MealCaptureStage) => void) | undefined;
 }
@@ -227,12 +370,13 @@ function reportCalculation(options: CaptureMealDraftOptions, proposal: MealDraft
 /** Read-only capture. Live product searches require an explicitly supplied search function. */
 export async function captureMealDraft(options: CaptureMealDraftOptions): Promise<MealDraftProposal> {
   const { provider, catalog, text, meal, signal, imageDataUrl, knownModels, onStage } = options;
+  const availableMeals = normalizeAvailableMeals(meal, options.availableMeals);
   const model = options.model ?? DEFAULT_AI_MODEL;
   vision(imageDataUrl, model, knownModels);
   onStage?.('extracting');
-  if (provider.completeWithTools) return captureAgentDraft(options, provider.completeWithTools.bind(provider), model);
+  if (provider.completeWithTools) return captureAgentDraft({ ...options, availableMeals }, provider.completeWithTools.bind(provider), model);
   const extracted = await complete(provider, {
-    instructions: instructions(mealExtractionSchema, 'Extract the current meal into foods and portions, not final nutrition totals. Use singular household units or grams (g) / ml. For restaurant, composite, photo, or unmeasured items, mark portion_certainty "estimated" and always provide a realistic estimate_range (min_g, max_g) in grams. Provide an explicit estimated_fallback_per_100g for each item in case no local food matches, with missing fiber null. At most two material clarification questions; keep question labels short (1–3 words, e.g. "Filling", "Cooking fat") and option labels crisp (1–2 words, e.g. "Plain", "Cheese", "Veggies"). Include a "Not sure" option with a stated assumption. Effects target zero-based item indices. Use replace_item (with targetItemIndex, display_name, optional query, and estimated_fallback_per_100g) when clarifying fillings, variants, or recipes on an item. Never apply cooking fat twice.'),
+    instructions: instructions(mealExtractionSchema, `Extract the current meal into foods and portions, not final nutrition totals. Use singular household units or grams (g) / ml. For restaurant, composite, photo, or unmeasured items, mark portion_certainty "estimated" and always provide a realistic estimate_range (min_g, max_g) in grams. Provide an explicit estimated_fallback_per_100g for each item in case no local food matches, with missing fiber null. At most two material clarification questions; keep question labels short (1–3 words, e.g. "Filling", "Cooking fat") and option labels crisp (1–2 words, e.g. "Plain", "Cheese", "Veggies"). Include a "Not sure" option with a stated assumption. Effects target zero-based item indices. Use replace_item (with targetItemIndex, display_name, optional query, and estimated_fallback_per_100g) when clarifying fillings, variants, or recipes on an item. Never apply cooking fat twice. ${mealSectionGuidance(meal, availableMeals)}`),
     userText: text, imageDataUrl, model, signal,
   }, mealExtractionSchema);
   const candidates = await searchBatch(options, extracted.items);
@@ -271,7 +415,16 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
     }, list, candidate?.sourceLabel ?? 'AI estimate');
   }), catalog, signal);
   if (signal?.aborted) throw new AIError('timeout');
-  const proposal = validCalculation(() => mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: extracted.clarifying_questions, base_items: items, answers: {} }));
+  const resolvedMeal = resolveTargetMeal(meal, extracted.target_meal, availableMeals, text).meal;
+  const proposal = validCalculation(() => mealDraftProposalSchema.parse({
+    meal: resolvedMeal,
+    ...(resolvedMeal !== meal ? { requested_meal: meal } : {}),
+    items,
+    totals: totals(items),
+    clarifying_questions: extracted.clarifying_questions,
+    base_items: items,
+    answers: {},
+  }));
   reportCalculation(options, proposal);
   return proposal;
 }
@@ -283,7 +436,7 @@ function tool(name: string, description: string, schema: z.ZodType): AIResponseT
 
 const mealTools = [
   tool('search_foods', 'Search the local catalog for up to six food queries. Returns candidate references, source, prep state, portion units and nutrition basis. Refine any query whose results do not match.', agentSearchFoodsSchema),
-  tool('set_draft', 'Replace the full in-memory draft. Record up to two material unknowns in clarification_needs with short, direct questions. Use a candidate_ref from search or null with estimated nutrition and a matching portion unit. Returns calculated nutrients and a revision to review.', agentSetDraftSchema),
+  tool('set_draft', 'Replace the full in-memory draft. Record up to two material unknowns in clarification_needs with short, direct questions. Optionally set target_meal only when the user clearly indicated a different meal section from the available sections; otherwise leave it null. Use a candidate_ref from search or null with estimated nutrition and a matching portion unit. Returns calculated nutrients and a revision to review.', agentSetDraftSchema),
   tool('finalize_draft', 'After reviewing the calculated revision, provide two or three answer choices for each clarification_needs ID. The app adds Not sure. Send an empty list only when the draft has no material unknowns.', agentFinalizeDraftSchema),
 ];
 const offQuerySchema = z.strictObject({ query_ref: z.string().trim().min(1) });
@@ -333,10 +486,12 @@ function validateFoodForm(food: FoodRecord, form: MealDraftItem['food_form']) {
 
 async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithTools: CompleteWithTools, model: string): Promise<MealDraftProposal> {
   const { catalog, meal, text, imageDataUrl, signal, onStage } = options;
+  const availableMeals = normalizeAvailableMeals(meal, options.availableMeals);
   const candidates = new Map<string, SearchCandidate>();
   const candidateRefs = new Map<string, string>();
   const tools = options.searchOff ? [...mealTools, offTool] : mealTools;
-  const instructions = options.searchOff ? agentInstructions + '\n' + offInstructions : agentInstructions;
+  const baseInstructions = options.searchOff ? agentInstructions + '\n' + offInstructions : agentInstructions;
+  const instructions = `${baseInstructions}\n${mealSectionGuidance(meal, availableMeals)}`;
   const localQueries = new Map<string, string>();
   const onlineQueries = new Set<string>();
   const history: AIResponseItem[] = [];
@@ -422,7 +577,14 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
         } else if (call.name === 'set_draft') {
           if (!searched) throw new DraftToolError('Search the catalog for the foods before setting the draft.');
           onStage?.('calculating');
-          const { items: rows, clarification_needs } = agentSetDraftSchema.parse(args);
+          const { items: rows, clarification_needs, target_meal } = agentSetDraftSchema.parse(args);
+          const resolvedTarget = resolveTargetMeal(meal, target_meal, availableMeals, text);
+          if (target_meal?.trim() && !resolvedTarget.matched) {
+            if (resolvedTarget.reason === 'not_stated') {
+              throw new DraftToolError(`Leave target_meal null to keep ${meal} unless the user explicitly mentioned "${target_meal.trim()}" in their text prompt.`);
+            }
+            throw new DraftToolError(`Unknown target_meal "${target_meal.trim()}". Use one of: ${availableMeals.join(', ')}, or omit target_meal to keep ${meal}.`);
+          }
           const items = await preserveCompositeCoverage(rows.map(row => {
             const candidate = row.candidate_ref === null ? null : lookup(row.candidate_ref);
             if (!candidate && !row.estimated_fallback_per_100g && !row.estimated_fallback_per_100ml) {
@@ -432,9 +594,17 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
             validateFoodForm(food, row.food_form);
             return draftItem(food, row, candidate ? [candidate] : [], candidate?.sourceLabel ?? 'AI estimate', row.food_form);
           }), catalog, controller.signal);
-          calculated = mealDraftProposalSchema.parse({ meal, items, totals: totals(items), clarifying_questions: [], base_items: items, answers: {} });
+          calculated = mealDraftProposalSchema.parse({
+            meal: resolvedTarget.meal,
+            ...(resolvedTarget.meal !== meal ? { requested_meal: meal } : {}),
+            items,
+            totals: totals(items),
+            clarifying_questions: [],
+            base_items: items,
+            answers: {},
+          });
           clarificationNeeds = clarification_needs;
-          result = { revision: ++revision, items: items.map(item => ({
+          result = { revision: ++revision, meal: calculated.meal, items: items.map(item => ({
             name: item.food.name, source: item.sourceLabel, quantity: item.quantity, nutrients: item.nutrients, assumption: item.assumption_note,
           })), totals: calculated.totals.nutrients, clarification_needs };
           reportCalculation(options, calculated, 'set_draft');
@@ -493,10 +663,12 @@ const revisionSchema = z.strictObject({
   })),
   remove: z.array(z.number().int().nonnegative()),
   additions: z.string().trim(),
+  target_meal: z.string().trim().min(1).nullish(),
 });
 
 /** Apply a sparse edit against the reviewed snapshot. Only new foods enter the matching pipeline. */
 export async function reviseMealDraft(options: CaptureMealDraftOptions, previous: MealDraftProposal): Promise<MealDraftProposal> {
+  const availableMeals = normalizeAvailableMeals(previous.meal, options.availableMeals);
   options.onStage?.('extracting');
   const patch = await complete(options.provider, {
     model: options.model, signal: options.signal,
@@ -505,6 +677,7 @@ export async function reviseMealDraft(options: CaptureMealDraftOptions, previous
       'For portions return the new absolute amount and unit. Keep the current unit when possible.',
       'Never change unrelated rows, including manual portions. For replacements remove the old index and add the new food.',
       'additions is one meal description of ONLY new foods including amounts, or an empty string. Use empty arrays for no changes.',
+      mealSectionGuidance(previous.meal, availableMeals),
     ].join(' ')),
     userText: JSON.stringify({
       correction: options.text,
@@ -514,9 +687,28 @@ export async function reviseMealDraft(options: CaptureMealDraftOptions, previous
       })),
     }),
   }, revisionSchema);
+  const resolvedTarget = resolveTargetMeal(previous.meal, patch.target_meal, availableMeals, options.text);
+  const mealChanged = resolvedTarget.matched && resolvedTarget.meal !== previous.meal;
   const targets = [...patch.remove, ...patch.portions.map(edit => edit.index)];
-  if ((!targets.length && !patch.additions) || new Set(targets).size !== targets.length ||
+  if ((!targets.length && !patch.additions && !mealChanged) || new Set(targets).size !== targets.length ||
       targets.some(index => index >= previous.items.length)) throw new AIError('malformed_output');
+
+  if (!targets.length && !patch.additions && mealChanged) {
+    const { requested_meal: prevRequested, ...restPrevious } = previous;
+    const nextMeal = resolvedTarget.meal;
+    const requestedMeal = prevRequested && prevRequested !== nextMeal
+      ? prevRequested
+      : prevRequested === nextMeal
+        ? undefined
+        : previous.meal;
+    const proposal = mealDraftProposalSchema.parse({
+      ...restPrevious,
+      meal: nextMeal,
+      ...(requestedMeal && requestedMeal !== nextMeal ? { requested_meal: requestedMeal } : {}),
+    });
+    reportCalculation(options, proposal);
+    return proposal;
+  }
 
   // Fold already selected answers into the new baseline so future chips cannot reapply them.
   const kept: MealDraftItem[] = [];
@@ -565,8 +757,14 @@ export async function reviseMealDraft(options: CaptureMealDraftOptions, previous
   }
   retain(previous, index => targets.includes(index) ? undefined : indices.get(index));
   if (added) retain(added, index => kept.length + index);
+  const nextMeal = mealChanged ? resolvedTarget.meal : previous.meal;
+  const requestedMeal = mealChanged
+    ? (previous.requested_meal === nextMeal ? undefined : (previous.requested_meal ?? previous.meal))
+    : previous.requested_meal;
   const proposal = mealDraftProposalSchema.parse({
-    meal: previous.meal, items, base_items: items, totals: totals(items), answers: {},
+    meal: nextMeal,
+    ...(requestedMeal && requestedMeal !== nextMeal ? { requested_meal: requestedMeal } : {}),
+    items, base_items: items, totals: totals(items), answers: {},
     manual_quantities: manual, clarifying_questions: questions,
     ...(previous.verified_clarification_foods || added?.verified_clarification_foods ? { verified_clarification_foods: verified } : {}),
   });

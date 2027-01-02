@@ -9,7 +9,7 @@ import { food, resources } from '../../storage/__tests__/fixtures';
 import { AIError, AI_MODEL_OPTIONS, applyClarifyingAnswer, buildAuthorizationUrl, BUNDLED_AI_MODEL_MANIFEST, captureMealDraft, clearOAuthJwksCache, DEFAULT_AGENT_NAME_HINT,
   DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, looksLikeMultiFoodCapture, loopbackRedirectUri,
   mealExtractionSchema, modelSupportsVision, normalizeAIModelManifestUrl, OPENAI_API_RESOURCE, OPENAI_AUTHORIZE_ENDPOINT, OPENAI_DYNAMIC_CLIENT_ID, OPENAI_ISSUER, OPENAI_MODELS_ENDPOINT, OPENAI_REQUIRED_PLAN_SCOPE, OPENAI_REVOKE_ENDPOINT,
-  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseAIModelManifest, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken,
+  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseAIModelManifest, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, promptMentionsMeal, refreshAccessToken, resolveTargetMeal, reviseMealDraft, revokeOAuthToken,
   unavailableLoopbackAuthPort, verifyOAuthIdToken } from '..';
 import type { AIAuthMode, AIModelManifest, AIProvider, ExtractedMealItem, MealExtraction } from '..';
 
@@ -1251,5 +1251,195 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
       expectedNonce: 'expected-nonce',
       fetch: jwksFetch,
     })).rejects.toMatchObject({ code: 'auth_expired' });
+  });
+});
+
+describe('AI target meal selection', () => {
+  it('requires affirmative destination phrasing and handles custom or case-distinct slots safely', () => {
+    const sections = ['Breakfast', 'Lunch', 'Snack', 'Dinner'];
+    // Affirmative destination intent
+    expect(promptMentionsMeal('I had this for breakfast', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('Breakfast: 2 eggs and toast', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('My breakfast was oats', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('Actually, that was lunch', 'Lunch')).toBe(true);
+    expect(promptMentionsMeal('Move this to snack', 'Snack')).toBe(true);
+    expect(promptMentionsMeal('Log as afternoon snack', 'Snack')).toBe(true);
+    expect(promptMentionsMeal('Actually, breakfast', 'Breakfast')).toBe(true);
+
+    // Non-destination mentions, negations, dish names, and URLs must be rejected
+    expect(promptMentionsMeal('one breakfast burrito', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('I ate a breakfast sandwich', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('for a breakfast burrito', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('this was not breakfast', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal("wasn't for breakfast", 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Two eggs, not intended for breakfast', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal("I don't want to log this for breakfast", 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Not breakfast, I had this for lunch', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Not breakfast, I had this for lunch', 'Lunch')).toBe(true);
+    expect(promptMentionsMeal('https://example.com/breakfast/recipe', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('2 eggs', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('', 'Breakfast')).toBe(false);
+
+    // Incidental multi-meal mention is ambiguous and must keep the default meal
+    expect(resolveTargetMeal(
+      'Dinner',
+      'Breakfast',
+      sections,
+      'I bought milk for breakfast, then ate this sandwich for lunch',
+    )).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+
+    // Prototype property names (e.g. "Constructor") must not throw
+    expect(resolveTargetMeal('Dinner', 'Constructor', ['Dinner', 'Constructor'], 'log this for Constructor')).toEqual({
+      meal: 'Constructor',
+      matched: true,
+    });
+
+    // Case-distinct slots are preserved; exact match requires matching case in the prompt too
+    const caseDistinct = ['Breakfast', 'Lunch', 'lunch', 'Dinner'];
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'I had this for my lunch')).toEqual({
+      meal: 'lunch',
+      matched: true,
+    });
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'Not intended for lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
+    });
+    expect(resolveTargetMeal('Dinner', 'Lunch', caseDistinct, 'For a Lunch Burrito')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
+    });
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'Log this for Lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
+    });
+    expect(resolveTargetMeal('Dinner', 'LUNCH', caseDistinct, 'I had this for lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'unknown',
+    });
+
+    expect(resolveTargetMeal('Dinner', null, sections, '2 eggs')).toEqual({ meal: 'Dinner', matched: true });
+    expect(resolveTargetMeal('Dinner', undefined, sections, '2 eggs')).toEqual({ meal: 'Dinner', matched: true });
+    expect(resolveTargetMeal('Dinner', '  breakfast ', sections, 'I had this for breakfast')).toEqual({ meal: 'Breakfast', matched: true });
+    expect(resolveTargetMeal('Dinner', 'breakfast', sections, 'one breakfast burrito')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+    expect(resolveTargetMeal('Dinner', 'breakfast', sections, 'this was not breakfast')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+    expect(resolveTargetMeal('Dinner', 'breakfast', sections, '')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+    expect(resolveTargetMeal('Dinner', 'Brunch', sections, 'had brunch')).toEqual({ meal: 'Dinner', matched: false, reason: 'unknown' });
+  });
+
+  it('overrides the default meal in JSON mode only when target_meal matches an available meal stated in the prompt', async () => {
+    const { catalog } = await setup();
+    const meals = ['Breakfast', 'Lunch', 'Snack', 'Dinner'];
+
+    const keptProvider = provider({ ...extraction([item()]), target_meal: null });
+    const kept = await captureMealDraft({
+      provider: keptProvider, catalog, text: '2 rotis', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(kept.meal).toBe('Dinner');
+    expect(kept.requested_meal).toBeUndefined();
+
+    const movedProvider = provider({ ...extraction([item()]), target_meal: 'breakfast' });
+    const moved = await captureMealDraft({
+      provider: movedProvider, catalog, text: 'I had 2 rotis for breakfast', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(moved.meal).toBe('Breakfast');
+    expect(moved.requested_meal).toBe('Dinner');
+    expect(movedProvider.completeJson.mock.calls[0]![0].instructions).toContain('Current selected meal section: "Dinner"');
+
+    // Photo-only or unprompted meal override must be ignored even if AI proposes one.
+    const unpromptedProvider = provider({ ...extraction([item()]), target_meal: 'Breakfast' });
+    const unprompted = await captureMealDraft({
+      provider: unpromptedProvider, catalog, text: '2 eggs', imageDataUrl: image, meal: 'Dinner', availableMeals: meals,
+    });
+    expect(unprompted.meal).toBe('Dinner');
+    expect(unprompted.requested_meal).toBeUndefined();
+
+    const unknownProvider = provider({ ...extraction([item()]), target_meal: 'Supper' });
+    const fallbackMeal = await captureMealDraft({
+      provider: unknownProvider, catalog, text: '2 rotis for supper', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(fallbackMeal.meal).toBe('Dinner');
+    expect(fallbackMeal.requested_meal).toBeUndefined();
+  });
+
+  it('validates target_meal in tool-driven drafts and preserves clarifications on meal-only revisions', async () => {
+    const candidate = (record: ReturnType<typeof food>): SearchCandidate => ({
+      food: record, sourceLabel: 'Fixture catalog', bucket: 'database', packPriority: 0,
+      matchTier: 0, prepStateMatch: true, withinPackRank: 0, matchedAlias: null,
+    });
+    const oats = food({ id: 'oats', name: 'Rolled oats', units: [{ label: 'cup', grams: 80, ml: null }] });
+    const search = vi.fn(async () => ({ yours: [], database: [candidate(oats)] }));
+    const draftRow = {
+      ...item({ query: 'oats', display_name: 'Rolled oats', amount: 1, unit: 'cup' }),
+      candidate_ref: 'food_1', food_form: 'other',
+    };
+    const steps = [
+      ['search_foods', { queries: [{ query: 'oats' }] }],
+      ['set_draft', { items: [draftRow], clarification_needs: [], target_meal: 'Brunch' }],
+      ['set_draft', { items: [draftRow], clarification_needs: [], target_meal: 'Lunch' }],
+      ['set_draft', {
+        items: [draftRow],
+        clarification_needs: [{ id: 'portion', topic: 'portion', label: 'Bowl size' }],
+        target_meal: 'breakfast',
+      }],
+      ['finalize_draft', {
+        reviewed_revision: 1,
+        clarifying_questions: [{
+          id: 'portion',
+          options: [
+            { id: 'regular', label: '1 cup', effect: { kind: 'none' } },
+            { id: 'large', label: '1.5 cups', effect: { kind: 'scale_item', targetItemIndex: 0, multiplier: 1.5 } },
+          ],
+        }],
+      }],
+    ] as const;
+
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    for (const [index, [name, args]] of steps.entries()) {
+      const call = { type: 'function_call', name, call_id: `meal_call_${index}`, arguments: JSON.stringify(args) };
+      fetch.mockResolvedValueOnce(new Response(event('response.completed', { response: { status: 'completed', output: [call] } })));
+    }
+    const ai = new OpenAIResponsesProvider({ authMode: 'api_key', getAccessToken: () => 'token', fetch });
+    const text = 'I had a bowl of oats for breakfast';
+    const proposal = await captureMealDraft({
+      provider: ai,
+      catalog: { search },
+      text,
+      meal: 'Dinner',
+      availableMeals: ['Breakfast', 'Lunch', 'Snack', 'Dinner'],
+    });
+
+    const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].instructions).toContain('Current selected meal section: "Dinner"');
+    expect(bodies[0].instructions).toContain('"Breakfast", "Lunch", "Snack", "Dinner"');
+    expect(bodies[0].input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text }] });
+    expect(JSON.parse(bodies[2].input.at(-1).output).error).toContain('Unknown target_meal');
+    expect(JSON.parse(bodies[3].input.at(-1).output).error).toContain('explicitly mentioned');
+    expect(JSON.parse(bodies[4].input.at(-1).output).meal).toBe('Breakfast');
+
+    expect(proposal.meal).toBe('Breakfast');
+    expect(proposal.requested_meal).toBe('Dinner');
+
+    const answered = await applyClarifyingAnswer(proposal, 'portion', 'large', { search });
+    expect(answered.meal).toBe('Breakfast');
+    expect(answered.requested_meal).toBe('Dinner');
+    expect(answered.items[0]!.quantity.amount).toBe(1.5);
+
+    // Meal-only revision moves destination while preserving answered clarifications and chips.
+    const moveRevision = await reviseMealDraft({
+      provider: provider({ portions: [], remove: [], additions: '', target_meal: 'Lunch' }),
+      catalog: { search },
+      text: 'Actually that was lunch',
+      meal: answered.meal,
+      availableMeals: ['Breakfast', 'Lunch', 'Snack', 'Dinner'],
+    }, answered);
+    expect(moveRevision.meal).toBe('Lunch');
+    expect(moveRevision.requested_meal).toBe('Dinner');
+    expect(moveRevision.clarifying_questions).toEqual(answered.clarifying_questions);
+    expect(moveRevision.answers).toEqual(answered.answers);
+    expect(moveRevision.base_items).toEqual(answered.base_items);
   });
 });

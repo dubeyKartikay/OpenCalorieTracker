@@ -508,6 +508,7 @@ export interface ActiveCaptureState {
 export interface CaptureOutcome {
   started: number;
   meal: string;
+  requestedMeal?: string | undefined;
   date: string;
   revision: boolean;
   status: 'succeeded' | 'failed' | 'cancelled';
@@ -676,7 +677,8 @@ export function useActiveDraft() {
           const finalActivity = controller.getActiveDraft()?.turns.at(-1)?.activity ?? latestActivity;
           actionState.lastCaptureOutcome = {
             started,
-            meal: normalized.meal,
+            meal: proposal.meal,
+            ...(proposal.meal !== normalized.meal ? { requestedMeal: normalized.meal } : {}),
             date: normalized.date,
             revision: Boolean(normalized.revision),
             status: 'succeeded',
@@ -712,6 +714,7 @@ export function useActiveDraft() {
       return run(context, () => controller.answerDraftQuestion(questionId, optionId));
     },
     removeItem: (itemId: string) => controller.removeDraftItem(itemId),
+    setMeal: (meal: string) => controller.setActiveDraftMeal(meal),
     updateItemQuantity: (index: number, quantity: Quantity) => controller.updateDraftItemQuantity(index, quantity),
     saveAsMeal: (name: string): Promise<MealTemplate | undefined> => {
       const active = controller.getActiveDraft();

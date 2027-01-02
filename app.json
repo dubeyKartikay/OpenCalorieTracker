@@ -51,6 +51,7 @@
       "./modules/oct-health/app.plugin.js",
       "./modules/oct-barcode-scanner/app.plugin.js",
       "./modules/oct-speech/app.plugin.js",
+      "./modules/oct-share-intent/app.plugin.js",
       "./plugins/withWindowsCmake.js",
       "./plugins/withDisableAndroidBackup.js",
       "./plugins/withReleaseSigning.js",

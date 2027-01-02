@@ -5,6 +5,7 @@ import { hapticLight, hapticSelection, hapticSuccess, hapticWarning } from '../.
 import { colors, fontFace, radius, tabularNums } from '../../tokens';
 import { DoopIcon, mealDaypartGlyph } from '../DoopIcons';
 import { RevealPanel } from '../doop/Motion';
+import { MealDestinationPills } from '../doop/PortionAndMacro';
 import { Button, energyValue, ErrorMessage, number, ui } from '../primitives';
 import { DraftButtonFill, DraftReveal, DraftTotal, SpringPressable } from './DraftMotion';
 import { ingredientDelay } from './draftLayoutMath';
@@ -83,6 +84,9 @@ export interface MealDraftPanelProps {
   previousKcal: number | null;
   onEdit?: (() => void) | undefined;
   mealLabel: string;
+  switchedFromMeal?: string | undefined;
+  availableMeals?: string[] | undefined;
+  onChangeMeal?: ((meal: string) => void) | undefined;
   title: string;
   nutrients: NutrientProfile | null;
   energyUnit: 'kcal' | 'kJ';
@@ -104,6 +108,9 @@ export interface MealDraftPanelProps {
 export function MealDraftPanel({
   embedded, onEdit, revision, previousKcal,
   mealLabel,
+  switchedFromMeal,
+  availableMeals,
+  onChangeMeal,
   title,
   nutrients,
   energyUnit,
@@ -123,9 +130,11 @@ export function MealDraftPanel({
 }: MealDraftPanelProps) {
   const [reviewing, setReviewing] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [choosingMeal, setChoosingMeal] = useState(false);
   const [mealName, setMealName] = useState<string | null>(null);
   const saveName = (mealName ?? title).trim();
   const busy = blocked || savingMeal || confirming;
+  const canSwitchMeal = Boolean(onChangeMeal && availableMeals && availableMeals.length > 1);
   const canSaveMeal = !busy && saveName.length > 0;
   const energy = number(energyValue(nutrients?.kcal, energyUnit));
 
@@ -142,10 +151,24 @@ export function MealDraftPanel({
   return (
     <View style={styles.panelRoot}>
       {!embedded && <View style={styles.panelHead}>
-        <View style={styles.node}>
-          <DoopIcon name={mealDaypartGlyph(mealLabel)} size={24} color={colors.accent} />
-        </View>
-        <Text accessibilityRole="header" style={styles.mealLabel}>{mealLabel}</Text>
+        <Pressable
+          accessibilityRole={canSwitchMeal ? 'button' : undefined}
+          accessibilityLabel={canSwitchMeal ? `${mealLabel}. Tap to switch meal.` : undefined}
+          accessibilityState={canSwitchMeal ? { expanded: choosingMeal, disabled: busy } : undefined}
+          disabled={!canSwitchMeal || busy}
+          onPress={() => { hapticSelection(); setChoosingMeal(open => !open); }}
+          style={({ pressed }) => [styles.headMealTrigger, canSwitchMeal && pressed && styles.pressed]}
+        >
+          <View style={styles.node}>
+            <DoopIcon name={mealDaypartGlyph(mealLabel)} size={24} color={colors.accent} />
+          </View>
+          <Text accessibilityRole="header" numberOfLines={1} style={styles.mealLabel}>{mealLabel}</Text>
+          {canSwitchMeal ? (
+            <View style={choosingMeal ? styles.expandedChevron : undefined}>
+              <DoopIcon name="chevronDown" size={14} color={colors.muted} />
+            </View>
+          ) : null}
+        </Pressable>
         {loggedEnergyText && <Text style={styles.headLogged}>{loggedEnergyText} logged</Text>}
         <Pressable
           accessibilityRole="button"
@@ -159,16 +182,79 @@ export function MealDraftPanel({
         </Pressable>
       </View>}
 
+      {!embedded && canSwitchMeal && availableMeals && onChangeMeal ? (
+        <RevealPanel visible={choosingMeal} direction="down" style={styles.mealPickerWrap}>
+          <MealDestinationPills
+            meals={availableMeals}
+            selectedMeals={[mealLabel]}
+            mode="radio"
+            variant="calm"
+            disabled={busy}
+            onPress={nextMeal => {
+              setChoosingMeal(false);
+              if (nextMeal !== mealLabel) onChangeMeal(nextMeal);
+            }}
+          />
+        </RevealPanel>
+      ) : null}
+
       <View style={[ui.card, styles.sheet, embedded && styles.liveSheet]}>
         <View style={styles.titleRow}>
           <View style={styles.headCopy}>
-            {embedded && <Text style={styles.kicker}>Draft {revision} · {mealLabel}</Text>}
+            {(embedded || switchedFromMeal) && (
+              <View style={styles.headSub}>
+                {embedded && (
+                  <Pressable
+                    accessibilityRole={canSwitchMeal ? 'button' : undefined}
+                    accessibilityLabel={canSwitchMeal ? `Draft ${revision}, ${mealLabel}. Tap to change meal.` : undefined}
+                    accessibilityState={canSwitchMeal ? { expanded: choosingMeal, disabled: busy } : undefined}
+                    disabled={!canSwitchMeal || busy}
+                    onPress={() => { hapticSelection(); setChoosingMeal(open => !open); }}
+                    style={({ pressed }) => [styles.kickerTrigger, canSwitchMeal && pressed && styles.pressed]}
+                  >
+                    <Text style={styles.kicker}>Draft {revision} · {mealLabel}</Text>
+                    {canSwitchMeal ? (
+                      <View style={choosingMeal ? styles.expandedChevron : undefined}>
+                        <DoopIcon name="chevronDown" size={12} color={colors.accent} />
+                      </View>
+                    ) : null}
+                  </Pressable>
+                )}
+                {switchedFromMeal ? (
+                  <Pressable
+                    accessibilityRole={canSwitchMeal ? 'button' : undefined}
+                    accessibilityLabel={canSwitchMeal ? `Moved from ${switchedFromMeal}. Tap to change meal.` : `Moved from ${switchedFromMeal}`}
+                    disabled={!canSwitchMeal || busy}
+                    onPress={() => { hapticSelection(); setChoosingMeal(open => !open); }}
+                    style={({ pressed }) => [styles.movedPill, canSwitchMeal && pressed && styles.pressed]}
+                  >
+                    <Text numberOfLines={1} style={styles.movedPillText}>{`Moved from ${switchedFromMeal}`}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            )}
             <Text accessibilityRole="header" style={embedded ? styles.draftTitle : ui.title}>{title}</Text>
           </View>
           {embedded && <DraftTotal value={energyValue(nutrients?.kcal, energyUnit)} from={energyValue(previousKcal, energyUnit)}
             estimated={isEstimated} unit={energyUnit} />}
           {photoUri && <Image source={{ uri: photoUri }} accessibilityLabel="Meal photo" style={styles.photo} />}
         </View>
+
+        {embedded && canSwitchMeal && availableMeals && onChangeMeal ? (
+          <RevealPanel visible={choosingMeal} direction="down" style={styles.embeddedMealPickerWrap}>
+            <MealDestinationPills
+              meals={availableMeals}
+              selectedMeals={[mealLabel]}
+              mode="radio"
+              variant="calm"
+              disabled={busy}
+              onPress={nextMeal => {
+                setChoosingMeal(false);
+                if (nextMeal !== mealLabel) onChangeMeal(nextMeal);
+              }}
+            />
+          </RevealPanel>
+        ) : null}
 
         <DraftReveal enabled={!!embedded} delay={170}>
           <RecipeHero macrosOnly={!!embedded} nutrients={nutrients} energyUnit={energyUnit} compact estimated={isEstimated} />
@@ -290,8 +376,10 @@ const styles = StyleSheet.create({
 
   panelRoot: { marginBottom: 10 },
   panelHead: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headMealTrigger: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  mealPickerWrap: { marginBottom: 8 },
   node: { width: 40, height: 40, borderRadius: radius.r20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: 'rgba(122,162,247,0.52)', backgroundColor: 'rgba(122,162,247,0.08)', justifyContent: 'center', alignItems: 'center' },
-  mealLabel: { ...fontFace('semibold'), fontSize: 16, color: colors.ink, flex: 1 },
+  mealLabel: { ...fontFace('semibold'), fontSize: 16, color: colors.ink, flexShrink: 1 },
   headLogged: { ...fontFace('medium'), ...tabularNums, fontSize: 12, color: colors.muted },
   iconBtn: { width: 44, height: 44, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
   sheet: { marginTop: 2 },
@@ -308,6 +396,11 @@ const styles = StyleSheet.create({
   logText: { ...fontFace('extrabold'), color: colors.onAccent, fontSize: 14, ...tabularNums },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headCopy: { flex: 1, minWidth: 0, gap: 3 },
+  headSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  kickerTrigger: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  embeddedMealPickerWrap: { marginTop: 2 },
+  movedPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, backgroundColor: 'rgba(122,162,247,0.14)', borderWidth: 1, borderColor: 'rgba(122,162,247,0.34)' },
+  movedPillText: { ...fontFace('semibold'), fontSize: 11, color: colors.accent },
   photo: { width: 44, height: 44, borderRadius: 9, borderWidth: 1, borderColor: colors.border },
   reviewRow: { minHeight: 44, borderTopWidth: 1, borderTopColor: colors.hairline, flexDirection: 'row', alignItems: 'center', gap: 8 },
   reviewLabel: { ...fontFace('semibold'), color: colors.ink, fontSize: 14, flex: 1 },

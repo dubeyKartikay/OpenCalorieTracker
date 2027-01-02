@@ -53,6 +53,7 @@ export const extractedMealItemSchema = z.strictObject({
 export const mealExtractionSchema = z.strictObject({
   items: z.array(extractedMealItemSchema).min(1),
   clarifying_questions: z.array(clarifyingQuestionSchema).max(2),
+  target_meal: text.nullish(),
 }).superRefine((value, ctx) => {
   if (new Set(value.clarifying_questions.map(q => q.id)).size !== value.clarifying_questions.length) {
     ctx.addIssue({ code: 'custom', message: 'Duplicate question id' });
@@ -99,6 +100,7 @@ export const agentSetDraftSchema = z.strictObject({
   })).min(1).max(24),
   clarification_needs: z.array(clarificationPromptSchema).max(2)
     .refine(needs => new Set(needs.map(need => need.id)).size === needs.length, 'Duplicate clarification ID'),
+  target_meal: text.nullish(),
 });
 export const agentFinalizeDraftSchema = z.strictObject({
   reviewed_revision: z.int().positive(),
@@ -117,7 +119,10 @@ export const mealDraftItemSchema = z.strictObject({
   food_form: mealFoodFormSchema.optional(),
 });
 export const mealDraftProposalSchema = z.strictObject({
-  meal: text, items: z.array(mealDraftItemSchema).min(1), totals: nutrientAggregateSchema,
+  meal: text,
+  /** Originally selected meal section when AI confidently moved the draft to a different meal. */
+  requested_meal: text.optional(),
+  items: z.array(mealDraftItemSchema).min(1), totals: nutrientAggregateSchema,
   clarifying_questions: z.array(clarifyingQuestionSchema).max(2),
   /** Frozen starting point lets chips be changed or re-applied without compounding effects. */
   base_items: z.array(mealDraftItemSchema).min(1),

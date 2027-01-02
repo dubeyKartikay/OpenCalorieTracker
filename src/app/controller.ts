@@ -85,6 +85,7 @@ export interface DraftCaptureInput {
   text: string;
   imageDataUrl?: string;
   meal: string;
+  availableMeals?: readonly string[];
   date?: string;
   sourcePhotoDraftId?: string;
   signal?: AbortSignal;
@@ -2237,10 +2238,14 @@ export class AppController {
       const date = isoDateSchema.parse(input.date ?? localDate());
       if (this.confirmingDraft || (input.revision && (!previous || previous.date !== date ||
           previous.meal !== input.meal || !input.text.trim() || input.imageDataUrl))) throw new AIError('malformed_output');
-      const connection = await this.connectedProvider(input.signal);
+      const [connection, preferences] = await Promise.all([
+        this.connectedProvider(input.signal),
+        this.getPreferences(),
+      ]);
+      const availableMeals = input.availableMeals ?? mealsForDay(preferences.mealSections, [], [input.meal]);
       const activity: DraftActivity[] = [];
       const options = {
-        ...input, ...connection, catalog: this.deps.catalog,
+        ...input, availableMeals, ...connection, catalog: this.deps.catalog,
         onActivity: (event: DraftActivity) => {
           const last = activity.at(-1);
           if (event.kind === 'search' && last?.kind === 'search' && last.rows.some(row => !row.candidates)) activity.pop();
@@ -2253,7 +2258,7 @@ export class AppController {
       if (generation !== this.draftGeneration || input.signal?.aborted || this.activeDraft !== previous || this.confirmingDraft) throw new AIError('timeout');
       const imageDataUrl = input.revision ? base?.imageDataUrl : input.imageDataUrl;
       this.activeDraft = {
-        ...base, proposal, before: base?.proposal ?? null, meal: input.meal, date,
+        ...base, proposal, before: base?.proposal ?? null, meal: proposal.meal, date,
         turns: [...(base?.turns ?? []), { text: input.text, activity, elapsedMs: Math.max(0, Date.now() - started) }],
         ...(imageDataUrl ? { imageDataUrl } : {}),
         ...(input.sourcePhotoDraftId ? { sourcePhotoDraftId: input.sourcePhotoDraftId } : {}),
@@ -2268,6 +2273,23 @@ export class AppController {
     return this.captureMealWithAI({ meal: draft.meal, date: draft.date, text, revision: true, ...(signal ? { signal } : {}) });
   }
   getActiveDraft() { return this.activeDraft; }
+  setActiveDraftMeal(meal: string): void {
+    const draft = this.activeDraft;
+    if (!draft) throw new Error('No active draft');
+    if (this.confirmingDraft) throw new Error('The draft is being confirmed');
+    const trimmed = meal.trim();
+    if (!trimmed) throw new Error('Choose a meal');
+    if (draft.meal === trimmed) return;
+    const { requested_meal: _removedRequestedMeal, ...restProposal } = draft.proposal;
+    void _removedRequestedMeal;
+    this.activeDraft = {
+      ...draft,
+      meal: trimmed,
+      proposal: { ...restProposal, meal: trimmed },
+    };
+    this.draftGeneration++;
+    this.changed();
+  }
   async answerDraftQuestion(questionId: string, optionId: string): Promise<MealDraftProposal | null> {
     const draft = this.activeDraft; if (!draft || this.confirmingDraft) return draft?.proposal ?? null;
     const proposal = await applyClarifyingAnswer(draft.proposal, questionId, optionId, this.deps.catalog);
