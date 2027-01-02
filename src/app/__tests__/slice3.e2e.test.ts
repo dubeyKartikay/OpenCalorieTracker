@@ -1618,4 +1618,36 @@ describe('Slice 3 against real SQLite and compiled packs', () => {
     expect(await app.listMealTemplates()).toEqual([manualMeal]);
     expect(await app.deps.library.listCustomFoods()).toEqual([existingFood]);
   });
+
+  it('lets AI redirect an active draft to an explicitly stated meal and lets the user override it before confirming', async () => {
+    const ai = {
+      completeJson: vi.fn<AIProvider['completeJson']>().mockResolvedValue({
+        items: [extraction.items[0]],
+        clarifying_questions: [],
+        target_meal: 'Breakfast',
+      }),
+    };
+    const { app } = await open({ aiProviderFactory: () => ai });
+    await connect(app);
+
+    const proposal = await app.captureMealWithAI({ text: 'I had 2 rotis for breakfast', meal: 'Dinner', date: DATE });
+    expect(proposal.meal).toBe('Breakfast');
+    expect(proposal.requested_meal).toBe('Dinner');
+    expect(app.getActiveDraft()?.meal).toBe('Breakfast');
+    expect(app.getActiveDraft()?.proposal.requested_meal).toBe('Dinner');
+
+    const breakfastEntries = await app.confirmActiveDraft('ai-moved-meal');
+    expect(breakfastEntries).toHaveLength(1);
+    expect(breakfastEntries[0]!.meal).toBe('Breakfast');
+    expect((await app.day(DATE)).day?.entries.map(entry => entry.meal)).toEqual(['Breakfast']);
+
+    await app.captureMealWithAI({ text: 'I had 2 rotis for breakfast', meal: 'Dinner', date: DATE });
+    app.setActiveDraftMeal('Lunch');
+    expect(app.getActiveDraft()?.meal).toBe('Lunch');
+    expect(app.getActiveDraft()?.proposal.meal).toBe('Lunch');
+    expect(app.getActiveDraft()?.proposal.requested_meal).toBeUndefined();
+
+    const lunchEntries = await app.confirmActiveDraft('user-overrode-meal');
+    expect(lunchEntries[0]!.meal).toBe('Lunch');
+  });
 });

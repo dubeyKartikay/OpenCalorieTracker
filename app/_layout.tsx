@@ -6,6 +6,7 @@ import { Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold, Manrope_800Ext
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppRuntimeProvider } from '../src/app/AppRuntimeContext';
+import { SharedPhotoIntakeBridge } from '../src/ui/components/capture';
 import { colors } from '../src/ui/tokens';
 
 export default function RootLayout() {
@@ -29,6 +30,7 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.ground }}><SafeAreaProvider>
       <StatusBar style="light" /><AppRuntimeProvider>
+        <SharedPhotoIntakeBridge />
         <Stack screenOptions={{ headerShown: false, animation: 'none', contentStyle: { backgroundColor: colors.ground } }}>
           <Stack.Screen name="(tabs)" /><Stack.Screen name="settings" />
           <Stack.Screen name="barcode" /><Stack.Screen name="chatgpt" />

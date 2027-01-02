@@ -2,7 +2,8 @@ import { useLayoutEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { router } from 'expo-router';
-import { useAction, useActiveDraft, useAIStatus, useAppRuntime } from '../../../app/AppRuntimeContext';
+import { useAction, useActiveDraft, useAIStatus, useAppRuntime, usePreferences } from '../../../app/AppRuntimeContext';
+import { MEALS, mealsForDay } from '../../../app/controller';
 import { suggestMealName, sumNutrients, type DiaryEntrySnapshot, type OfflinePhotoDraft, type Quantity } from '../../../domain';
 import { foodPackSource } from '../../foodLabels';
 import { hapticSuccess } from '../../haptics';
@@ -30,6 +31,7 @@ export interface MealActiveDraftBlockProps {
   blocked: boolean;
   embedded?: boolean;
   onEdit?: () => void;
+  onMealChanged?: ((meal: string) => void) | undefined;
   onClosed?: (() => void) | undefined;
   onSavedAsMeal: (name: string) => void;
 }
@@ -43,15 +45,25 @@ export function MealActiveDraftBlock({
   blocked,
   embedded,
   onEdit,
+  onMealChanged,
   onClosed,
   onSavedAsMeal,
 }: MealActiveDraftBlockProps) {
   const activeDraft = useActiveDraft();
+  const preferences = usePreferences();
   const saveMeal = useAction();
   const [confirming, setConfirming] = useState(false);
   const draft = activeDraft.draft;
   if (!draft || !isDraftForMeal(draft, meal, date)) return null;
   if (!embedded && activeDraft.isAuxSettling(meal, date)) return null;
+  const availableMeals = mealsForDay(
+    preferences.value?.mealSections ?? [...MEALS],
+    entries,
+    [meal, draft.proposal.requested_meal],
+  );
+  const switchedFromMeal = draft.proposal.requested_meal && draft.proposal.requested_meal !== meal
+    ? draft.proposal.requested_meal
+    : undefined;
 
   const draftError = activeDraft.actionError
     && activeDraft.actionError.operation === 'draft'
@@ -80,6 +92,12 @@ export function MealActiveDraftBlock({
       mealLabel={meal}
       revision={draft.turns.length}
       previousKcal={draft.before?.totals.nutrients?.kcal ?? null}
+      switchedFromMeal={switchedFromMeal}
+      availableMeals={availableMeals}
+      onChangeMeal={nextMeal => {
+        activeDraft.setMeal(nextMeal);
+        onMealChanged?.(nextMeal);
+      }}
       title={suggestMealName(items)}
       loggedEnergyText={entries.length ? `${number(energyValue(sumNutrients(entries).nutrients?.kcal, energyUnit))} ${energyUnit}` : undefined}
       nutrients={draft.proposal.totals.nutrients}

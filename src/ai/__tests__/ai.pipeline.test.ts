@@ -9,7 +9,7 @@ import { food, resources } from '../../storage/__tests__/fixtures';
 import { AIError, AI_MODEL_OPTIONS, applyClarifyingAnswer, buildAuthorizationUrl, BUNDLED_AI_MODEL_MANIFEST, captureMealDraft, clearOAuthJwksCache, DEFAULT_AGENT_NAME_HINT,
   DEFAULT_AI_MODEL, DEFAULT_AI_MODEL_MANIFEST_URL, exchangeAuthorizationCode, extractNutritionLabel, fetchAIModelManifest, fetchOpenAIModelCatalog, generatePkcePair, hasRequiredOAuthScope, looksLikeMultiFoodCapture, loopbackRedirectUri,
   mealExtractionSchema, modelSupportsVision, normalizeAIModelManifestUrl, OPENAI_API_RESOURCE, OPENAI_AUTHORIZE_ENDPOINT, OPENAI_DYNAMIC_CLIENT_ID, OPENAI_ISSUER, OPENAI_MODELS_ENDPOINT, OPENAI_REQUIRED_PLAN_SCOPE, OPENAI_REVOKE_ENDPOINT,
-  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseAIModelManifest, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, refreshAccessToken, revokeOAuthToken,
+  OPENAI_TOKEN_ENDPOINT, OpenAIResponsesProvider, parseAIModelManifest, parseOpenAIModelCatalog, parseResponsesSseStream, pickPreferredAIModel, refreshAccessToken, resolveTargetMeal, revokeOAuthToken,
   unavailableLoopbackAuthPort, verifyOAuthIdToken } from '..';
 import type { AIAuthMode, AIModelManifest, AIProvider, ExtractedMealItem, MealExtraction } from '..';
 
@@ -1251,5 +1251,104 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
       expectedNonce: 'expected-nonce',
       fetch: jwksFetch,
     })).rejects.toMatchObject({ code: 'auth_expired' });
+  });
+});
+
+describe('AI target meal selection', () => {
+  it('resolves target_meal against available meals case-insensitively and defaults safely', () => {
+    const sections = ['Breakfast', 'Lunch', 'Snack', 'Dinner'];
+    expect(resolveTargetMeal('Dinner', null, sections)).toEqual({ meal: 'Dinner', matched: true });
+    expect(resolveTargetMeal('Dinner', undefined, sections)).toEqual({ meal: 'Dinner', matched: true });
+    expect(resolveTargetMeal('Dinner', '  breakfast ', sections)).toEqual({ meal: 'Breakfast', matched: true });
+    expect(resolveTargetMeal('Dinner', 'Brunch', sections)).toEqual({ meal: 'Dinner', matched: false });
+  });
+
+  it('overrides the default meal in JSON mode only when target_meal matches an available meal', async () => {
+    const { catalog } = await setup();
+    const meals = ['Breakfast', 'Lunch', 'Snack', 'Dinner'];
+
+    const keptProvider = provider({ ...extraction([item()]), target_meal: null });
+    const kept = await captureMealDraft({
+      provider: keptProvider, catalog, text: '2 rotis', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(kept.meal).toBe('Dinner');
+    expect(kept.requested_meal).toBeUndefined();
+
+    const movedProvider = provider({ ...extraction([item()]), target_meal: 'breakfast' });
+    const moved = await captureMealDraft({
+      provider: movedProvider, catalog, text: 'I had 2 rotis for breakfast', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(moved.meal).toBe('Breakfast');
+    expect(moved.requested_meal).toBe('Dinner');
+    expect(movedProvider.completeJson.mock.calls[0]![0].instructions).toContain('Current selected meal section: "Dinner"');
+
+    const unknownProvider = provider({ ...extraction([item()]), target_meal: 'Supper' });
+    const fallbackMeal = await captureMealDraft({
+      provider: unknownProvider, catalog, text: '2 rotis for supper', meal: 'Dinner', availableMeals: meals,
+    });
+    expect(fallbackMeal.meal).toBe('Dinner');
+    expect(fallbackMeal.requested_meal).toBeUndefined();
+  });
+
+  it('validates target_meal in tool-driven drafts and preserves requested_meal through clarifications', async () => {
+    const candidate = (record: ReturnType<typeof food>): SearchCandidate => ({
+      food: record, sourceLabel: 'Fixture catalog', bucket: 'database', packPriority: 0,
+      matchTier: 0, prepStateMatch: true, withinPackRank: 0, matchedAlias: null,
+    });
+    const oats = food({ id: 'oats', name: 'Rolled oats', units: [{ label: 'cup', grams: 80, ml: null }] });
+    const search = vi.fn(async () => ({ yours: [], database: [candidate(oats)] }));
+    const draftRow = {
+      ...item({ query: 'oats', display_name: 'Rolled oats', amount: 1, unit: 'cup' }),
+      candidate_ref: 'food_1', food_form: 'other',
+    };
+    const steps = [
+      ['search_foods', { queries: [{ query: 'oats' }] }],
+      ['set_draft', { items: [draftRow], clarification_needs: [], target_meal: 'Brunch' }],
+      ['set_draft', {
+        items: [draftRow],
+        clarification_needs: [{ id: 'portion', topic: 'portion', label: 'Bowl size' }],
+        target_meal: 'breakfast',
+      }],
+      ['finalize_draft', {
+        reviewed_revision: 1,
+        clarifying_questions: [{
+          id: 'portion',
+          options: [
+            { id: 'regular', label: '1 cup', effect: { kind: 'none' } },
+            { id: 'large', label: '1.5 cups', effect: { kind: 'scale_item', targetItemIndex: 0, multiplier: 1.5 } },
+          ],
+        }],
+      }],
+    ] as const;
+
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    for (const [index, [name, args]] of steps.entries()) {
+      const call = { type: 'function_call', name, call_id: `meal_call_${index}`, arguments: JSON.stringify(args) };
+      fetch.mockResolvedValueOnce(new Response(event('response.completed', { response: { status: 'completed', output: [call] } })));
+    }
+    const ai = new OpenAIResponsesProvider({ authMode: 'api_key', getAccessToken: () => 'token', fetch });
+    const text = 'I had a bowl of oats for breakfast';
+    const proposal = await captureMealDraft({
+      provider: ai,
+      catalog: { search },
+      text,
+      meal: 'Dinner',
+      availableMeals: ['Breakfast', 'Lunch', 'Snack', 'Dinner'],
+    });
+
+    const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].instructions).toContain('Current selected meal section: "Dinner"');
+    expect(bodies[0].instructions).toContain('"Breakfast", "Lunch", "Snack", "Dinner"');
+    expect(bodies[0].input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text }] });
+    expect(JSON.parse(bodies[2].input.at(-1).output).error).toContain('Unknown target_meal');
+    expect(JSON.parse(bodies[3].input.at(-1).output).meal).toBe('Breakfast');
+
+    expect(proposal.meal).toBe('Breakfast');
+    expect(proposal.requested_meal).toBe('Dinner');
+
+    const answered = await applyClarifyingAnswer(proposal, 'portion', 'large', { search });
+    expect(answered.meal).toBe('Breakfast');
+    expect(answered.requested_meal).toBe('Dinner');
+    expect(answered.items[0]!.quantity.amount).toBe(1.5);
   });
 });

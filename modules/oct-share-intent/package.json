@@ -1,0 +1,7 @@
+{
+  "name": "oct-share-intent",
+  "version": "0.1.0",
+  "description": "Local Expo module for receiving OS photo share intents directly into the meal composer.",
+  "main": "index.ts",
+  "private": true
+}

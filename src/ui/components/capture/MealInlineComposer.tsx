@@ -19,13 +19,14 @@ import { FoodSearchSections, kindOf, useLibrarySharedContext, usePaginatedFoodSe
 import { isCalorieSearchQuery, isStaleQueryResults, reconcileExpandedFoodKey, runSessionGuardedAdd } from '../foodSearchState';
 import { computeScrollTargetAboveKeyboard } from '../keyboardScrollMath';
 import { RevealPanel } from '../doop/Motion';
+import { MealDestinationPills } from '../doop/PortionAndMacro';
 import { DoopIcon, inferFoodGlyph, mealDaypartGlyph } from '../DoopIcons';
 import { Button, energyValue, ErrorMessage, Muted, number } from '../primitives';
 import { hasSettlingSearchReels } from './DraftActivity';
 import { hiddenSubtreeProps, SpringPressable } from './DraftMotion';
 import { MealConversation } from './MealConversation';
 import { COMPACT_PROMPT_HEIGHT, computePromptFieldHeight, EXPANDED_PROMPT_MAX_HEIGHT, shouldExpandPromptField, suggestDraft } from './draftLayoutMath';
-import { consumePendingMealInput } from './pendingMealInput';
+import { consumePendingMealInput, consumePendingMealNotice, subscribePendingMealInput } from './pendingMealInput';
 import type { PickedMealImage } from './PhotoPicker';
 import { useVoiceDictation, VoiceDock, VoiceMicRing } from './VoiceDock';
 
@@ -36,6 +37,7 @@ export interface UseMealInlineComposerOptions {
   onLogged?: (meal: string) => void;
   onNotice?: (message: string) => void;
   onTargetDateChange?: (date: string) => void;
+  onExternalOpen?: () => void;
 }
 
 export function useMealInlineComposer({
@@ -45,6 +47,7 @@ export function useMealInlineComposer({
   onLogged,
   onNotice,
   onTargetDateChange,
+  onExternalOpen,
 }: UseMealInlineComposerOptions) {
   const { controller } = useAppRuntime();
   const preferences = usePreferences();
@@ -245,6 +248,13 @@ export function useMealInlineComposer({
     Keyboard.dismiss();
   }, [bumpComposerSession, onNotice, resetSearch, cancelVoice]);
 
+  const setMeal = useCallback((nextMeal: string) => {
+    const trimmed = nextMeal.trim();
+    if (!trimmed || fieldMealRef.current === trimmed) return;
+    fieldMealRef.current = trimmed;
+    setFieldMeal(trimmed);
+  }, []);
+
   const openField = useCallback((meal = defaultMeal) => {
     bumpComposerSession();
     voiceSession.cancel();
@@ -355,6 +365,10 @@ export function useMealInlineComposer({
     void activeDraft.capture(resolvedInput).then(proposal => {
       if (composerSessionRef.current !== activeSession || captureRunIdRef.current !== runId) return;
       if (proposal) {
+        if (proposal.meal !== fieldMealRef.current) {
+          fieldMealRef.current = proposal.meal;
+          setFieldMeal(proposal.meal);
+        }
         if (resolvedInput.revision) {
           revisionTextRef.current = '';
           setRevisionText('');
@@ -495,50 +509,77 @@ export function useMealInlineComposer({
     router.push({ pathname: '/barcode', params: { meal, date, mode: 'barcode', returnTo: returnTab } });
   };
 
-  useFocusEffect(useCallback(() => {
-    const pending = consumePendingMealInput(returnTab);
-    if (pending) {
-      const currentDate = dateRef.current;
-      const targetDate = pending.date ?? currentDate;
-      if (pending.date && pending.date !== currentDate) {
-        onTargetDateChangeRef.current?.(pending.date);
-      }
-      if ('text' in pending) {
-        const session = bumpComposerSession();
-        fieldMealRef.current = pending.meal;
-        setFieldMeal(pending.meal);
-        descriptionRef.current = pending.text;
-        setDescription(pending.text);
-        setExpandedFoodKey(null);
-        setPhoto(null);
-        setConversation(false);
-        onNoticeRef.current?.('');
-        if (pending.autoSubmit && pending.text.trim()) {
-          pendingAutoDraftRef.current = { text: pending.text, meal: pending.meal, date: targetDate, session };
+  const applyPendingInputRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    applyPendingInputRef.current = () => {
+      const pending = consumePendingMealInput(returnTab);
+      if (pending) {
+        const currentDate = dateRef.current;
+        const targetDate = pending.date ?? currentDate;
+        if (pending.date && pending.date !== currentDate) {
+          onTargetDateChangeRef.current?.(pending.date);
         }
-        return () => {
-          pendingAutoDraftRef.current = null;
+        const targetMeal = pending.meal ?? defaultMeal;
+        if ('text' in pending) {
+          const session = bumpComposerSession();
+          fieldMealRef.current = targetMeal;
+          setFieldMeal(targetMeal);
+          descriptionRef.current = pending.text;
+          setDescription(pending.text);
+          setExpandedFoodKey(null);
+          setPhoto(null);
+          setConversation(false);
+          onNoticeRef.current?.('');
+          onExternalOpen?.();
+          if (pending.autoSubmit && pending.text.trim()) {
+            pendingAutoDraftRef.current = { text: pending.text, meal: targetMeal, date: targetDate, session };
+          }
+          return;
+        }
+        const isFreshShare = pending.source === 'share';
+        if (isFreshShare || fieldMealRef.current !== targetMeal) {
+          bumpComposerSession();
           voiceTargetRef.current = null;
           cancelVoice();
-        };
+          fieldMealRef.current = targetMeal;
+          setFieldMeal(targetMeal);
+          const nextDescription = pending.note ?? '';
+          descriptionRef.current = nextDescription;
+          setDescription(nextDescription);
+          setConversation(false);
+          resetSearch();
+          activeDraft.clearError();
+        } else if (pending.note && !descriptionRef.current.trim()) {
+          descriptionRef.current = pending.note;
+          setDescription(pending.note);
+        }
+        setExpandedFoodKey(null);
+        setPhoto(pending.photo);
+        onNoticeRef.current?.('');
+        onExternalOpen?.();
+        return;
       }
-      if (fieldMealRef.current !== pending.meal) {
-        bumpComposerSession();
-        fieldMealRef.current = pending.meal;
-        setFieldMeal(pending.meal);
-        descriptionRef.current = '';
-        setDescription('');
+      if (returnTab === 'today') {
+        const pendingNotice = consumePendingMealNotice();
+        if (pendingNotice) {
+          onNoticeRef.current?.(pendingNotice);
+        }
       }
-      setExpandedFoodKey(null);
-      setPhoto(pending.photo);
-      onNoticeRef.current?.('');
-    }
+    };
+  });
+
+  useFocusEffect(useCallback(() => {
+    applyPendingInputRef.current();
+    const unsubscribe = subscribePendingMealInput(() => {
+      applyPendingInputRef.current();
+    });
     return () => {
+      unsubscribe();
       pendingAutoDraftRef.current = null;
       voiceTargetRef.current = null;
       cancelVoice();
     };
-  }, [bumpComposerSession, cancelVoice, returnTab]));
+  }, [cancelVoice]));
 
   const voice = (meal: string) => {
     pendingAutoDraftRef.current = null;
@@ -629,6 +670,7 @@ export function useMealInlineComposer({
     voiceError,
     inputRef,
     openField,
+    setMeal,
     closeField,
     toggleExpandedFood,
     closeExpandedFood,
@@ -1556,6 +1598,7 @@ export function MealComposerStage({
   const [measuredOverlap, setMeasuredOverlap] = useState(0);
   const [prevVisible, setPrevVisible] = useState(visible);
   const [backPillWidth, setBackPillWidth] = useState(88);
+  const [mealPickerOpen, setMealPickerOpen] = useState(false);
   const meal = composer.fieldMeal;
   const isCapturingStage = Boolean(
     composer.activeDraft.capturing
@@ -1611,11 +1654,15 @@ export function MealComposerStage({
 
   if (visible !== prevVisible) {
     setPrevVisible(visible);
+    if (mealPickerOpen) setMealPickerOpen(false);
     if (visible) {
       setSettledConversation(inConversation);
     }
   } else if (reducedMotion && settledConversation !== inConversation) {
     setSettledConversation(inConversation);
+  }
+  if ((inConversation || !visible) && mealPickerOpen) {
+    setMealPickerOpen(false);
   }
   useEffect(() => {
     const opening = visible && !wasVisibleRef.current;
@@ -1676,6 +1723,8 @@ export function MealComposerStage({
       : 0;
   const maxWidth = isExpanded ? 760 : 540;
 
+  const canSwitchMeal = !inConversation && !composer.blocked && composer.mealSections.length > 1;
+
   return (
     <View style={styles.stageBackdrop}>
       <View
@@ -1718,34 +1767,67 @@ export function MealComposerStage({
 
           <View style={styles.stageIdentityClip}>
             <Animated.View style={[styles.stageIdentity, headerIdentityStyle]}>
-              <View style={styles.stageMealWell}>
-                <DoopIcon name={mealDaypartGlyph(meal)} size={16} color={colors.accent} />
-              </View>
-              <View style={styles.stageTitleStack}>
-                <Animated.Text
-                  numberOfLines={1}
-                  accessibilityRole={inConversation ? undefined : 'header'}
-                  accessibilityElementsHidden={inConversation}
-                  aria-hidden={inConversation}
-                  style={[styles.stageTitle, searchTitleStyle]}
-                >
-                  {`Adding to ${meal}`}
-                </Animated.Text>
-                <Animated.Text
-                  numberOfLines={1}
-                  accessibilityRole={inConversation ? 'header' : undefined}
-                  accessibilityElementsHidden={!inConversation}
-                  aria-hidden={!inConversation}
-                  style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
-                >
-                  {meal}
-                </Animated.Text>
-              </View>
+              <Pressable
+                accessibilityRole={canSwitchMeal ? 'button' : undefined}
+                accessibilityLabel={canSwitchMeal ? `Adding to ${meal}. Tap to change meal.` : undefined}
+                accessibilityState={canSwitchMeal ? { expanded: mealPickerOpen } : undefined}
+                disabled={!canSwitchMeal}
+                onPress={() => {
+                  hapticSelection();
+                  setMealPickerOpen(open => !open);
+                }}
+                style={({ pressed }) => [styles.stageHeaderButton, canSwitchMeal && pressed && { opacity: 0.72 }]}
+              >
+                <View style={styles.stageMealWell}>
+                  <DoopIcon name={mealDaypartGlyph(meal)} size={16} color={colors.accent} />
+                </View>
+                <View style={styles.stageTitleStack}>
+                  <Animated.Text
+                    numberOfLines={1}
+                    accessibilityRole={inConversation ? undefined : 'header'}
+                    accessibilityElementsHidden={inConversation}
+                    aria-hidden={inConversation}
+                    style={[styles.stageTitle, searchTitleStyle]}
+                  >
+                    {`Adding to ${meal}`}
+                  </Animated.Text>
+                  <Animated.Text
+                    numberOfLines={1}
+                    accessibilityRole={inConversation ? 'header' : undefined}
+                    accessibilityElementsHidden={!inConversation}
+                    aria-hidden={!inConversation}
+                    style={[styles.stageTitle, styles.stageTitleOverlay, chatTitleStyle]}
+                  >
+                    {meal}
+                  </Animated.Text>
+                </View>
+                {canSwitchMeal ? (
+                  <View style={mealPickerOpen ? styles.stageChevronOpen : undefined}>
+                    <DoopIcon name="chevronDown" size={14} color={colors.muted} />
+                  </View>
+                ) : null}
+              </Pressable>
             </Animated.View>
           </View>
 
           {subtitle ? <Text style={styles.stageSubtitle}>{subtitle}</Text> : null}
         </View>
+
+        {canSwitchMeal ? (
+          <RevealPanel visible={mealPickerOpen} direction="down" style={styles.stageMealPicker}>
+            <MealDestinationPills
+              meals={composer.mealSections}
+              selectedMeals={[meal]}
+              mode="select"
+              variant="calm"
+              disabled={composer.blocked}
+              onPress={nextMeal => {
+                composer.setMeal(nextMeal);
+                setMealPickerOpen(false);
+              }}
+            />
+          </RevealPanel>
+        ) : null}
 
         <View style={styles.stageBody}>
           {showSearch && (
@@ -1809,6 +1891,9 @@ const styles = StyleSheet.create({
   stageBackdrop: { backgroundColor: colors.ground, position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 },
   stageInner: { flex: 1, width: '100%', alignSelf: 'center', paddingHorizontal: SCREEN_GUTTER },
   stageHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 40, marginBottom: 8 },
+  stageHeaderButton: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, minWidth: 0, minHeight: 32 },
+  stageChevronOpen: { transform: [{ rotate: '180deg' }] },
+  stageMealPicker: { marginBottom: 8 },
   backPillWrap: { position: 'absolute', left: 0, zIndex: 2 },
   backPill: {
     flexDirection: 'row',
@@ -1825,7 +1910,7 @@ const styles = StyleSheet.create({
   backPillText: { ...fontFace('bold'), color: colors.ink, fontSize: 13 },
   stageIdentityClip: { flex: 1, minWidth: 0, overflow: 'hidden' },
   stageIdentity: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  stageTitleStack: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  stageTitleStack: { flexShrink: 1, minWidth: 0, justifyContent: 'center' },
   stageTitleOverlay: { position: 'absolute', left: 0, right: 0 },
   stageMealWell: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.well, alignItems: 'center', justifyContent: 'center' },
   stageTitle: { ...fontFace('bold'), color: colors.ink, fontSize: 16, letterSpacing: -0.2 },

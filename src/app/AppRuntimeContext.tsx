@@ -676,7 +676,7 @@ export function useActiveDraft() {
           const finalActivity = controller.getActiveDraft()?.turns.at(-1)?.activity ?? latestActivity;
           actionState.lastCaptureOutcome = {
             started,
-            meal: normalized.meal,
+            meal: proposal.meal,
             date: normalized.date,
             revision: Boolean(normalized.revision),
             status: 'succeeded',
@@ -712,6 +712,7 @@ export function useActiveDraft() {
       return run(context, () => controller.answerDraftQuestion(questionId, optionId));
     },
     removeItem: (itemId: string) => controller.removeDraftItem(itemId),
+    setMeal: (meal: string) => controller.setActiveDraftMeal(meal),
     updateItemQuantity: (index: number, quantity: Quantity) => controller.updateDraftItemQuantity(index, quantity),
     saveAsMeal: (name: string): Promise<MealTemplate | undefined> => {
       const active = controller.getActiveDraft();

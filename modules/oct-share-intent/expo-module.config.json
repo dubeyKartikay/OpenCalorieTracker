@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["OctShareIntentModule"] },
+  "android": { "modules": ["org.opencalorietracker.share.OctShareIntentModule"] }
+}

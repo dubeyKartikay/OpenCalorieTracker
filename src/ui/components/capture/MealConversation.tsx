@@ -124,6 +124,7 @@ export function MealConversation({
               <DraftReveal delay={95} duration={540}>
                 <MealActiveDraftBlock embedded meal={meal} date={date} energyUnit={unit}
                   entries={entries.filter(entry => entry.meal === meal)} blocked={blocked}
+                  onMealChanged={composer.setMeal}
                   onClosed={closeField} onSavedAsMeal={name => {
                     setSaved({ name, proposal: draft });
                     requestAnimationFrame(() => feed.current?.scrollToEnd({ animated: !reduced }));
