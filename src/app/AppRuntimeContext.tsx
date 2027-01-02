@@ -508,6 +508,7 @@ export interface ActiveCaptureState {
 export interface CaptureOutcome {
   started: number;
   meal: string;
+  requestedMeal?: string | undefined;
   date: string;
   revision: boolean;
   status: 'succeeded' | 'failed' | 'cancelled';
@@ -677,6 +678,7 @@ export function useActiveDraft() {
           actionState.lastCaptureOutcome = {
             started,
             meal: proposal.meal,
+            ...(proposal.meal !== normalized.meal ? { requestedMeal: normalized.meal } : {}),
             date: normalized.date,
             revision: Boolean(normalized.revision),
             status: 'succeeded',

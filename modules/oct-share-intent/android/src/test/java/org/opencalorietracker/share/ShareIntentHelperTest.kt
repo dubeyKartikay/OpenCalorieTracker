@@ -1,5 +1,6 @@
 package org.opencalorietracker.share
 
+import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -21,13 +22,18 @@ class ShareIntentHelperTest {
   }
 
   @Test
-  fun allowsOnlyLocalContentAndFileSchemes() {
-    assertTrue(ShareIntentHelper.isSupportedUriScheme("content"))
-    assertTrue(ShareIntentHelper.isSupportedUriScheme("CONTENT"))
-    assertTrue(ShareIntentHelper.isSupportedUriScheme("file"))
-    assertFalse(ShareIntentHelper.isSupportedUriScheme("https"))
-    assertFalse(ShareIntentHelper.isSupportedUriScheme("http"))
-    assertFalse(ShareIntentHelper.isSupportedUriScheme(null))
+  fun allowsOnlyExternalContentUrisAndRejectsFileOrSelfProviders() {
+    val pkg = "org.opencalorietracker.app"
+    assertTrue(ShareIntentHelper.isSupportedShareUri("content", "com.google.android.apps.photos.contentprovider", pkg))
+    assertTrue(ShareIntentHelper.isSupportedShareUri("CONTENT", "media", pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("file", "", pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("file", null, pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("https", "example.com", pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "", pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", null, pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", pkg, pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "$pkg.fileprovider", pkg))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "ORG.OPENCALORIETRACKER.APP.provider", pkg))
   }
 
   @Test
@@ -43,6 +49,36 @@ class ShareIntentHelperTest {
     assertEquals(1, ShareIntentHelper.computeInSampleSize(1200, 900, 1600))
     assertEquals(2, ShareIntentHelper.computeInSampleSize(4000, 3000, 1600))
     assertEquals(4, ShareIntentHelper.computeInSampleSize(8000, 6000, 1600))
+  }
+
+  @Test
+  fun legacyTwoPassDecodeHandlesBoundsPassReturningDimensionsAndRunsSecondPass() {
+    var openCount = 0
+    var receivedSampleSize = 0
+    val decoded = ShareIntentHelper.decodeLegacyTwoPass(
+      openStream = {
+        openCount += 1
+        ByteArrayInputStream(byteArrayOf(1, 2, 3))
+      },
+      readBounds = { _ -> Pair(4000, 3000) },
+      decodeBitmap = { _, sampleSize ->
+        receivedSampleSize = sampleSize
+        "decoded-bitmap"
+      },
+      maxDimension = 1600,
+    )
+    assertEquals("decoded-bitmap", decoded)
+    assertEquals(2, openCount)
+    assertEquals(2, receivedSampleSize)
+  }
+
+  @Test(expected = IllegalArgumentException::class)
+  fun legacyTwoPassDecodeRejectsInvalidImageBounds() {
+    ShareIntentHelper.decodeLegacyTwoPass(
+      openStream = { ByteArrayInputStream(byteArrayOf(1, 2, 3)) },
+      readBounds = { _ -> Pair(-1, -1) },
+      decodeBitmap = { _, _ -> "never-reached" },
+    )
   }
 
   @Test

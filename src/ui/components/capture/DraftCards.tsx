@@ -187,7 +187,7 @@ export function MealDraftPanel({
           <MealDestinationPills
             meals={availableMeals}
             selectedMeals={[mealLabel]}
-            mode="select"
+            mode="radio"
             variant="calm"
             disabled={busy}
             onPress={nextMeal => {
@@ -245,7 +245,7 @@ export function MealDraftPanel({
             <MealDestinationPills
               meals={availableMeals}
               selectedMeals={[mealLabel]}
-              mode="select"
+              mode="radio"
               variant="calm"
               disabled={busy}
               onPress={nextMeal => {

@@ -10,12 +10,12 @@ export interface SharedImagePayload {
   text?: string | null;
 }
 
+export type SharedImageResult =
+  | ({ status: 'image' } & SharedImagePayload)
+  | { status: 'error'; id: string; message: string };
+
 export interface SharedImageAvailableEvent {
   id: string;
-}
-
-export interface SharedImageErrorEvent {
-  message: string;
 }
 
 interface NativeShareIntentSubscription {
@@ -24,14 +24,10 @@ interface NativeShareIntentSubscription {
 
 interface NativeShareIntentModule {
   isAvailable(): boolean;
-  consumePendingSharedImageAsync(): Promise<SharedImagePayload | null>;
+  consumePendingSharedImageAsync(): Promise<SharedImageResult | null>;
   addListener(
     eventName: 'onSharedImageAvailable',
     listener: (event: SharedImageAvailableEvent) => void,
-  ): NativeShareIntentSubscription;
-  addListener(
-    eventName: 'onSharedImageError',
-    listener: (event: SharedImageErrorEvent) => void,
   ): NativeShareIntentSubscription;
 }
 
@@ -55,14 +51,13 @@ export function isNativeShareIntentLinked(): boolean {
   }
 }
 
-export async function consumePendingSharedImage(): Promise<SharedImagePayload | null> {
+export async function consumePendingSharedImage(): Promise<SharedImageResult | null> {
   if (!nativeShareIntent) return null;
   return nativeShareIntent.consumePendingSharedImageAsync();
 }
 
 export interface ShareIntentListeners {
   onAvailable?: (event: SharedImageAvailableEvent) => void;
-  onError?: (event: SharedImageErrorEvent) => void;
 }
 
 export function subscribeNativeShareIntent(listeners: ShareIntentListeners): () => void {
@@ -70,9 +65,6 @@ export function subscribeNativeShareIntent(listeners: ShareIntentListeners): () 
   const subs: NativeShareIntentSubscription[] = [];
   if (listeners.onAvailable) {
     subs.push(nativeShareIntent.addListener('onSharedImageAvailable', listeners.onAvailable));
-  }
-  if (listeners.onError) {
-    subs.push(nativeShareIntent.addListener('onSharedImageError', listeners.onError));
   }
   return () => {
     for (const sub of subs) {

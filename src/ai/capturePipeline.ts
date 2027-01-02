@@ -190,18 +190,51 @@ function normalizeAvailableMeals(defaultMeal: string, availableMeals?: readonly 
   return result;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const MEAL_SECTION_SYNONYMS: Record<string, readonly string[]> = {
+  breakfast: ['breakfast'],
+  lunch: ['lunch'],
+  snack: ['snack', 'snacks'],
+  dinner: ['dinner', 'supper'],
+};
+
+/**
+ * Deterministic prompt guard: only allow switching away from the default/selected meal
+ * when the user's own text prompt explicitly names that meal section.
+ */
+export function promptMentionsMeal(userText: string, mealSection: string): boolean {
+  const text = userText.trim();
+  const cleanSection = mealSection.trim();
+  if (!text || !cleanSection) return false;
+  const phrases = MEAL_SECTION_SYNONYMS[cleanSection.toLowerCase()] ?? [cleanSection];
+  return phrases.some(phrase => {
+    const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${escapeRegex(phrase)})(?:$|[^\\p{L}\\p{N}])`, 'iu');
+    return pattern.test(text);
+  });
+}
+
 export function resolveTargetMeal(
   defaultMeal: string,
   targetMeal: string | null | undefined,
   availableMeals?: readonly string[],
-): { meal: string; matched: boolean } {
+  userText?: string,
+): { meal: string; matched: boolean; reason?: 'unknown' | 'not_stated' } {
   const trimmedDefault = defaultMeal.trim();
   const candidate = targetMeal?.trim();
   if (!candidate) return { meal: trimmedDefault, matched: true };
   const meals = normalizeAvailableMeals(trimmedDefault, availableMeals);
   const exact = meals.find(entry => entry.toLowerCase() === candidate.toLowerCase());
-  if (exact) return { meal: exact, matched: true };
-  return { meal: trimmedDefault, matched: false };
+  if (!exact) return { meal: trimmedDefault, matched: false, reason: 'unknown' };
+  if (exact.toLowerCase() === trimmedDefault.toLowerCase()) {
+    return { meal: trimmedDefault, matched: true };
+  }
+  if (userText !== undefined && !promptMentionsMeal(userText, exact)) {
+    return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+  }
+  return { meal: exact, matched: true };
 }
 
 function mealSectionGuidance(defaultMeal: string, availableMeals: readonly string[]): string {
@@ -209,7 +242,8 @@ function mealSectionGuidance(defaultMeal: string, availableMeals: readonly strin
   return [
     `Current selected meal section: ${JSON.stringify(defaultMeal)}. Available meal sections: [${sections}].`,
     'Leave target_meal null by default to keep the current selected meal section.',
-    'Only set target_meal to a different section from Available meal sections when the user explicitly states which meal this was (for example, "I had this for breakfast", "for lunch", "dinner was...", "afternoon snack") or an attached screenshot clearly labels a specific meal section, and you are confident they selected the wrong meal slot. Never change target_meal based solely on the type of food.',
+    'Only set target_meal to a different section from Available meal sections when the user explicitly states which meal this was in their own text prompt (for example, "I had this for breakfast", "for lunch", "dinner was...", "afternoon snack") and you are confident they selected the wrong meal slot.',
+    'Never change target_meal based on the type of food or text appearing inside a photo or screenshot alone.',
   ].join(' ');
 }
 
@@ -311,7 +345,7 @@ export async function captureMealDraft(options: CaptureMealDraftOptions): Promis
     }, list, candidate?.sourceLabel ?? 'AI estimate');
   }), catalog, signal);
   if (signal?.aborted) throw new AIError('timeout');
-  const resolvedMeal = resolveTargetMeal(meal, extracted.target_meal, availableMeals).meal;
+  const resolvedMeal = resolveTargetMeal(meal, extracted.target_meal, availableMeals, text).meal;
   const proposal = validCalculation(() => mealDraftProposalSchema.parse({
     meal: resolvedMeal,
     ...(resolvedMeal !== meal ? { requested_meal: meal } : {}),
@@ -474,8 +508,11 @@ async function captureAgentDraft(options: CaptureMealDraftOptions, completeWithT
           if (!searched) throw new DraftToolError('Search the catalog for the foods before setting the draft.');
           onStage?.('calculating');
           const { items: rows, clarification_needs, target_meal } = agentSetDraftSchema.parse(args);
-          const resolvedTarget = resolveTargetMeal(meal, target_meal, availableMeals);
+          const resolvedTarget = resolveTargetMeal(meal, target_meal, availableMeals, text);
           if (target_meal?.trim() && !resolvedTarget.matched) {
+            if (resolvedTarget.reason === 'not_stated') {
+              throw new DraftToolError(`Leave target_meal null to keep ${meal} unless the user explicitly mentioned "${target_meal.trim()}" in their text prompt.`);
+            }
             throw new DraftToolError(`Unknown target_meal "${target_meal.trim()}". Use one of: ${availableMeals.join(', ')}, or omit target_meal to keep ${meal}.`);
           }
           const items = await preserveCompositeCoverage(rows.map(row => {
@@ -580,11 +617,28 @@ export async function reviseMealDraft(options: CaptureMealDraftOptions, previous
       })),
     }),
   }, revisionSchema);
-  const resolvedTarget = resolveTargetMeal(previous.meal, patch.target_meal, availableMeals);
+  const resolvedTarget = resolveTargetMeal(previous.meal, patch.target_meal, availableMeals, options.text);
   const mealChanged = resolvedTarget.matched && resolvedTarget.meal !== previous.meal;
   const targets = [...patch.remove, ...patch.portions.map(edit => edit.index)];
   if ((!targets.length && !patch.additions && !mealChanged) || new Set(targets).size !== targets.length ||
       targets.some(index => index >= previous.items.length)) throw new AIError('malformed_output');
+
+  if (!targets.length && !patch.additions && mealChanged) {
+    const { requested_meal: prevRequested, ...restPrevious } = previous;
+    const nextMeal = resolvedTarget.meal;
+    const requestedMeal = prevRequested && prevRequested !== nextMeal
+      ? prevRequested
+      : prevRequested === nextMeal
+        ? undefined
+        : previous.meal;
+    const proposal = mealDraftProposalSchema.parse({
+      ...restPrevious,
+      meal: nextMeal,
+      ...(requestedMeal && requestedMeal !== nextMeal ? { requested_meal: requestedMeal } : {}),
+    });
+    reportCalculation(options, proposal);
+    return proposal;
+  }
 
   // Fold already selected answers into the new baseline so future chips cannot reapply them.
   const kept: MealDraftItem[] = [];
@@ -635,7 +689,7 @@ export async function reviseMealDraft(options: CaptureMealDraftOptions, previous
   if (added) retain(added, index => kept.length + index);
   const nextMeal = mealChanged ? resolvedTarget.meal : previous.meal;
   const requestedMeal = mealChanged
-    ? (previous.requested_meal && previous.requested_meal !== nextMeal ? previous.requested_meal : previous.meal)
+    ? (previous.requested_meal === nextMeal ? undefined : (previous.requested_meal ?? previous.meal))
     : previous.requested_meal;
   const proposal = mealDraftProposalSchema.parse({
     meal: nextMeal,

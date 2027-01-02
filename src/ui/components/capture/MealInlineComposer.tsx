@@ -521,6 +521,9 @@ export function useMealInlineComposer({
         }
         const targetMeal = pending.meal ?? defaultMeal;
         if ('text' in pending) {
+          if (activeDraft.capturing || capturingLockRef.current) {
+            cancelDraftCapture();
+          }
           const session = bumpComposerSession();
           fieldMealRef.current = targetMeal;
           setFieldMeal(targetMeal);
@@ -538,6 +541,9 @@ export function useMealInlineComposer({
         }
         const isFreshShare = pending.source === 'share';
         if (isFreshShare || fieldMealRef.current !== targetMeal) {
+          if (activeDraft.capturing || capturingLockRef.current) {
+            cancelDraftCapture();
+          }
           bumpComposerSession();
           voiceTargetRef.current = null;
           cancelVoice();
@@ -1818,7 +1824,7 @@ export function MealComposerStage({
             <MealDestinationPills
               meals={composer.mealSections}
               selectedMeals={[meal]}
-              mode="select"
+              mode="radio"
               variant="calm"
               disabled={composer.blocked}
               onPress={nextMeal => {

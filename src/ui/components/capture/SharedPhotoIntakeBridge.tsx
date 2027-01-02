@@ -7,7 +7,7 @@ import {
   subscribeNativeShareIntent,
 } from '../../../../modules/oct-share-intent';
 import { usePreferences } from '../../../app/AppRuntimeContext';
-import { setPendingMealInput, setPendingMealNotice } from './pendingMealInput';
+import { applySharedImageResult, setPendingMealNotice } from './pendingMealInput';
 
 /**
  * Listens for OS image share intents (cold start and warm start) and hands them
@@ -32,10 +32,7 @@ export function SharedPhotoIntakeBridge() {
     if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
     if (!isNativeShareIntentLinked()) return;
 
-    const navigateToTodayIfReady = () => {
-      if (!onboardingCompletedRef.current) return;
-      const currentPath = pathnameRef.current;
-      if (currentPath === '/' || currentPath === '/index') return;
+    const navigateToToday = () => {
       try {
         if (router.canDismiss()) {
           router.dismissAll();
@@ -55,25 +52,13 @@ export function SharedPhotoIntakeBridge() {
       try {
         while (true) {
           drainAgainRef.current = false;
-          const payload = await consumePendingSharedImage();
-          if (payload && payload.imageDataUrl && !handledIdsRef.current.has(payload.id)) {
-            handledIdsRef.current.add(payload.id);
-            if (handledIdsRef.current.size > 32) {
-              const oldest = handledIdsRef.current.values().next().value;
-              if (oldest) handledIdsRef.current.delete(oldest);
-            }
-            setPendingMealInput({
-              photo: {
-                uri: payload.uri,
-                imageDataUrl: payload.imageDataUrl,
-                width: payload.width,
-                height: payload.height,
-              },
-              ...(payload.text ? { note: payload.text } : {}),
-              returnTab: 'today',
-              source: 'share',
-            });
-            navigateToTodayIfReady();
+          const result = await consumePendingSharedImage();
+          const outcome = applySharedImageResult(result, handledIdsRef.current, {
+            onboardingCompleted: onboardingCompletedRef.current,
+            pathname: pathnameRef.current,
+          });
+          if (outcome.shouldNavigateToToday) {
+            navigateToToday();
           }
           if (!drainAgainRef.current) break;
         }
@@ -89,10 +74,6 @@ export function SharedPhotoIntakeBridge() {
     const unsubscribeNative = subscribeNativeShareIntent({
       onAvailable: () => {
         void drainSharedImage();
-      },
-      onError: event => {
-        setPendingMealNotice(event.message || 'This shared photo could not be loaded.');
-        navigateToTodayIfReady();
       },
     });
 

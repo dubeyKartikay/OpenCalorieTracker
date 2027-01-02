@@ -246,18 +246,27 @@ export function MealDraftAuxBlock({ meal, date, blocked, composer, offlinePhotos
     && composer.fieldMeal !== meal
     ? activeDraft.capturing
     : null;
-  const { live, finishing, release } = useRetainedLiveCapture({
+  const { live, finishing, matchedOutcome, release } = useRetainedLiveCapture({
     capture: capturingHere,
     outcome: composer.fieldMeal !== meal ? activeDraft.lastCaptureOutcome : null,
     reduced,
   });
   const { beginAuxSettling, endAuxSettling } = activeDraft;
   const liveStarted = live?.started ?? null;
+  const settledTargetMeal = matchedOutcome?.meal ?? null;
   useLayoutEffect(() => {
     if (liveStarted === null) return;
     beginAuxSettling(meal, date);
-    return () => endAuxSettling(meal, date);
-  }, [beginAuxSettling, date, endAuxSettling, liveStarted, meal]);
+    if (settledTargetMeal && settledTargetMeal !== meal) {
+      beginAuxSettling(settledTargetMeal, date);
+    }
+    return () => {
+      endAuxSettling(meal, date);
+      if (settledTargetMeal && settledTargetMeal !== meal) {
+        endAuxSettling(settledTargetMeal, date);
+      }
+    };
+  }, [beginAuxSettling, date, endAuxSettling, liveStarted, meal, settledTargetMeal]);
 
   return (
     <>

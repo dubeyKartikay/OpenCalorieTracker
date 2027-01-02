@@ -30,102 +30,159 @@ class OctShareIntentModule : Module() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val shareCounter = AtomicLong(0)
   private var latestShareId: String? = null
-  private var pendingPayload: SharedPayload? = null
-  private var inFlightJob: Deferred<SharedPayload?>? = null
+  private var pendingResult: PendingShareResult? = null
+  private var inFlightJob: Deferred<PendingShareResult?>? = null
 
-  private data class SharedPayload(
-    val id: String,
-    val uri: String,
-    val imageDataUrl: String,
-    val width: Int,
-    val height: Int,
-    val text: String?,
-  ) {
-    fun asMap(): Map<String, Any?> = mapOf(
-      "id" to id,
-      "uri" to uri,
-      "imageDataUrl" to imageDataUrl,
-      "width" to width,
-      "height" to height,
-      "text" to text,
-    )
+  private sealed class PendingShareResult {
+    abstract fun asMap(): Map<String, Any?>
+
+    data class Image(
+      val id: String,
+      val uri: String,
+      val imageDataUrl: String,
+      val width: Int,
+      val height: Int,
+      val text: String?,
+    ) : PendingShareResult() {
+      override fun asMap(): Map<String, Any?> = mapOf(
+        "status" to "image",
+        "id" to id,
+        "uri" to uri,
+        "imageDataUrl" to imageDataUrl,
+        "width" to width,
+        "height" to height,
+        "text" to text,
+      )
+    }
+
+    data class Failure(
+      val id: String,
+      val message: String,
+    ) : PendingShareResult() {
+      override fun asMap(): Map<String, Any?> = mapOf(
+        "status" to "error",
+        "id" to id,
+        "message" to message,
+      )
+    }
   }
 
   private fun extractImageUri(intent: Intent): Uri? {
-    val action = intent.action ?: return null
-    if (action == Intent.ACTION_SEND) {
-      val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    return try {
+      val action = intent.action ?: return null
+      if (action == Intent.ACTION_SEND) {
+        val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        if (stream != null) return stream
+      } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+        val streams = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+        }
+        val first = streams?.firstOrNull()
+        if (first != null) return first
       } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        return null
       }
-      if (stream != null) return stream
-    } else if (action == Intent.ACTION_SEND_MULTIPLE) {
-      val streams = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-      } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+      val clipData = intent.clipData
+      if (clipData != null && clipData.itemCount > 0) {
+        for (index in 0 until clipData.itemCount) {
+          val uri = clipData.getItemAt(index)?.uri
+          if (uri != null) return uri
+        }
       }
-      val first = streams?.firstOrNull()
-      if (first != null) return first
-    } else {
-      return null
+      null
+    } catch (_: Throwable) {
+      null
     }
-    val clipData = intent.clipData
-    if (clipData != null && clipData.itemCount > 0) {
-      for (index in 0 until clipData.itemCount) {
-        val uri = clipData.getItemAt(index)?.uri
-        if (uri != null) return uri
-      }
+  }
+
+  private fun isSafeExternalContentUri(context: Context, uri: Uri): Boolean {
+    if (!ShareIntentHelper.isSupportedShareUri(uri.scheme, uri.authority, context.packageName)) {
+      return false
     }
-    return null
+    val authority = uri.authority ?: return false
+    return try {
+      val providerInfo = context.packageManager.resolveContentProvider(authority, 0)
+      providerInfo == null || providerInfo.packageName != context.packageName
+    } catch (_: Throwable) {
+      false
+    }
   }
 
   private fun maybeIngestIntent(intent: Intent?) {
     if (intent == null) return
-    val action = intent.action ?: return
+    val action = try { intent.action } catch (_: Throwable) { null } ?: return
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-    if (intent.getBooleanExtra(CONSUMED_EXTRA, false)) return
-    if (!ShareIntentHelper.isImageMimeType(intent.type)) return
 
-    val uri = extractImageUri(intent) ?: return
-    if (!ShareIntentHelper.isSupportedUriScheme(uri.scheme)) return
+    val alreadyConsumed = try {
+      intent.getBooleanExtra(CONSUMED_EXTRA, false)
+    } catch (_: Throwable) {
+      clearActivityIntentIfMatches(intent)
+      return
+    }
+    if (alreadyConsumed) return
+
+    val mimeType = try { intent.type } catch (_: Throwable) { null }
+    if (!ShareIntentHelper.isImageMimeType(mimeType)) return
 
     val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return
-    val sharedText = ShareIntentHelper.normalizeSharedText(intent.getStringExtra(Intent.EXTRA_TEXT))
-    intent.putExtra(CONSUMED_EXTRA, true)
+    val uri = extractImageUri(intent)
+    val sharedText = try {
+      ShareIntentHelper.normalizeSharedText(intent.getStringExtra(Intent.EXTRA_TEXT))
+    } catch (_: Throwable) {
+      null
+    }
+    try {
+      intent.putExtra(CONSUMED_EXTRA, true)
+    } catch (_: Throwable) {
+      // Ignore immutable/malformed extras and still clear activity intent below.
+    }
 
     val shareId = "share_${System.currentTimeMillis()}_${shareCounter.incrementAndGet()}"
+    if (uri == null || !isSafeExternalContentUri(context, uri)) {
+      clearActivityIntentIfMatches(intent)
+      val failure = PendingShareResult.Failure(shareId, "This shared photo could not be loaded.")
+      synchronized(lock) {
+        latestShareId = shareId
+        inFlightJob?.cancel()
+        inFlightJob = null
+        pendingResult = failure
+      }
+      sendEvent("onSharedImageAvailable", mapOf("id" to shareId))
+      return
+    }
+
     synchronized(lock) {
       latestShareId = shareId
       inFlightJob?.cancel()
-      pendingPayload = null
+      pendingResult = null
       inFlightJob = scope.async {
-        try {
-          val payload = decodeAndCacheSharedImage(context, shareId, uri, sharedText)
-          val isCurrent = synchronized(lock) {
-            if (latestShareId == shareId) {
-              pendingPayload = payload
-              true
-            } else {
-              false
-            }
-          }
-          clearActivityIntentIfMatches(intent)
-          if (isCurrent) {
-            sendEvent("onSharedImageAvailable", mapOf("id" to payload.id))
-            payload
-          } else {
-            null
-          }
+        val result: PendingShareResult = try {
+          decodeAndCacheSharedImage(context, shareId, uri, sharedText)
         } catch (_: Throwable) {
-          clearActivityIntentIfMatches(intent)
-          val isCurrent = synchronized(lock) { latestShareId == shareId }
-          if (isCurrent) {
-            sendEvent("onSharedImageError", mapOf("message" to "This shared photo could not be loaded."))
+          PendingShareResult.Failure(shareId, "This shared photo could not be loaded.")
+        }
+        clearActivityIntentIfMatches(intent)
+        val isCurrent = synchronized(lock) {
+          if (latestShareId == shareId) {
+            pendingResult = result
+            inFlightJob = null
+            true
+          } else {
+            false
           }
+        }
+        if (isCurrent) {
+          sendEvent("onSharedImageAvailable", mapOf("id" to shareId))
+          result
+        } else {
           null
         }
       }
@@ -146,8 +203,8 @@ class OctShareIntentModule : Module() {
     shareId: String,
     uri: Uri,
     sharedText: String?,
-  ): SharedPayload {
-    var working: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+  ): PendingShareResult.Image {
+    val working: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       val source = ImageDecoder.createSource(context.contentResolver, uri)
       ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -161,20 +218,19 @@ class OctShareIntentModule : Module() {
         }
       }
     } else {
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-      } ?: throw IllegalArgumentException("Unable to open shared image stream.")
-      val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = ShareIntentHelper.computeInSampleSize(
-          bounds.outWidth,
-          bounds.outHeight,
-          ShareIntentHelper.DEFAULT_MAX_DIMENSION,
-        )
-      }
-      val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, decodeOpts)
-      } ?: throw IllegalArgumentException("Unable to decode shared image.")
+      val decoded = ShareIntentHelper.decodeLegacyTwoPass(
+        openStream = { context.contentResolver.openInputStream(uri) },
+        readBounds = { stream ->
+          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+          BitmapFactory.decodeStream(stream, null, bounds)
+          Pair(bounds.outWidth, bounds.outHeight)
+        },
+        decodeBitmap = { stream, sampleSize ->
+          val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+          BitmapFactory.decodeStream(stream, null, decodeOpts)
+        },
+        maxDimension = ShareIntentHelper.DEFAULT_MAX_DIMENSION,
+      )
       val (targetW, targetH) = ShareIntentHelper.computeScaledSize(
         decoded.width,
         decoded.height,
@@ -199,7 +255,7 @@ class OctShareIntentModule : Module() {
       val file = File(context.cacheDir, "oct_shared_${System.currentTimeMillis()}.jpg")
       file.writeBytes(jpegBytes)
       val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-      return SharedPayload(
+      return PendingShareResult.Image(
         id = shareId,
         uri = Uri.fromFile(file).toString(),
         imageDataUrl = "data:image/jpeg;base64,$base64",
@@ -230,7 +286,7 @@ class OctShareIntentModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("OctShareIntent")
 
-    Events("onSharedImageAvailable", "onSharedImageError")
+    Events("onSharedImageAvailable")
 
     Function("isAvailable") { true }
 
@@ -248,22 +304,23 @@ class OctShareIntentModule : Module() {
 
     AsyncFunction("consumePendingSharedImageAsync") { promise: Promise ->
       maybeIngestIntent(appContext.currentActivity?.intent)
-      val active = synchronized(lock) { inFlightJob }
       scope.launch {
         try {
-          if (active != null) {
+          while (true) {
+            val active = synchronized(lock) { inFlightJob } ?: break
+            if (active.isCompleted) break
             try {
               active.await()
             } catch (_: Throwable) {
-              // Handled via event or superseded by a newer share.
+              // Handled via buffered failure or superseded by a newer share.
             }
           }
-          val payload = synchronized(lock) {
-            val current = pendingPayload
-            pendingPayload = null
+          val result = synchronized(lock) {
+            val current = pendingResult
+            pendingResult = null
             current
           }
-          promise.resolve(payload?.asMap())
+          promise.resolve(result?.asMap())
         } catch (error: Throwable) {
           promise.reject("E_SHARE_CONSUME", error.message ?: "Could not consume shared photo.", error)
         }
