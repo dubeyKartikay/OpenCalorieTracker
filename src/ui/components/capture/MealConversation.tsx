@@ -33,7 +33,7 @@ export function MealConversation({
   active?: boolean;
   modeProgress?: SharedValue<number> | undefined;
 }) {
-  const { inputRef, date, unit, revisionText, photo, ai, activeDraft, voiceError, blocked, changeRevisionText, closeField } = composer;
+  const { inputRef, date, unit, revisionText, photo, shareError, ai, activeDraft, voiceError, blocked, changeRevisionText, closeField } = composer;
   const draft = !photo && isDraftForMeal(activeDraft.draft, meal, date) ? activeDraft.draft : null;
   const capture = activeDraft.capturing?.meal === meal && activeDraft.capturing.date === date ? activeDraft.capturing : null;
   const error = activeDraft.actionError?.meal === meal && activeDraft.actionError.date === date ? activeDraft.actionError : null;
@@ -57,7 +57,7 @@ export function MealConversation({
       }
     },
   });
-  const visibleError = !live ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? voiceError ?? ai.error) : null;
+  const visibleError = !live ? (shareError ?? (!draft || error?.operation === 'capture' ? error?.message : null) ?? voiceError ?? ai.error) : null;
   const turns = live
     ? (live.revision
       ? (finishing && matchedOutcome?.status === 'succeeded' ? draft?.turns.slice(0, -1) : draft?.turns)

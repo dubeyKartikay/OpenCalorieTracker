@@ -3,10 +3,11 @@ package org.opencalorietracker.share
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** Pure JVM helpers for validating and scaling incoming shared meal photos. */
+/** Pure JVM helpers for validating, orienting, and scaling incoming shared meal photos. */
 object ShareIntentHelper {
   const val DEFAULT_MAX_DIMENSION = 1600
-  const val MAX_SHARED_TEXT_LENGTH = 500
+
+  data class ExifTransform(val rotationDegrees: Int, val flipHorizontal: Boolean)
 
   fun isImageMimeType(mimeType: String?): Boolean {
     if (mimeType.isNullOrBlank()) return true
@@ -15,16 +16,44 @@ object ShareIntentHelper {
   }
 
   /**
-   * Only accept externally readable content:// URIs and reject file:// or our own package's
-   * providers so an exported Activity cannot be coerced into reading private app files.
+   * Matches Android ContentResolver's user-qualified authority parsing (e.g. `0@authority`),
+   * returning the bare provider authority if well-formed, or null if malformed/empty.
    */
-  fun isSupportedShareUri(scheme: String?, authority: String?, appPackageName: String?): Boolean {
+  fun extractProviderAuthority(rawAuthority: String?): String? {
+    val trimmed = rawAuthority?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+    val atIndex = trimmed.lastIndexOf('@')
+    if (atIndex >= 0) {
+      val userPrefix = trimmed.substring(0, atIndex)
+      if (userPrefix.isEmpty() || !userPrefix.all { it.isDigit() }) return null
+      val host = trimmed.substring(atIndex + 1)
+      if (host.isEmpty() || host.contains('@')) return null
+      return host.lowercase()
+    }
+    return trimmed.lowercase()
+  }
+
+  /**
+   * Only accept externally readable content:// URIs whose resolved provider authority is
+   * neither owned by our package nor prefixed by our package name.
+   */
+  fun isSupportedShareUri(
+    scheme: String?,
+    rawAuthority: String?,
+    appPackageName: String?,
+    ownProviderAuthorities: Collection<String> = emptyList(),
+  ): Boolean {
     if (!scheme.equals("content", ignoreCase = true)) return false
-    val cleanAuthority = authority?.trim()?.lowercase() ?: return false
-    if (cleanAuthority.isEmpty()) return false
+    val providerAuthority = extractProviderAuthority(rawAuthority) ?: return false
     val cleanPackage = appPackageName?.trim()?.lowercase()
     if (!cleanPackage.isNullOrEmpty()) {
-      if (cleanAuthority == cleanPackage || cleanAuthority.startsWith("$cleanPackage.")) {
+      if (providerAuthority == cleanPackage || providerAuthority.startsWith("$cleanPackage.")) {
+        return false
+      }
+    }
+    for (own in ownProviderAuthorities) {
+      val cleanOwn = own.trim().lowercase()
+      if (cleanOwn.isNotEmpty() && providerAuthority == cleanOwn) {
         return false
       }
     }
@@ -32,6 +61,18 @@ object ShareIntentHelper {
   }
 
   fun hasValidImageDimensions(width: Int, height: Int): Boolean = width > 0 && height > 0
+
+  /** Maps android.media.ExifInterface orientation constants (1..8) to rotation & mirror transform. */
+  fun exifOrientationToTransform(orientation: Int): ExifTransform = when (orientation) {
+    2 -> ExifTransform(rotationDegrees = 0, flipHorizontal = true)    // ORIENTATION_FLIP_HORIZONTAL
+    3 -> ExifTransform(rotationDegrees = 180, flipHorizontal = false) // ORIENTATION_ROTATE_180
+    4 -> ExifTransform(rotationDegrees = 180, flipHorizontal = true)  // ORIENTATION_FLIP_VERTICAL
+    5 -> ExifTransform(rotationDegrees = 90, flipHorizontal = true)   // ORIENTATION_TRANSPOSE
+    6 -> ExifTransform(rotationDegrees = 90, flipHorizontal = false)  // ORIENTATION_ROTATE_90
+    7 -> ExifTransform(rotationDegrees = 270, flipHorizontal = true)  // ORIENTATION_TRANSVERSE
+    8 -> ExifTransform(rotationDegrees = 270, flipHorizontal = false) // ORIENTATION_ROTATE_270
+    else -> ExifTransform(rotationDegrees = 0, flipHorizontal = false)
+  }
 
   fun computeScaledSize(width: Int, height: Int, maxDimension: Int = DEFAULT_MAX_DIMENSION): Pair<Int, Int> {
     if (width <= 0 || height <= 0 || maxDimension <= 0) return Pair(0, 0)
@@ -75,11 +116,5 @@ object ShareIntentHelper {
       ?: throw IllegalArgumentException("Unable to reopen shared image stream.")
     return decodeStream.use { stream -> decodeBitmap(stream, sampleSize) }
       ?: throw IllegalArgumentException("Unable to decode shared image.")
-  }
-
-  fun normalizeSharedText(text: String?): String? {
-    val cleaned = text?.replace(Regex("\\s+"), " ")?.trim()
-    if (cleaned.isNullOrEmpty()) return null
-    return if (cleaned.length <= MAX_SHARED_TEXT_LENGTH) cleaned else cleaned.substring(0, MAX_SHARED_TEXT_LENGTH).trim()
   }
 }

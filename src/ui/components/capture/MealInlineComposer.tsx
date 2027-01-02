@@ -66,6 +66,7 @@ export function useMealInlineComposer({
   const [expandedFoodKey, setExpandedFoodKey] = useState<string | null>(null);
   const [photo, setPhoto] = useState<PickedMealImage | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const pendingAutoDraftRef = useRef<{ text: string; meal: string; date: string; session: number } | null>(null);
   const composerSessionRef = useRef(0);
   const captureRunIdRef = useRef(0);
@@ -100,6 +101,7 @@ export function useMealInlineComposer({
     voiceTargetRef.current = null;
     lastVoiceTextRef.current = null;
     setVoiceError(null);
+    setShareError(null);
     composerSessionRef.current += 1;
     setComposerSession(composerSessionRef.current);
     return composerSessionRef.current;
@@ -152,12 +154,14 @@ export function useMealInlineComposer({
     descriptionRef.current = value;
     setDescription(value);
     setExpandedFoodKey(null);
+    setShareError(null);
     onNotice?.('');
   };
 
   const applyRevisionText = (value: string) => {
     revisionTextRef.current = value;
     setRevisionText(value);
+    setShareError(null);
     onNotice?.('');
   };
 
@@ -549,18 +553,15 @@ export function useMealInlineComposer({
           cancelVoice();
           fieldMealRef.current = targetMeal;
           setFieldMeal(targetMeal);
-          const nextDescription = pending.note ?? '';
-          descriptionRef.current = nextDescription;
-          setDescription(nextDescription);
+          descriptionRef.current = '';
+          setDescription('');
           setConversation(false);
           resetSearch();
           activeDraft.clearError();
-        } else if (pending.note && !descriptionRef.current.trim()) {
-          descriptionRef.current = pending.note;
-          setDescription(pending.note);
         }
         setExpandedFoodKey(null);
         setPhoto(pending.photo);
+        setShareError(null);
         onNoticeRef.current?.('');
         onExternalOpen?.();
         return;
@@ -568,7 +569,11 @@ export function useMealInlineComposer({
       if (returnTab === 'today') {
         const pendingNotice = consumePendingMealNotice();
         if (pendingNotice) {
-          onNoticeRef.current?.(pendingNotice);
+          if (fieldMealRef.current) {
+            setShareError(pendingNotice);
+          } else {
+            onNoticeRef.current?.(pendingNotice);
+          }
         }
       }
     };
@@ -658,6 +663,7 @@ export function useMealInlineComposer({
     expandedFoodKey: activeExpandedFoodKey,
     photo,
     setPhoto,
+    shareError,
     liveQuery,
     calorieQuery,
     isCalorieSearch,
@@ -1178,6 +1184,7 @@ export function MealComposerField({
     expandedFoodKey,
     photo,
     setPhoto,
+    shareError,
     liveQuery,
     calorieQuery,
     isCalorieSearch,
@@ -1361,7 +1368,7 @@ export function MealComposerField({
         <Button label="Save offline" quiet disabled={blocked} onPress={() => saveOfflinePhoto(meal)} />
       </RevealPanel>
 
-      <ErrorMessage message={(fill ? (action.error ?? activeDraft.error) : null) ?? voiceError ?? search.error ?? ai.error ?? sharedError} />
+      <ErrorMessage message={shareError ?? (fill ? (action.error ?? activeDraft.error) : null) ?? voiceError ?? search.error ?? ai.error ?? sharedError} />
 
       {!liveQuery ? (
         fill ? (

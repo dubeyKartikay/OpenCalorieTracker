@@ -1255,16 +1255,50 @@ describe('label extraction, validation, search heuristic and PKCE', () => {
 });
 
 describe('AI target meal selection', () => {
-  it('resolves target_meal against available meals only when explicitly mentioned in the user prompt', () => {
+  it('requires affirmative destination phrasing and handles custom or case-distinct slots safely', () => {
     const sections = ['Breakfast', 'Lunch', 'Snack', 'Dinner'];
+    // Affirmative destination intent
     expect(promptMentionsMeal('I had this for breakfast', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('Breakfast: 2 eggs and toast', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('My breakfast was oats', 'Breakfast')).toBe(true);
+    expect(promptMentionsMeal('Actually, that was lunch', 'Lunch')).toBe(true);
+    expect(promptMentionsMeal('Move this to snack', 'Snack')).toBe(true);
+    expect(promptMentionsMeal('Log as afternoon snack', 'Snack')).toBe(true);
+    expect(promptMentionsMeal('Actually, breakfast', 'Breakfast')).toBe(true);
+
+    // Non-destination mentions, negations, dish names, and URLs must be rejected
+    expect(promptMentionsMeal('one breakfast burrito', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('I ate a breakfast sandwich', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('for a breakfast burrito', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('this was not breakfast', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal("wasn't for breakfast", 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('https://example.com/breakfast/recipe', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('2 eggs', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('', 'Breakfast')).toBe(false);
+
+    // Prototype property names (e.g. "Constructor") must not throw
+    expect(resolveTargetMeal('Dinner', 'Constructor', ['Dinner', 'Constructor'], 'log this for Constructor')).toEqual({
+      meal: 'Constructor',
+      matched: true,
+    });
+
+    // Case-distinct slots are preserved; exact match succeeds, ambiguous case-insensitive fails
+    const caseDistinct = ['Breakfast', 'Lunch', 'lunch', 'Dinner'];
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'I had this for lunch')).toEqual({
+      meal: 'lunch',
+      matched: true,
+    });
+    expect(resolveTargetMeal('Dinner', 'LUNCH', caseDistinct, 'I had this for lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'unknown',
+    });
 
     expect(resolveTargetMeal('Dinner', null, sections, '2 eggs')).toEqual({ meal: 'Dinner', matched: true });
     expect(resolveTargetMeal('Dinner', undefined, sections, '2 eggs')).toEqual({ meal: 'Dinner', matched: true });
     expect(resolveTargetMeal('Dinner', '  breakfast ', sections, 'I had this for breakfast')).toEqual({ meal: 'Breakfast', matched: true });
-    expect(resolveTargetMeal('Dinner', 'breakfast', sections, '2 eggs')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+    expect(resolveTargetMeal('Dinner', 'breakfast', sections, 'one breakfast burrito')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
+    expect(resolveTargetMeal('Dinner', 'breakfast', sections, 'this was not breakfast')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
     expect(resolveTargetMeal('Dinner', 'breakfast', sections, '')).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
     expect(resolveTargetMeal('Dinner', 'Brunch', sections, 'had brunch')).toEqual({ meal: 'Dinner', matched: false, reason: 'unknown' });
   });

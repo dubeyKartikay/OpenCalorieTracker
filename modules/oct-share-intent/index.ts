@@ -7,7 +7,6 @@ export interface SharedImagePayload {
   imageDataUrl: string;
   width: number;
   height: number;
-  text?: string | null;
 }
 
 export type SharedImageResult =

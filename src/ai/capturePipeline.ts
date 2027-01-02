@@ -181,10 +181,8 @@ function normalizeAvailableMeals(defaultMeal: string, availableMeals?: readonly 
   const seen = new Set<string>();
   for (const candidate of [...(availableMeals ?? []), defaultMeal]) {
     const clean = candidate.trim();
-    if (!clean) continue;
-    const lower = clean.toLowerCase();
-    if (seen.has(lower)) continue;
-    seen.add(lower);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
     result.push(clean);
   }
   return result;
@@ -194,26 +192,64 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const MEAL_SECTION_SYNONYMS: Record<string, readonly string[]> = {
-  breakfast: ['breakfast'],
-  lunch: ['lunch'],
-  snack: ['snack', 'snacks'],
-  dinner: ['dinner', 'supper'],
-};
+const MEAL_SECTION_SYNONYMS = new Map<string, readonly string[]>([
+  ['breakfast', ['breakfast']],
+  ['lunch', ['lunch']],
+  ['snack', ['snack', 'snacks']],
+  ['dinner', ['dinner', 'supper']],
+]);
+
+const DISH_MODIFIER_NOUN = '(?:burrito|burritos|sandwich|sandwiches|taco|tacos|bowl|bowls|wrap|wraps|plate|plates|platter|platters|cereal|cereals|bar|bars|cookie|cookies|muffin|muffins|roll|rolls|meat|meats|box|boxes|mix|mixes|pack|packs|sausage|sausages|bacon|steak|tea|blend|pizza|skillet|hash|quesadilla|scramble|toast|bagel|pastry|pastries|sausage|patty|patties|cookie|crackers|chips|cake|pie|soup|salad)';
+const NEGATION_PREFIX = '(?:not|no|never|wasn[\'’]?t|isn[\'’]?t|aren[\'’]?t|weren[\'’]?t|don[\'’]?t|didn[\'’]?t|instead\\s+of|rather\\s+than|other\\s+than|not\\s+for|not\\s+as)';
+const OPTIONAL_MODIFIERS = '(?:(?:my|a|an|the)\\s+)?(?:(?:late|early|morning|afternoon|evening|midday|midnight|post[-\\s]?workout|pre[-\\s]?workout|second|light|quick|small|big)\\s+)*';
 
 /**
  * Deterministic prompt guard: only allow switching away from the default/selected meal
- * when the user's own text prompt explicitly names that meal section.
+ * when the user's own text prompt affirmatively assigns that meal section (ignoring URLs,
+ * negations like "not breakfast", and dish modifiers like "breakfast burrito").
  */
 export function promptMentionsMeal(userText: string, mealSection: string): boolean {
-  const text = userText.trim();
+  const withoutUrls = userText.replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').trim();
   const cleanSection = mealSection.trim();
-  if (!text || !cleanSection) return false;
-  const phrases = MEAL_SECTION_SYNONYMS[cleanSection.toLowerCase()] ?? [cleanSection];
-  return phrases.some(phrase => {
-    const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${escapeRegex(phrase)})(?:$|[^\\p{L}\\p{N}])`, 'iu');
-    return pattern.test(text);
-  });
+  if (!withoutUrls || !cleanSection) return false;
+
+  const phrases = MEAL_SECTION_SYNONYMS.get(cleanSection.toLowerCase()) ?? [cleanSection];
+  const mealAlt = phrases.map(escapeRegex).join('|');
+  const wordEnd = `(?=$|[^\\p{L}\\p{N}])`;
+  const notDishCompound = `(?!\\s+${DISH_MODIFIER_NOUN}${wordEnd})`;
+  const mealToken = `(?:${mealAlt})${wordEnd}${notDishCompound}`;
+
+  // Reject any explicitly negated mention of this meal section in the prompt.
+  const negatedPattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${NEGATION_PREFIX}\\s+(?:(?:for|as|at|in|to|under)\\s+)?${OPTIONAL_MODIFIERS}(?:${mealAlt})${wordEnd}`,
+    'iu',
+  );
+  if (negatedPattern.test(withoutUrls)) return false;
+
+  const affirmativePatterns = [
+    // "I had this for breakfast", "log as afternoon snack", "move this to lunch", "put in dinner"
+    new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])(?:for|as|at|during|into|under|(?:move|log|add|put|switch|change|assign)(?:\\s+(?:this|it|that|meal|draft))?\\s+(?:to|into|in|as|for|under))\\s+${OPTIONAL_MODIFIERS}${mealToken}`,
+      'iu',
+    ),
+    // "this was breakfast", "that is my lunch", "it was a late snack"
+    new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])(?:this|that|it)\\s+(?:was|is)\\s+${OPTIONAL_MODIFIERS}${mealToken}`,
+      'iu',
+    ),
+    // "Breakfast: 2 eggs", "My breakfast was oats", "Today's dinner is pasta"
+    new RegExp(
+      `(?:^|[.!?;,\\n])\\s*(?:(?:my|today['’]?s)\\s+)?${mealToken}\\s*(?:[:\\-–—]|(?:was|is)${wordEnd})`,
+      'iu',
+    ),
+    // Standalone or follow-up revision: "Breakfast", "Actually, breakfast", "Make it lunch"
+    new RegExp(
+      `^\\s*(?:(?:actually|wait|oops|sorry)[,\\s]+)?(?:(?:make|set|switch|change)\\s+(?:it|this|that)\\s+(?:to\\s+)?)?${OPTIONAL_MODIFIERS}${mealToken}\\s*[.!?]*\\s*$`,
+      'iu',
+    ),
+  ];
+
+  return affirmativePatterns.some(pattern => pattern.test(withoutUrls));
 }
 
 export function resolveTargetMeal(
@@ -226,15 +262,20 @@ export function resolveTargetMeal(
   const candidate = targetMeal?.trim();
   if (!candidate) return { meal: trimmedDefault, matched: true };
   const meals = normalizeAvailableMeals(trimmedDefault, availableMeals);
-  const exact = meals.find(entry => entry.toLowerCase() === candidate.toLowerCase());
-  if (!exact) return { meal: trimmedDefault, matched: false, reason: 'unknown' };
-  if (exact.toLowerCase() === trimmedDefault.toLowerCase()) {
+  const exact = meals.find(entry => entry === candidate);
+  let resolved = exact;
+  if (!resolved) {
+    const ciMatches = meals.filter(entry => entry.toLowerCase() === candidate.toLowerCase());
+    if (ciMatches.length === 1) resolved = ciMatches[0];
+  }
+  if (!resolved) return { meal: trimmedDefault, matched: false, reason: 'unknown' };
+  if (resolved === trimmedDefault) {
     return { meal: trimmedDefault, matched: true };
   }
-  if (userText !== undefined && !promptMentionsMeal(userText, exact)) {
+  if (userText !== undefined && !promptMentionsMeal(userText, resolved)) {
     return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
   }
-  return { meal: exact, matched: true };
+  return { meal: resolved, matched: true };
 }
 
 function mealSectionGuidance(defaultMeal: string, availableMeals: readonly string[]): string {

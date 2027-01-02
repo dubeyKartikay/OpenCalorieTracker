@@ -6,7 +6,6 @@ export interface SharedImageIntakePayload {
   imageDataUrl: string;
   width: number;
   height: number;
-  text?: string | null;
 }
 
 export type SharedImageIntakeResult =
@@ -19,7 +18,7 @@ export type PendingMealInput = {
   date?: string | undefined;
   returnTab: 'today' | 'history';
   source?: 'camera' | 'library' | 'share' | undefined;
-} & ({ photo: PickedMealImage; note?: string | undefined } | { text: string; autoSubmit?: boolean | undefined });
+} & ({ photo: PickedMealImage } | { text: string; autoSubmit?: boolean | undefined });
 
 let pendingMealInput: PendingMealInput | null = null;
 let pendingMealNotice: string | null = null;
@@ -111,7 +110,6 @@ export function applySharedImageResult(
       width: result.width,
       height: result.height,
     },
-    ...(result.text ? { note: result.text } : {}),
     returnTab: 'today',
     source: 'share',
   });

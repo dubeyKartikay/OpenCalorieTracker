@@ -22,18 +22,48 @@ class ShareIntentHelperTest {
   }
 
   @Test
-  fun allowsOnlyExternalContentUrisAndRejectsFileOrSelfProviders() {
+  fun extractsProviderAuthorityAndRejectsMalformedUserInfo() {
+    assertEquals("com.google.android.apps.photos.contentprovider", ShareIntentHelper.extractProviderAuthority("com.google.android.apps.photos.contentprovider"))
+    assertEquals("org.opencalorietracker.app.fileprovider", ShareIntentHelper.extractProviderAuthority("0@org.opencalorietracker.app.fileprovider"))
+    assertEquals("media", ShareIntentHelper.extractProviderAuthority("10@MEDIA"))
+    assertNull(ShareIntentHelper.extractProviderAuthority("user@media"))
+    assertNull(ShareIntentHelper.extractProviderAuthority("@media"))
+    assertNull(ShareIntentHelper.extractProviderAuthority("0@1@media"))
+    assertNull(ShareIntentHelper.extractProviderAuthority(""))
+    assertNull(ShareIntentHelper.extractProviderAuthority("  "))
+  }
+
+  @Test
+  fun allowsOnlyExternalContentUrisAndRejectsFileOrSelfOrUserQualifiedSelfProviders() {
     val pkg = "org.opencalorietracker.app"
-    assertTrue(ShareIntentHelper.isSupportedShareUri("content", "com.google.android.apps.photos.contentprovider", pkg))
-    assertTrue(ShareIntentHelper.isSupportedShareUri("CONTENT", "media", pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("file", "", pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("file", null, pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("https", "example.com", pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "", pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("content", null, pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("content", pkg, pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "$pkg.fileprovider", pkg))
-    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "ORG.OPENCALORIETRACKER.APP.provider", pkg))
+    val ownProviders = setOf("org.opencalorietracker.app.fileprovider", "custom.internal.provider")
+    assertTrue(ShareIntentHelper.isSupportedShareUri("content", "com.google.android.apps.photos.contentprovider", pkg, ownProviders))
+    assertTrue(ShareIntentHelper.isSupportedShareUri("content", "10@com.google.android.apps.photos.contentprovider", pkg, ownProviders))
+    assertTrue(ShareIntentHelper.isSupportedShareUri("CONTENT", "media", pkg, ownProviders))
+
+    assertFalse(ShareIntentHelper.isSupportedShareUri("file", "", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("file", null, pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("https", "example.com", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", null, pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", pkg, pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "$pkg.fileprovider", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "0@$pkg.fileprovider", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "0@custom.internal.provider", pkg, ownProviders))
+    assertFalse(ShareIntentHelper.isSupportedShareUri("content", "ORG.OPENCALORIETRACKER.APP.provider", pkg, ownProviders))
+  }
+
+  @Test
+  fun mapsAllExifOrientationsToRotationAndFlip() {
+    assertEquals(ShareIntentHelper.ExifTransform(0, false), ShareIntentHelper.exifOrientationToTransform(1))
+    assertEquals(ShareIntentHelper.ExifTransform(0, true), ShareIntentHelper.exifOrientationToTransform(2))
+    assertEquals(ShareIntentHelper.ExifTransform(180, false), ShareIntentHelper.exifOrientationToTransform(3))
+    assertEquals(ShareIntentHelper.ExifTransform(180, true), ShareIntentHelper.exifOrientationToTransform(4))
+    assertEquals(ShareIntentHelper.ExifTransform(90, true), ShareIntentHelper.exifOrientationToTransform(5))
+    assertEquals(ShareIntentHelper.ExifTransform(90, false), ShareIntentHelper.exifOrientationToTransform(6))
+    assertEquals(ShareIntentHelper.ExifTransform(270, true), ShareIntentHelper.exifOrientationToTransform(7))
+    assertEquals(ShareIntentHelper.ExifTransform(270, false), ShareIntentHelper.exifOrientationToTransform(8))
+    assertEquals(ShareIntentHelper.ExifTransform(0, false), ShareIntentHelper.exifOrientationToTransform(0))
   }
 
   @Test
@@ -79,14 +109,5 @@ class ShareIntentHelperTest {
       readBounds = { _ -> Pair(-1, -1) },
       decodeBitmap = { _, _ -> "never-reached" },
     )
-  }
-
-  @Test
-  fun normalizesAndTruncatesSharedText() {
-    assertNull(ShareIntentHelper.normalizeSharedText(null))
-    assertNull(ShareIntentHelper.normalizeSharedText("   \n\t  "))
-    assertEquals("Had this for breakfast", ShareIntentHelper.normalizeSharedText("  Had   this\nfor\tbreakfast  "))
-    val longText = "a".repeat(ShareIntentHelper.MAX_SHARED_TEXT_LENGTH + 40)
-    assertEquals(ShareIntentHelper.MAX_SHARED_TEXT_LENGTH, ShareIntentHelper.normalizeSharedText(longText)?.length)
   }
 }

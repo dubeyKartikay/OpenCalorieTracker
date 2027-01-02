@@ -28,7 +28,6 @@ describe('pendingMealInput handoff', () => {
 
     setPendingMealInput({
       photo: samplePhoto,
-      note: 'Had this for breakfast',
       returnTab: 'today',
       source: 'share',
     });
@@ -37,7 +36,6 @@ describe('pendingMealInput handoff', () => {
     expect(consumePendingMealInput('history')).toBeNull();
     expect(consumePendingMealInput('today')).toEqual({
       photo: samplePhoto,
-      note: 'Had this for breakfast',
       returnTab: 'today',
       source: 'share',
     });
@@ -69,14 +67,13 @@ describe('pendingMealInput handoff', () => {
 
     // Incomplete onboarding: queue photo without hijacking navigation away from /onboarding.
     const deferred = applySharedImageResult(
-      { status: 'image', id: 'share_1', ...samplePhoto, text: 'Lunch photo' },
+      { status: 'image', id: 'share_1', ...samplePhoto },
       handled,
       { onboardingCompleted: false, pathname: '/onboarding' },
     );
     expect(deferred).toEqual({ handled: true, shouldNavigateToToday: false });
     expect(consumePendingMealInput('today')).toEqual({
       photo: samplePhoto,
-      note: 'Lunch photo',
       returnTab: 'today',
       source: 'share',
     });
