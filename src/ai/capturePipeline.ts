@@ -224,24 +224,25 @@ export function promptMentionsMeal(
     : (MEAL_SECTION_SYNONYMS.get(cleanSection.toLowerCase()) ?? [cleanSection]);
   const mealAlt = phrases.map(escapeRegex).join('|');
   const wordEnd = `(?=$|[^\\p{L}\\p{N}])`;
-  const notDishCompound = `(?!\\s+${DISH_MODIFIER_NOUN}${wordEnd})`;
-  const mealToken = `(?:${mealAlt})${wordEnd}${notDishCompound}`;
-  // Case-insensitive helper prefix wrapper so case-sensitive slot checks still match English verbs/prepositions in any case.
+  // Case-insensitive helper prefix wrapper so case-sensitive slot checks still match English verbs/prepositions/dish nouns in any case.
   const ci = (expr: string) => (
     caseSensitive
       ? expr.replace(/\\.|[a-z]/gi, token => (token.startsWith('\\') ? token : `[${token.toLowerCase()}${token.toUpperCase()}]`))
       : expr
   );
+  const notDishCompound = `(?!\\s+${ci(DISH_MODIFIER_NOUN)}${wordEnd})`;
+  const mealToken = `(?:${mealAlt})${wordEnd}${notDishCompound}`;
   const negPrefix = ci(NEGATION_PREFIX);
   const optMod = ci(OPTIONAL_MODIFIERS);
-  const betweenNegAndMeal = `(?:[\\p{L}\\p{N}'’-]+\\s+){0,3}`;
 
-  // Reject any explicitly negated mention of this meal section (including e.g. "not intended for breakfast").
-  const negatedPattern = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}])${negPrefix}\\s+${betweenNegAndMeal}(?:(?:${ci('for')}|${ci('as')}|${ci('at')}|${ci('in')}|${ci('to')}|${ci('under')})\\s+)?${optMod}(?:${mealAlt})${wordEnd}`,
+  // Reject if any clause negates this meal section (e.g. "I don't want to log this for breakfast",
+  // "Two eggs, not intended for breakfast"). Checking per clause keeps "Not breakfast, I had this for lunch" working.
+  const negatedClausePattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${negPrefix}(?=$|[^\\p{L}\\p{N}])[^.!?;,\\n]*?(?:^|[^\\p{L}\\p{N}])(?:${mealAlt})${wordEnd}`,
     flags,
   );
-  if (negatedPattern.test(withoutUrls)) return false;
+  const clauses = withoutUrls.split(/[.!?;,\n]+/).map(part => part.trim()).filter(Boolean);
+  if (clauses.some(clause => negatedClausePattern.test(clause))) return false;
 
   const affirmativePatterns = [
     // "I had this for breakfast", "log as afternoon snack", "move this to lunch", "put in dinner"

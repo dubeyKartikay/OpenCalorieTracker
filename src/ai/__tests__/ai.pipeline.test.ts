@@ -1273,6 +1273,9 @@ describe('AI target meal selection', () => {
     expect(promptMentionsMeal('this was not breakfast', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal("wasn't for breakfast", 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('Two eggs, not intended for breakfast', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal("I don't want to log this for breakfast", 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Not breakfast, I had this for lunch', 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Not breakfast, I had this for lunch', 'Lunch')).toBe(true);
     expect(promptMentionsMeal('https://example.com/breakfast/recipe', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('2 eggs', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('', 'Breakfast')).toBe(false);
@@ -1298,6 +1301,11 @@ describe('AI target meal selection', () => {
       matched: true,
     });
     expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'Not intended for lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
+    });
+    expect(resolveTargetMeal('Dinner', 'Lunch', caseDistinct, 'For a Lunch Burrito')).toEqual({
       meal: 'Dinner',
       matched: false,
       reason: 'not_stated',
