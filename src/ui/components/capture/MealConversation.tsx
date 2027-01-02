@@ -57,7 +57,7 @@ export function MealConversation({
       }
     },
   });
-  const visibleError = !live ? (shareError ?? (!draft || error?.operation === 'capture' ? error?.message : null) ?? voiceError ?? ai.error) : null;
+  const visibleError = shareError ?? (!live ? ((!draft || error?.operation === 'capture' ? error?.message : null) ?? voiceError ?? ai.error) : null);
   const turns = live
     ? (live.revision
       ? (finishing && matchedOutcome?.status === 'succeeded' ? draft?.turns.slice(0, -1) : draft?.turns)

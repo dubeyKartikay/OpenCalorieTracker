@@ -208,44 +208,61 @@ const OPTIONAL_MODIFIERS = '(?:(?:my|a|an|the)\\s+)?(?:(?:late|early|morning|aft
  * when the user's own text prompt affirmatively assigns that meal section (ignoring URLs,
  * negations like "not breakfast", and dish modifiers like "breakfast burrito").
  */
-export function promptMentionsMeal(userText: string, mealSection: string): boolean {
+export function promptMentionsMeal(
+  userText: string,
+  mealSection: string,
+  options?: { caseSensitive?: boolean },
+): boolean {
   const withoutUrls = userText.replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').trim();
   const cleanSection = mealSection.trim();
   if (!withoutUrls || !cleanSection) return false;
 
-  const phrases = MEAL_SECTION_SYNONYMS.get(cleanSection.toLowerCase()) ?? [cleanSection];
+  const caseSensitive = Boolean(options?.caseSensitive);
+  const flags = caseSensitive ? 'u' : 'iu';
+  const phrases = caseSensitive
+    ? [cleanSection]
+    : (MEAL_SECTION_SYNONYMS.get(cleanSection.toLowerCase()) ?? [cleanSection]);
   const mealAlt = phrases.map(escapeRegex).join('|');
   const wordEnd = `(?=$|[^\\p{L}\\p{N}])`;
   const notDishCompound = `(?!\\s+${DISH_MODIFIER_NOUN}${wordEnd})`;
   const mealToken = `(?:${mealAlt})${wordEnd}${notDishCompound}`;
+  // Case-insensitive helper prefix wrapper so case-sensitive slot checks still match English verbs/prepositions in any case.
+  const ci = (expr: string) => (
+    caseSensitive
+      ? expr.replace(/\\.|[a-z]/gi, token => (token.startsWith('\\') ? token : `[${token.toLowerCase()}${token.toUpperCase()}]`))
+      : expr
+  );
+  const negPrefix = ci(NEGATION_PREFIX);
+  const optMod = ci(OPTIONAL_MODIFIERS);
+  const betweenNegAndMeal = `(?:[\\p{L}\\p{N}'’-]+\\s+){0,3}`;
 
-  // Reject any explicitly negated mention of this meal section in the prompt.
+  // Reject any explicitly negated mention of this meal section (including e.g. "not intended for breakfast").
   const negatedPattern = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}])${NEGATION_PREFIX}\\s+(?:(?:for|as|at|in|to|under)\\s+)?${OPTIONAL_MODIFIERS}(?:${mealAlt})${wordEnd}`,
-    'iu',
+    `(?:^|[^\\p{L}\\p{N}])${negPrefix}\\s+${betweenNegAndMeal}(?:(?:${ci('for')}|${ci('as')}|${ci('at')}|${ci('in')}|${ci('to')}|${ci('under')})\\s+)?${optMod}(?:${mealAlt})${wordEnd}`,
+    flags,
   );
   if (negatedPattern.test(withoutUrls)) return false;
 
   const affirmativePatterns = [
     // "I had this for breakfast", "log as afternoon snack", "move this to lunch", "put in dinner"
     new RegExp(
-      `(?:^|[^\\p{L}\\p{N}])(?:for|as|at|during|into|under|(?:move|log|add|put|switch|change|assign)(?:\\s+(?:this|it|that|meal|draft))?\\s+(?:to|into|in|as|for|under))\\s+${OPTIONAL_MODIFIERS}${mealToken}`,
-      'iu',
+      `(?:^|[^\\p{L}\\p{N}])(?:${ci('for')}|${ci('as')}|${ci('at')}|${ci('during')}|${ci('into')}|${ci('under')}|(?:${ci('move')}|${ci('log')}|${ci('add')}|${ci('put')}|${ci('switch')}|${ci('change')}|${ci('assign')})(?:\\s+(?:${ci('this')}|${ci('it')}|${ci('that')}|${ci('meal')}|${ci('draft')}))?\\s+(?:${ci('to')}|${ci('into')}|${ci('in')}|${ci('as')}|${ci('for')}|${ci('under')}))\\s+${optMod}${mealToken}`,
+      flags,
     ),
     // "this was breakfast", "that is my lunch", "it was a late snack"
     new RegExp(
-      `(?:^|[^\\p{L}\\p{N}])(?:this|that|it)\\s+(?:was|is)\\s+${OPTIONAL_MODIFIERS}${mealToken}`,
-      'iu',
+      `(?:^|[^\\p{L}\\p{N}])(?:${ci('this')}|${ci('that')}|${ci('it')})\\s+(?:${ci('was')}|${ci('is')})\\s+${optMod}${mealToken}`,
+      flags,
     ),
     // "Breakfast: 2 eggs", "My breakfast was oats", "Today's dinner is pasta"
     new RegExp(
-      `(?:^|[.!?;,\\n])\\s*(?:(?:my|today['’]?s)\\s+)?${mealToken}\\s*(?:[:\\-–—]|(?:was|is)${wordEnd})`,
-      'iu',
+      `(?:^|[.!?;,\\n])\\s*(?:(?:${ci('my')}|${ci('today')}['’]?${ci('s')})\\s+)?${mealToken}\\s*(?:[:\\-–—]|(?:${ci('was')}|${ci('is')})${wordEnd})`,
+      flags,
     ),
     // Standalone or follow-up revision: "Breakfast", "Actually, breakfast", "Make it lunch"
     new RegExp(
-      `^\\s*(?:(?:actually|wait|oops|sorry)[,\\s]+)?(?:(?:make|set|switch|change)\\s+(?:it|this|that)\\s+(?:to\\s+)?)?${OPTIONAL_MODIFIERS}${mealToken}\\s*[.!?]*\\s*$`,
-      'iu',
+      `^\\s*(?:(?:${ci('actually')}|${ci('wait')}|${ci('oops')}|${ci('sorry')})[,\\s]+)?(?:(?:${ci('make')}|${ci('set')}|${ci('switch')}|${ci('change')})\\s+(?:${ci('it')}|${ci('this')}|${ci('that')})\\s+(?:${ci('to')}\\s+)?)?${optMod}${mealToken}\\s*[.!?]*\\s*$`,
+      flags,
     ),
   ];
 
@@ -272,8 +289,19 @@ export function resolveTargetMeal(
   if (resolved === trimmedDefault) {
     return { meal: trimmedDefault, matched: true };
   }
-  if (userText !== undefined && !promptMentionsMeal(userText, resolved)) {
-    return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+  if (userText !== undefined) {
+    const hasCasePeer = (slot: string) => meals.some(entry => entry !== slot && entry.toLowerCase() === slot.toLowerCase());
+    if (!promptMentionsMeal(userText, resolved, { caseSensitive: hasCasePeer(resolved) })) {
+      return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+    }
+    // Reject ambiguous prompts that affirmatively assign more than one meal slot
+    // (e.g. "I bought milk for breakfast, then ate this sandwich for lunch").
+    const otherMentioned = meals.some(
+      entry => entry !== resolved && promptMentionsMeal(userText, entry, { caseSensitive: hasCasePeer(entry) }),
+    );
+    if (otherMentioned) {
+      return { meal: trimmedDefault, matched: false, reason: 'not_stated' };
+    }
   }
   return { meal: resolved, matched: true };
 }

@@ -59,9 +59,9 @@ class ShareIntentHelperTest {
     assertEquals(ShareIntentHelper.ExifTransform(0, true), ShareIntentHelper.exifOrientationToTransform(2))
     assertEquals(ShareIntentHelper.ExifTransform(180, false), ShareIntentHelper.exifOrientationToTransform(3))
     assertEquals(ShareIntentHelper.ExifTransform(180, true), ShareIntentHelper.exifOrientationToTransform(4))
-    assertEquals(ShareIntentHelper.ExifTransform(90, true), ShareIntentHelper.exifOrientationToTransform(5))
+    assertEquals(ShareIntentHelper.ExifTransform(270, true), ShareIntentHelper.exifOrientationToTransform(5))
     assertEquals(ShareIntentHelper.ExifTransform(90, false), ShareIntentHelper.exifOrientationToTransform(6))
-    assertEquals(ShareIntentHelper.ExifTransform(270, true), ShareIntentHelper.exifOrientationToTransform(7))
+    assertEquals(ShareIntentHelper.ExifTransform(90, true), ShareIntentHelper.exifOrientationToTransform(7))
     assertEquals(ShareIntentHelper.ExifTransform(270, false), ShareIntentHelper.exifOrientationToTransform(8))
     assertEquals(ShareIntentHelper.ExifTransform(0, false), ShareIntentHelper.exifOrientationToTransform(0))
   }

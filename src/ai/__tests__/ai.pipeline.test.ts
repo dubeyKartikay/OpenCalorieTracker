@@ -1272,9 +1272,18 @@ describe('AI target meal selection', () => {
     expect(promptMentionsMeal('for a breakfast burrito', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('this was not breakfast', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal("wasn't for breakfast", 'Breakfast')).toBe(false);
+    expect(promptMentionsMeal('Two eggs, not intended for breakfast', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('https://example.com/breakfast/recipe', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('2 eggs', 'Breakfast')).toBe(false);
     expect(promptMentionsMeal('', 'Breakfast')).toBe(false);
+
+    // Incidental multi-meal mention is ambiguous and must keep the default meal
+    expect(resolveTargetMeal(
+      'Dinner',
+      'Breakfast',
+      sections,
+      'I bought milk for breakfast, then ate this sandwich for lunch',
+    )).toEqual({ meal: 'Dinner', matched: false, reason: 'not_stated' });
 
     // Prototype property names (e.g. "Constructor") must not throw
     expect(resolveTargetMeal('Dinner', 'Constructor', ['Dinner', 'Constructor'], 'log this for Constructor')).toEqual({
@@ -1282,11 +1291,21 @@ describe('AI target meal selection', () => {
       matched: true,
     });
 
-    // Case-distinct slots are preserved; exact match succeeds, ambiguous case-insensitive fails
+    // Case-distinct slots are preserved; exact match requires matching case in the prompt too
     const caseDistinct = ['Breakfast', 'Lunch', 'lunch', 'Dinner'];
-    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'I had this for lunch')).toEqual({
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'I had this for my lunch')).toEqual({
       meal: 'lunch',
       matched: true,
+    });
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'Not intended for lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
+    });
+    expect(resolveTargetMeal('Dinner', 'lunch', caseDistinct, 'Log this for Lunch')).toEqual({
+      meal: 'Dinner',
+      matched: false,
+      reason: 'not_stated',
     });
     expect(resolveTargetMeal('Dinner', 'LUNCH', caseDistinct, 'I had this for lunch')).toEqual({
       meal: 'Dinner',

@@ -67,9 +67,9 @@ object ShareIntentHelper {
     2 -> ExifTransform(rotationDegrees = 0, flipHorizontal = true)    // ORIENTATION_FLIP_HORIZONTAL
     3 -> ExifTransform(rotationDegrees = 180, flipHorizontal = false) // ORIENTATION_ROTATE_180
     4 -> ExifTransform(rotationDegrees = 180, flipHorizontal = true)  // ORIENTATION_FLIP_VERTICAL
-    5 -> ExifTransform(rotationDegrees = 90, flipHorizontal = true)   // ORIENTATION_TRANSPOSE
+    5 -> ExifTransform(rotationDegrees = 270, flipHorizontal = true)  // ORIENTATION_TRANSPOSE
     6 -> ExifTransform(rotationDegrees = 90, flipHorizontal = false)  // ORIENTATION_ROTATE_90
-    7 -> ExifTransform(rotationDegrees = 270, flipHorizontal = true)  // ORIENTATION_TRANSVERSE
+    7 -> ExifTransform(rotationDegrees = 90, flipHorizontal = true)   // ORIENTATION_TRANSVERSE
     8 -> ExifTransform(rotationDegrees = 270, flipHorizontal = false) // ORIENTATION_ROTATE_270
     else -> ExifTransform(rotationDegrees = 0, flipHorizontal = false)
   }
